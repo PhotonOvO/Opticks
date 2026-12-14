@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="744" viewBox="0 0 1600 744" role="img" aria-label="OPTICKS — From Physics to Pixels.">
+<rect x="0" y="0" width="1600" height="744" rx="38" fill="#0D0D11"/>
+<path d="M320 142 A148 148 0 0 0 320 438" fill="none" stroke="#E0E7F1" stroke-width="22.20"/>
+<rect x="319.99" y="131.32" width="22.20" height="22.20" fill="#9BDEA1"/>
+<rect x="351.22" y="137.21" width="21.83" height="21.83" fill="#73DEB7"/>
+<rect x="380.53" y="149.56" width="21.46" height="21.46" fill="#40D7DF"/>
+<rect x="406.60" y="167.80" width="21.09" height="21.09" fill="#28C7EB"/>
+<rect x="428.26" y="191.13" width="20.72" height="20.72" fill="#32B5F0"/>
+<rect x="444.51" y="218.48" width="20.35" height="20.35" fill="#359BEC"/>
+<rect x="454.64" y="248.62" width="19.98" height="19.98" fill="#4786F3"/>
+<rect x="458.19" y="280.19" width="19.61" height="19.61" fill="#5574F4"/>
+<rect x="455.01" y="311.77" width="19.24" height="19.24" fill="#7169ED"/>
+<rect x="445.25" y="341.91" width="18.87" height="18.87" fill="#8D60E7"/>
+<rect x="429.37" y="369.26" width="18.50" height="18.50" fill="#A861DE"/>
+<rect x="408.08" y="392.59" width="18.13" height="18.13" fill="#C36AD8"/>
+<rect x="382.38" y="410.83" width="17.76" height="17.76" fill="#D868C2"/>
+<rect x="353.44" y="423.18" width="17.39" height="17.39" fill="#DE64AB"/>
+<rect x="322.58" y="429.07" width="17.02" height="17.02" fill="#D65DA0"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="540" y="350" fill="#E0E7F1" font-size="164" font-weight="500" letter-spacing="14">PTICKS</text>
+<text x="800" y="565" text-anchor="middle" fill="#A6B0C0" font-size="45" letter-spacing="7">FROM PHYSICS TO PIXELS.</text>
+<path d="M34 644H1566" stroke="#292B32" stroke-width="2"/>
+<text x="800" y="704" text-anchor="middle" fill="#9DAABD" font-size="24">GPU-DRIVEN · HYBRID RENDERING · NEURAL GRAPHICS</text>
+</g></svg>

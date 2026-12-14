@@ -1,0 +1,36 @@
+# CMake and native builds
+/build/
+/build-*/
+/out/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+
+# IDE and OS local state
+.vs/
+.idea/
+*.user
+*.suo
+*.xcuserstate
+xcuserdata/
+.DS_Store
+Thumbs.db
+
+# Local profiling captures and credentials
+*.rdc
+*.gputrace
+*.nsys-rep
+.env
+.env.*
+!.env.example
