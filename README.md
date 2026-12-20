@@ -15,7 +15,9 @@ Opticks is a rendering research project exploring modern GPU architectures, real
 
 ## Renderer architecture
 
-The three renderers have separate pipelines. The table lists their primary research platforms. Mobile also has a Metal 4 path on Apple platforms.
+![Opticks renderer architecture](docs/architecture.svg)
+
+Each renderer implements `IRenderer` and owns its pipeline. The table lists the primary research platforms. Mobile also has a Metal 4 path on Apple platforms.
 
 | Renderer | Graphics API | Research direction |
 | --- | --- | --- |

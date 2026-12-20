@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 714" width="960" height="714" role="img" aria-labelledby="title desc">
+  <title id="title">Opticks renderer architecture</title>
+  <desc id="desc">Hosts select one of three independent IRenderer implementations. Each pipeline composes features and uses shared frame, scene and render graph services above the RHI.</desc>
+  <style>
+    text { font-family: "Segoe UI", Arial, sans-serif; font-size: 18px; fill: #334155; text-anchor: middle }
+    .heading { font-size: 21px; font-weight: 600; fill: #17263c }
+    .panel { fill: #f5f8fc; stroke: #94a3b8 }
+    .link { fill: none; stroke: #8192aa; stroke-width: 2 }
+    .chip { fill: #fff; stroke: #cbd5e1 }
+  </style>
+  <rect width="960" height="714" rx="14" fill="#fff"/>
+  <path class="link" d="M480 94V116 M480 164V185H168V206 M480 185V206 M480 185H792V206
+    M168 314V335H792V314 M480 314V356 M480 516V538 M480 618V640"/>
+  <rect class="panel" x="20" y="18" width="920" height="76" rx="8"/>
+  <text class="heading" x="480" y="48">Application hosts</text>
+  <text x="480" y="76">Viewer  ·  Blender add-on  ·  Android NativeActivity</text>
+  <rect class="panel" x="20" y="116" width="920" height="48" rx="8"/>
+  <text class="heading" x="480" y="147">IRenderer</text>
+  <g transform="translate(168 206)">
+    <rect x="-148" width="296" height="108" rx="8" fill="#eff6ff" stroke="#3b82f6"/>
+    <text class="heading" style="fill:#1d4ed8" y="32">FrontierRenderer</text>
+    <text y="62">HybridRT · Path tracing</text>
+    <text y="88">DirectX 12</text>
+  </g>
+  <g transform="translate(480 206)">
+    <rect x="-148" width="296" height="108" rx="8" fill="#effcf9" stroke="#0d9488"/>
+    <text class="heading" style="fill:#087668" y="32">MobileRenderer</text>
+    <text y="62">Tile deferred rasterization</text>
+    <text y="88">Vulkan · Metal 4</text>
+  </g>
+  <g transform="translate(792 206)">
+    <rect x="-148" width="296" height="108" rx="8" fill="#f6f3ff" stroke="#8b5cf6"/>
+    <text class="heading" style="fill:#6d28d9" y="32">HMobileRenderer</text>
+    <text y="62">HybridRT</text>
+    <text y="88">Metal 4</text>
+  </g>
+  <rect class="panel" x="20" y="356" width="920" height="160" rx="8"/>
+  <text class="heading" x="480" y="389">Features selected by each pipeline</text>
+  <g class="chip">
+    <rect x="40" y="406" width="211" height="40" rx="6"/>
+    <rect x="263" y="406" width="211" height="40" rx="6"/>
+    <rect x="486" y="406" width="211" height="40" rx="6"/>
+    <rect x="709" y="406" width="211" height="40" rx="6"/>
+    <rect x="40" y="458" width="211" height="40" rx="6"/>
+    <rect x="263" y="458" width="211" height="40" rx="6"/>
+    <rect x="486" y="458" width="211" height="40" rx="6"/>
+    <rect x="709" y="458" width="211" height="40" rx="6"/>
+  </g>
+  <text x="146" y="432">Geometry</text><text x="369" y="432">Surface</text>
+  <text x="592" y="432">Lighting</text><text x="815" y="432">Shadow</text>
+  <text x="146" y="484">Tile deferred</text><text x="369" y="484">Ray tracing</text>
+  <text x="592" y="484">Reconstruction</text><text x="815" y="484">Post-processing</text>
+  <rect class="panel" x="20" y="538" width="920" height="80" rx="8"/>
+  <text class="heading" x="480" y="570">Shared rendering infrastructure</text>
+  <text x="480" y="599">GPU scene  ·  Draw streams  ·  Render graph  ·  Frame scheduling  ·  Resource lifetime</text>
+  <rect x="20" y="640" width="920" height="56" rx="8" fill="#20324b"/>
+  <text class="heading" style="fill:white" x="480" y="675">RHI  ·  DirectX 12  /  Vulkan  /  Metal 4</text>
+</svg>
