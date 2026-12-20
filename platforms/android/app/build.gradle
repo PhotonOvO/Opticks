@@ -1,0 +1,100 @@
+plugins {
+    id "com.android.application"
+}
+
+def localSettings = new Properties()
+def localFile = rootProject.file("local.properties")
+if (localFile.isFile()) {
+    localFile.withReader("UTF-8") { localSettings.load(it) }
+}
+def opticksSetting = { key, fallback ->
+    providers.gradleProperty(key).getOrElse(localSettings.getProperty(key, fallback))
+}
+def cachedDeps = rootProject.file(opticksSetting("opticksDeps", "../../out/win/_deps"))
+// Use only the flat, prepared Android asset bundle, never the entire data repository.
+def assetDir = rootProject.file(opticksSetting("opticksAssets", "../../out/android/assets"))
+def hasActor = new File(assetDir, "Bistro/actor.skin").isFile()
+def cmakeArguments = [
+        "-DANDROID_STL=c++_shared",
+        "-DUSE_SLANG=ON",
+        "-DDEMO_ENABLE_TRACY=OFF",
+        "-DMGIP_TILE_DEFERRED=ON",
+        "-DMGIP_DEPTH_PYRAMID=ON",
+        "-DMGIP_PLAYBACK_HEIGHT=900",
+        "-DMGIP_GPU_SKINNING=" + (hasActor ? "ON" : "OFF")
+]
+
+def addCmakePathIfExists = { name, path ->
+    if (path.exists()) {
+        cmakeArguments.add("-D${name}=${path.absolutePath.replace('\\', '/')}")
+    }
+}
+
+addCmakePathIfExists("Slang_ROOT", new File(cachedDeps, "Slang-windows-x86_64-2026.3.1"))
+addCmakePathIfExists("FETCHCONTENT_SOURCE_DIR_GLM", new File(cachedDeps, "glm-src"))
+addCmakePathIfExists("FETCHCONTENT_SOURCE_DIR_VOLK", new File(cachedDeps, "volk-src"))
+addCmakePathIfExists("FETCHCONTENT_SOURCE_DIR_TINYGLTF", new File(cachedDeps, "tinygltf-src"))
+addCmakePathIfExists("FETCHCONTENT_SOURCE_DIR_MESHOPTIMIZER", new File(cachedDeps, "meshoptimizer-src"))
+addCmakePathIfExists("FETCHCONTENT_SOURCE_DIR_VULKANMEMORYALLOCATOR", new File(cachedDeps, "vulkanmemoryallocator-src"))
+
+def ozzDir = opticksSetting("opticksOzz", "")
+if (hasActor && ozzDir) {
+    addCmakePathIfExists("FETCHCONTENT_SOURCE_DIR_OZZ", rootProject.file(ozzDir))
+}
+def vulkanSdkRoot = new File("C:/VulkanSDK")
+if (vulkanSdkRoot.exists()) {
+    def vulkanSdkVersions = vulkanSdkRoot.listFiles()
+            ?.findAll { new File(it, "Include/vulkan/vulkan_core.h").exists() }
+            ?.sort { a, b -> a.name <=> b.name }
+    if (vulkanSdkVersions && !vulkanSdkVersions.isEmpty()) {
+        addCmakePathIfExists("DEMO_VULKAN_HEADER_DIR", new File(vulkanSdkVersions.last(), "Include"))
+    }
+}
+
+android {
+    namespace "com.vkdemo"
+    compileSdk 35
+    ndkVersion "28.2.13676358"
+
+    defaultConfig {
+        applicationId "com.vkdemo"
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+
+        externalNativeBuild {
+            cmake {
+                arguments.addAll(cmakeArguments)
+                targets "DemoAndroid"
+            }
+        }
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "../../../CMakeLists.txt"
+            version opticksSetting("opticksCmakeVersion", "3.31.6")
+        }
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile rootProject.file("../../platforms/android/app/src/main/AndroidManifest.xml")
+            assets.srcDirs = [assetDir]
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    doFirst {
+        if (!new File(assetDir, "Lighting/quality.txt").isFile() ||
+            !(new File(assetDir, "Bistro/bistro.gltf").isFile() || new File(assetDir, "Sponza/Sponza.gltf").isFile())) {
+            throw new GradleException("Missing prepared scene. Pass -PopticksAssets=<absolute path to package-.../assets>. See README.md.")
+        }
+    }
+}

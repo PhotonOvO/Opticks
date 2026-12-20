@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "description": "Pass boundary ratchet (A313/A314/A316/A319). Counts may only decrease.",
+  "signals": {
+    "binding_getter": {
+      "total": 0,
+      "files": {}
+    },
+    "renderer_deref": {
+      "total": 0,
+      "files": {}
+    },
+    "renderer_include": {
+      "total": 0,
+      "files": {}
+    },
+    "visibility_getter": {
+      "total": 0,
+      "files": {}
+    }
+  }
+}

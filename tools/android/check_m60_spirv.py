@@ -1,0 +1,80 @@
+"""Check the actual embedded Android Slang payloads and M60 attachment ABI."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+
+
+def check(build, sdk, tile, hiz=False):
+    root = build / "_autogen"
+    dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$",
+                      (build / "CMakeCache.txt").read_text()) is not None
+    result = {}
+    modules = ["shader.gbuffer", "shader.light_gpu_driven", "shader.gpu_culling",
+               "clustered_light_cull", "shader.shadow", "shader.shadow_culling", "shader.forward"]
+    if tile:
+        modules.extend(("shader.light", "gtao", "ao_denoise", "shader.ibl_dfg",
+                        "shader.ibl_irradiance", "shader.ibl_prefilter"))
+    if hiz:
+        modules.extend(("shader.depth_prepass", "shader.depth_pyramid"))
+    for module in modules:
+        path = root / (module + ".slang.spv")
+        header = path.with_suffix(".h").read_text(encoding="utf-8")
+        payload = b"".join(struct.pack("<I", int(x, 16)) for x in re.findall(r"0x[0-9a-fA-F]{8}", header))
+        if payload != path.read_bytes():
+            raise ValueError(f"{module}: embedded bytecode differs from validated output")
+        subprocess.run([sdk / "Bin/spirv-val.exe", "--target-env", "vulkan1.1spv1.4",
+                        "--scalar-block-layout", path], check=True)
+        asm = subprocess.check_output([sdk / "Bin/spirv-dis.exe", path], encoding="utf-8")
+        if re.search(r"OpCapability (Int64|UniformAndStorageBuffer16BitAccess)\b|OpConvertUToPtr", asm):
+            raise ValueError(f"{module}: unsupported mobile capability")
+        if tile and module == "shader.light":
+            if asm.count("OpEntryPoint ") != 1 or '"fragmentHdrMain"' not in asm:
+                raise ValueError("Local lighting must have exactly one fragment entry")
+            for slot, name in enumerate(("tileBase", "tileMaterial", "tileEmissive", "tileDepth")):
+                for key, value in [("DescriptorSet", 2), ("Binding", slot), ("InputAttachmentIndex", slot)]:
+                    if not re.search(rf"OpDecorate %{name} {key} {value}\b", asm):
+                        raise ValueError(f"{name}: expected {key} {value}")
+            for slot, name in ((9, "iblIrradianceMap"), (10, "iblPrefilteredMap")):
+                if f"OpDecorate %{name} Binding {slot}" not in asm:
+                    raise ValueError(f"Missing split-sum resource {name}")
+            for field in ("reflectionProbeCenter", "reflectionProbeExtent"):
+                if f'"{field}"' not in asm:
+                    raise ValueError(f"Missing probe field {field}")
+            if asm.count("OpImageRead ") != 4:
+                raise ValueError("Expected four current-pixel loads")
+        elif "OpCapability InputAttachment" in asm:
+            raise ValueError(f"{module}: local input leaked into standalone module")
+        if module == "shader.gbuffer":
+            if tile:
+                early = re.findall(r"OpExecutionMode %(\w+) EarlyFragmentTests", asm)
+                if early != ["fragmentOpaqueMain"]:
+                    raise ValueError(f"Expected early depth only on opaque geometry: {early}")
+            locations = re.findall(r"OpDecorate %entryPointParam_fragmentMdiMain_gbuffer\d Location (\d+)", asm)
+            if sorted(locations) != ["0", "1", "2"]:
+                raise ValueError(f"Unexpected GBuffer outputs: {locations}")
+        if module == "shader.gpu_culling" and ("depthPyramidTexture" in asm) != hiz:
+            raise ValueError("Depth pyramid binding does not match the visibility profile")
+        if dance and module in {"shader.gbuffer", "shader.shadow", "shader.depth_prepass", "shader.gpu_culling"}:
+            if module != "shader.gpu_culling" and not all(
+                    f"OpDecorate %skinning {key}" in asm for key in ("DescriptorSet 1", "Binding 5")):
+                raise ValueError(f"{module}: missing independent skinning binding")
+            fields = {"dynamicBounds": 368} if module == "shader.gpu_culling" else {"skinPalette": 0}
+            for field, offset in fields.items():
+                name = re.search(rf'OpMemberName (%\w+) (\d+) "{field}"', asm)
+                if not name or f"OpMemberDecorate {name[1]} {name[2]} Offset {offset}" not in asm:
+                    raise ValueError(f"{module}: invalid {field} ABI")
+        result[module] = hashlib.sha256(payload).hexdigest()
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("build", type=Path)
+    parser.add_argument("sdk", type=Path)
+    parser.add_argument("profile", choices=("frustum", "tile", "tilehiz", "tilelod"))
+    args = parser.parse_args()
+    print(json.dumps(check(args.build, args.sdk, args.profile.startswith("tile"), args.profile == "tilehiz"), indent=2))

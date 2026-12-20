@@ -1,0 +1,100 @@
+#pragma once
+#include "../frame/FrameSetup.h"
+
+namespace demo
+{
+	struct HMobilePipeline final
+	{
+		explicit HMobilePipeline(ScreenFeatures features)
+		{
+			connectScreenFeatures(features, m_screenSpaceFeature, m_postProcessFeature);
+		}
+
+		PipelineResources m_pipelineResources;
+		GeometryFeature m_geometryFeature;
+		SurfaceFeature m_surfaceFeature;
+		ShadowFeature m_shadowFeature;
+		LightingFeature m_lightingFeature;
+		ScreenSpaceFeature m_screenSpaceFeature;
+		FramePolicy m_policy;
+		RadianceCacheFeature m_radianceCacheFeature;
+		ReconstructionFeature m_reconstructionFeature;
+		PostProcessFeature m_postProcessFeature;
+		DebugDrawFeature m_debugDrawFeature;
+		VisibilitySortFeature m_sort;
+		FurnaceResources m_furnace;
+
+		std::unique_ptr<RayResources> rays;
+		RayResources* select(bool rayQueries)
+		{
+			if (!rayQueries) rays.reset();
+			else if (!rays) rays = std::make_unique<RayResources>();
+			return rays.get();
+		}
+
+		static constexpr auto type = RendererType::hmobile;
+		GraphRecipe recipe()
+		{
+			return {type, [this](PassExecutor& graph, RenderPath path) { compose(graph, path); },
+			        [this](bool available) { return select(available); }, nullptr, RenderPath::hybridRT,
+                    [](RendererSupport& support, bool raysAvailable) {
+                        if (!raysAvailable) support.diagnostic = "HMobile raster fallback: no usable ray-query kernel path";
+                    }};
+		}
+
+		void compose(PassExecutor& graph, RenderPath path)
+		{
+			if (path == RenderPath::raster) return raster(graph);
+			if (!rays) throw std::logic_error("Ray modules unavailable");
+			if (path != RenderPath::hybridRT) throw std::invalid_argument("Unsupported render path");
+			hybridRT(graph);
+		}
+
+	private:
+		void raster(PassExecutor& graph)
+		{
+			m_surfaceFeature.scheduleDepth(graph);
+			m_geometryFeature.scheduleCulling(graph);
+			m_sort.schedule(graph);
+			m_lightingFeature.scheduleClusters(graph);
+			m_radianceCacheFeature.scheduleProbes(graph);
+			m_shadowFeature.schedule(graph);
+			m_surfaceFeature.scheduleGBuffer(graph);
+			m_screenSpaceFeature.scheduleGtao(graph);
+			m_screenSpaceFeature.scheduleSsr(graph);
+			m_surfaceFeature.scheduleVelocity(graph);
+			m_lightingFeature.scheduleLighting(graph);
+			m_surfaceFeature.scheduleForward(graph);
+			m_debugDrawFeature.schedule(graph);
+			m_reconstructionFeature.scheduleTemporal(graph);
+			m_postProcessFeature.scheduleBloom(graph);
+			m_postProcessFeature.scheduleComposite(graph);
+		}
+
+		void hybridRT(PassExecutor& graph)
+		{
+			m_surfaceFeature.scheduleDepth(graph);
+			m_geometryFeature.scheduleCulling(graph);
+			m_sort.schedule(graph);
+			m_lightingFeature.scheduleClusters(graph);
+			m_radianceCacheFeature.scheduleProbes(graph);
+			m_shadowFeature.schedule(graph);
+			m_surfaceFeature.scheduleGBuffer(graph);
+			m_screenSpaceFeature.scheduleGtao(graph);
+			m_screenSpaceFeature.scheduleSsr(graph);
+			m_surfaceFeature.scheduleVelocity(graph);
+			rays->passes.scheduleDirect(graph);
+			m_radianceCacheFeature.scheduleCache(graph);
+			rays->passes.scheduleTrace(graph);
+			m_reconstructionFeature.scheduleDenoise(graph);
+			m_lightingFeature.scheduleLighting(graph);
+			m_surfaceFeature.scheduleForward(graph);
+			m_surfaceFeature.scheduleHistoryCapture(graph);
+			m_debugDrawFeature.schedule(graph);
+			m_reconstructionFeature.scheduleTemporal(graph);
+			m_postProcessFeature.scheduleBloom(graph);
+			m_debugDrawFeature.scheduleQuad(graph);
+			m_postProcessFeature.scheduleComposite(graph);
+		}
+	};
+}

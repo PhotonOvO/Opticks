@@ -1,0 +1,96 @@
+"""Run under factory-startup Blender with the DLL and optional pipeline names after --."""
+import json
+import sys
+import time
+from pathlib import Path
+
+import bpy
+
+sys.path.insert(0, str(Path(__file__).parent))
+import mgip_live as live
+
+args = sys.argv[sys.argv.index('--') + 1:]
+dll = live.load_library(args[0])
+live.register()
+ctx = bpy.context
+settings = ctx.scene.mgip_render
+sun = bpy.data.objects['Light']
+sun.data.type = 'SUN'
+sun.data.energy = 3
+ctx.view_layer.update()
+s = live.Session(dll, 640, 360)
+live._sessions[0] = s
+
+
+def draw():
+    graph = ctx.evaluated_depsgraph_get()
+    cam = ctx.scene.camera.evaluated_get(graph)
+    view = live.camera(cam.matrix_world.normalized().inverted(),
+                       cam.calc_matrix_camera(graph, x=s.width, y=s.height), 1)
+    deadline = time.monotonic() + 120
+    while True:
+        s.sync(graph, view)
+        s.poll()
+        if not s.busy():
+            break
+        if time.monotonic() > deadline:
+            raise TimeoutError('Render timeout')
+        time.sleep(0.005)
+    assert s.stats['pipeline'] == settings.pipeline and s.builds == 1
+    print('FEATURE TEST', json.dumps(s.stats), flush=True)
+
+
+try:
+    assert all(hasattr(settings, p['key']) for p in live._catalog)
+    draw()
+    settings.bloom = settings.gtao = settings.ssr = settings.taa = True
+    draw()
+    settings.bloom = settings.gtao = settings.ssr = settings.taa = False
+    settings.scale = 0.75
+    draw()
+    settings.scale = 1
+    for name in args[1:]:
+        settings.pipeline = name
+        draw()
+        if name == 'Frontier' and s.stats.get('ray_query'):
+            uploads = s.stats['scene_uploads']
+            switches = s.stats['mode_switches']
+            settings.frontier_mode = 'PathTracing'
+            settings.pt_samples = 3
+            draw()
+            assert s.stats['mode'] == 'PathTracing' and s.stats['spp'] == 3
+            settings.pt_aov = 'Normal'
+            draw()
+            assert s.stats['aov'] == 2 and s.stats['spp'] == 3
+            settings.pt_aov = 'Beauty'
+            settings.pt_samples = 5
+            draw()
+            assert s.stats['aov'] == 0 and s.stats['spp'] == 5
+            if s.stats.get('hybrid_compiled'):
+                settings.frontier_mode = 'HybridRT'
+                draw()
+                assert s.stats['denoiser'] == 'REBLUR_DIFFUSE_SPECULAR'
+                ctx.scene.camera.location.x += 0.15
+                ctx.view_layer.update()
+                draw()
+                ctx.scene.camera.location.x -= 0.15
+                ctx.view_layer.update()
+                settings.rt_compact = False
+                draw()
+                assert s.stats['mode'] == 'HybridRT'
+                for scale in (0.75, 1.0):
+                    settings.scale = scale
+                    draw()
+                    assert s.stats['mode'] == 'HybridRT'
+                    assert s.stats['scene_uploads'] == uploads
+                settings.frontier_mode = 'PathTracing'
+                draw()
+                assert s.stats['mode'] == 'PathTracing' and s.stats['spp'] == 5
+            settings.frontier_mode = 'DiagnosticRaster'
+            settings.pt_samples = 4
+            draw()
+            assert s.stats['scene_uploads'] == uploads
+            assert s.stats['mode_switches'] == switches + (4 if s.stats['hybrid_compiled'] else 2)
+    print('MGIP features passed', flush=True)
+finally:
+    live.unregister()

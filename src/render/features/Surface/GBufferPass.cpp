@@ -1,0 +1,265 @@
+#include "GBufferPass.h"
+#include "../../graph/RenderScope.h"
+
+#include "../../resources/ArgumentTables.h"
+#include "../../draw/DrawStreamRecorder.h"
+#include "../../graph/PassBindings.h"
+#include "../../renderer/RenderTypes.h"
+#include "../../resources/ShaderInterop.h"
+#include "../../draw/VisibilityFrame.h"
+#include "../../gpu_scene/MeshRecord.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
+namespace demo
+{
+	GBufferPass::GBufferPass(Bindings bindings)
+		: m_bindings(std::move(bindings))
+	{
+	}
+
+	PassNode::HandleSlice<PassResourceDependency> GBufferPass::getDependencies() const
+	{
+		static const std::array<PassResourceDependency, 7> dependencies = {
+			PassResourceDependency::buffer(kPassVertexBufferHandle, ResourceAccess::read, rhi::StageFlags::vertexShader, rhi::HazardFlags::bufferWrites).optional(),
+			// Transaction draws use per-mesh geometry and no indirect command stream.
+			PassResourceDependency::buffer(kPassGPUCullIndirectBufferHandle, ResourceAccess::read,
+				rhi::StageFlags::commandInput, rhi::HazardFlags::drawArguments).optional(),
+			PassResourceDependency::buffer(kPassGPUCullDrawCountHandle, ResourceAccess::read,
+				rhi::StageFlags::commandInput, rhi::HazardFlags::drawArguments).optional(),
+			PassResourceDependency::texture(kPassGBuffer0Handle, ResourceAccess::write, rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
+			                                rhi::ResourceState::ColorAttachment).required(),
+			PassResourceDependency::texture(kPassGBuffer1Handle, ResourceAccess::write, rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
+			                                rhi::ResourceState::ColorAttachment).required(),
+			PassResourceDependency::texture(kPassGBuffer2Handle, ResourceAccess::write, rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
+			                                rhi::ResourceState::ColorAttachment).required(),
+			PassResourceDependency::texture(kPassSceneDepthHandle, ResourceAccess::write, rhi::StageFlags::rasterDepthOut, rhi::HazardFlags::textureWrites,
+			                                rhi::ResourceState::DepthStencilAttachment).required().overwrite(),
+		};
+		return {dependencies.data(), static_cast<uint32_t>(dependencies.size())};
+	}
+
+	bool GBufferPass::shouldRecord(const PassContext& context) const
+	{
+		if (!context.commandBuffer || !context.transientAllocator || !context.passBindings || !m_visibility
+			|| !context.params || !context.params->frameTargets) return false;
+		const auto& surface = context.params->frameTargets->surface;
+        constexpr uint32_t requiredColors = kPackedGBufferTargetCount;
+        for (uint32_t i = 0; i < requiredColors; ++i)
+            if (surface.gbufferViews[i].isNull()) return false;
+		return !surface.sceneDepthView.isNull() && surface.sceneDepthExtent.width && surface.sceneDepthExtent.height;
+	}
+
+	void GBufferPass::execute(const PassContext& context) const { recordSurface(context,nullptr); }
+
+    void GBufferPass::recordSurface(const PassContext& context,const LocalReadPhase* next) const
+	{
+		if (context.params == nullptr || context.transientAllocator == nullptr
+			|| context.commandBuffer == nullptr
+			|| context.passBindings == nullptr || m_visibility == nullptr)
+		{
+			return;
+		}
+		// A314: binding environment comes from the frame, not from renderer getters.
+		const PassBindings& bindings = *context.passBindings;
+		const VisibilityFrameData& visibility = *m_visibility;
+		const GBufferPassView& view = m_bindings.view;
+
+		context.commandBuffer->beginEvent("GBufferPass");
+
+		const RenderFrameTargets* frameTargets = context.params->frameTargets;
+		if (frameTargets == nullptr || frameTargets->surface.sceneDepthView.isNull())
+		{
+			context.commandBuffer->endEvent();
+			return;
+		}
+		const rhi::Extent2D extent = {frameTargets->surface.sceneDepthExtent.width, frameTargets->surface.sceneDepthExtent.height};
+
+		std::array<rhi::RenderTargetDesc, kPackedGBufferTargetCount + 1> colorTargets{};
+		for (uint32_t i = 0; i < kPackedGBufferTargetCount; ++i)
+		{
+			colorTargets[i] = {
+				.texture = {},
+				.view = frameTargets->surface.gbufferViews[i],
+				.state = rhi::ResourceState::ColorAttachment,
+				.loadOp = rhi::LoadOp::clear,
+				.storeOp = rhi::StoreOp::store,
+				.clearColor = {0.0f, 0.0f, 0.0f, 0.0f},
+			};
+		}
+
+		// The previous-visible depth prepass is only a bootstrap for the Hi-Z/culling
+		// passes that have already completed. Rebuild the final scene depth from the
+		// authoritative current-visible stream so GBuffer and lighting consume the same
+		// pose/visibility set. Clearing to 0 is the reverse-Z far value and prevents stale
+		// bootstrap depth from rejecting newly exposed current-visible surfaces.
+		const rhi::DepthTargetDesc depthTarget{
+			.texture = {},
+			.view = frameTargets->surface.sceneDepthView,
+			.state = rhi::ResourceState::DepthStencilAttachment,
+			.loadOp = rhi::LoadOp::clear,
+			.storeOp = rhi::StoreOp::store,
+			.clearValue = {0.0f, 0},
+		};
+
+		const uint32_t currentIndirectObjectCount = visibility.cullingObjectCount;
+		const rhi::BufferHandle currentRawIndirectBuffer = visibility.indirectBufferRHI;
+		const rhi::BufferHandle currentRawCountBuffer = visibility.drawCountBufferRHI;
+		// Keep this predicate aligned with CullingPass::execute. Publishing
+		// is CPU metadata for the next frame, so it is valid only when this command
+		// buffer actually records the current topology's culling dispatch.
+		const bool currentRawCullingProduced =
+			context.params->cameraUniforms != nullptr
+			&& !visibility.cullingPipeline.isNull()
+			&& !visibility.cullingArgumentTable.isNull()
+			&& currentIndirectObjectCount > 0u
+			&& !currentRawIndirectBuffer.isNull()
+			&& !currentRawCountBuffer.isNull();
+		if (currentRawCullingProduced && m_bindings.publishRawCullingBootstrap)
+		{
+			m_bindings.publishRawCullingBootstrap(context.frameIndex, currentIndirectObjectCount);
+		}
+		// GPU culling already compacts opaque and alpha commands into the N and 2N
+		// partitions. Material-order sorting has no correctness value for these passes;
+		// only transparent draws retain the sorted visibility-patch path.
+		const bool useCurrentRawStream = currentRawCullingProduced;
+		if (m_bindings.recordRawVisibilitySource)
+		{
+			m_bindings.recordRawVisibilitySource(useCurrentRawStream, currentIndirectObjectCount);
+		}
+
+		bool drawReady = false;
+		rhi::BufferHandle vertexBuffer{};
+		rhi::BufferHandle indexBuffer{};
+		rhi::ArgumentTableHandle cameraTable{};
+		rhi::ArgumentTableHandle mdiDrawTable{};
+		rhi::DrawIndirectCountDesc opaqueDraw{};
+		rhi::DrawIndirectCountDesc alphaDraw{};
+		if (context.cameraAllocValid)
+		{
+			const rhi::BufferHandle indirectBuffer =
+				useCurrentRawStream ? currentRawIndirectBuffer : rhi::BufferHandle{};
+			const rhi::BufferHandle countBuffer =
+				useCurrentRawStream ? currentRawCountBuffer : rhi::BufferHandle{};
+			const uint32_t indirectCommandStride = visibility.indirectCommandStride;
+			cameraTable = bindings.cameraArgumentTable;
+			const rhi::ArgumentTableHandle drawTable = bindings.drawArgumentTable;
+			mdiDrawTable = view.mdiDrawArgumentTable;
+			if (!indirectBuffer.isNull() && !countBuffer.isNull() && !drawTable.isNull() && !mdiDrawTable.isNull())
+			{
+				vertexBuffer = view.vertexBuffer;
+				indexBuffer = view.indexBuffer;
+				if (view.hasRepresentativeMesh && !vertexBuffer.isNull() && !indexBuffer.isNull())
+				{
+					const uint64_t opaqueCommandOffset =
+						static_cast<uint64_t>(currentIndirectObjectCount) * indirectCommandStride;
+					const uint64_t alphaCommandOffset = opaqueCommandOffset * 2u;
+					opaqueDraw = rhi::DrawIndirectCountDesc{
+						.argsBuffer = indirectBuffer,
+						.argsOffset = opaqueCommandOffset,
+						.countBuffer = countBuffer,
+						.countBufferOffset = offsetof(shaderio::GPUCullDrawCounts, opaqueCount),
+						.maxDrawCount = currentIndirectObjectCount,
+						.stride = indirectCommandStride,
+					};
+					alphaDraw = rhi::DrawIndirectCountDesc{
+						.argsBuffer = indirectBuffer,
+						.argsOffset = alphaCommandOffset,
+						.countBuffer = countBuffer,
+						.countBufferOffset = offsetof(shaderio::GPUCullDrawCounts, alphaTestCount),
+						.maxDrawCount = currentIndirectObjectCount,
+						.stride = indirectCommandStride,
+					};
+					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
+						.draw = opaqueDraw,
+						.indexBuffer = indexBuffer,
+						.indexBufferOffset = 0,
+						.indexFormat = rhi::IndexFormat::uint32,
+						.topology = rhi::PrimitiveTopology::triangleList,
+					});
+					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
+						.draw = alphaDraw,
+						.indexBuffer = indexBuffer,
+						.indexBufferOffset = 0,
+						.indexFormat = rhi::IndexFormat::uint32,
+						.topology = rhi::PrimitiveTopology::triangleList,
+					});
+					drawReady = true;
+				}
+			}
+		}
+
+		const std::array<rhi::InputAttachmentDesc,4> inputs{{
+            {colorTargets[0].view},{colorTargets[1].view},{colorTargets[2].view},{depthTarget.view}}};
+        if(next) {
+            colorTargets[3]=colorTargets[2];
+            for(unsigned i=0;i<kPackedGBufferTargetCount;++i)
+                colorTargets[i].storeOp=rhi::StoreOp::dontCare;
+            colorTargets[3].view=frameTargets->surface.sceneColorHdrView;
+            colorTargets[3].clearColor={0,0,0,1};
+        }
+        rhi::RenderPassDesc passDesc{
+			.renderArea = {{0, 0}, extent},
+			.colorTargets = std::span(colorTargets).first(kPackedGBufferTargetCount + (next ? 1 : 0)),
+			.depthTarget = &depthTarget,
+		};
+		if(next) {
+            passDesc.enableLocalRead=true;
+            passDesc.inputAttachments=inputs;
+        }
+        rhi::CapabilityReport support{};
+        support.tileLocalRead = m_bindings.localReadSupported;
+        RenderScope scope(*context.commandBuffer, passDesc,support);
+		const auto drawPhase = [&](rhi::RenderEncoder& encoder, bool alphaTest)
+		{
+			auto* enc = &encoder;
+			enc->setViewport(rhi::Viewport{
+				0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f
+			});
+			enc->setScissor(rhi::Rect2D{{0, 0}, extent});
+			if (drawReady)
+			{
+				enc->setPipeline(alphaTest ? view.alphaTestMDIPipeline : view.opaqueMDIPipeline);
+				enc->bindVertexBuffer(0, vertexBuffer, 0);
+				enc->bindIndexBuffer(indexBuffer, 0, rhi::IndexFormat::uint32);
+				enc->setArgumentTable(rhi::ShaderStage::fragment, shaderio::LSetTextures,
+				                      bindings.materialArgumentTable);
+				if (!cameraTable.isNull())
+				{
+					enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {},
+					                      context.cameraAlloc.offset, 0);
+					enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {}, 0, 0);
+					enc->setArgumentTable(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, cameraTable);
+				}
+				enc->setArgumentTable(rhi::ShaderStage::allGraphics, shaderio::LSetDraw, mdiDrawTable);
+				DrawStreamRecorder::recordIndexedIndirectCount(*enc, alphaTest ? alphaDraw : opaqueDraw);
+				if (context.recordingStats)
+					context.recordingStats->gbufferIndirectLimit = currentIndirectObjectCount;
+			}
+		};
+		const bool countFragments = next && !context.fragmentCounterPool.isNull();
+        scope.phase([&](rhi::RenderEncoder& encoder) {
+            if (countFragments) encoder.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex);
+            drawPhase(encoder, false);
+        });
+		scope.phase([&](rhi::RenderEncoder& encoder) { drawPhase(encoder, true); });
+		if(next) scope.phase([&](rhi::RenderEncoder& enc){
+            if (countFragments) enc.endFragmentInvocations();
+            enc.nextLocalPhase(context.phaseTimingPool, context.phaseTimingBase + context.passIndex);
+            if (countFragments) enc.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex + 1);
+            next->recordLocal(context, enc);
+            if (countFragments) enc.endFragmentInvocations();
+        });
+        scope.end();
+		// All MRTs and reverse-Z depth were cleared even for an empty draw list.
+		context.produced();
+
+
+		context.commandBuffer->endEvent();
+	}
+} // namespace demo

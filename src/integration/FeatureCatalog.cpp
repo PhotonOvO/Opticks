@@ -1,0 +1,206 @@
+#include "FeatureCatalog.h"
+#include "../render/renderer/MobileQuality.h"
+#include "../rhi/RHIFactory.h"
+#include <json.hpp>
+#include <algorithm>
+#include <stdexcept>
+#include <charconv>
+
+namespace demo::host {
+namespace {
+using P = Parameter;
+using K = Kind;
+constexpr const char* pipelines[]{"Mobile","Frontier","HMobile"};
+constexpr RendererType types[]{RendererType::mobile,RendererType::frontier,RendererType::hmobile};
+constexpr const char* frontierModes[]{"DiagnosticRaster","PathTracing","HybridRT"};
+constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal"};
+constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission"};
+constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity"};
+constexpr FeatureParameter entries[]{
+  {P::pipeline,"pipeline","Pipeline","Renderer",K::choice,0,0,2,"","",pipelines},
+  {P::scale,"scale","Render scale","Renderer",K::scalar,1,0.25f,1},
+  {P::frustum,"frustum","Frustum culling","Visibility",K::toggle,0,0,1},
+  {P::occlusion,"occlusion","Occlusion culling","Visibility",K::toggle,0,0,1,"Mobile"},
+  {P::clustered,"clustered","Clustered lighting","Lighting",K::toggle,1,0,1,"Frontier"},
+  {P::atlas,"atlas","Shadow atlas","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::shadow,"shadow","Shadow strength","Lighting",K::scalar,1,0,1},
+  {P::pointLights,"point_lights","Point lights","Lighting",K::toggle,1,0,1},
+  {P::power,"point_power","Intensity scale","Lighting",K::scalar,4,0,20,"","point_lights"},
+  {P::gtao,"gtao","GTAO","Screen Space",K::toggle,0,0,1},
+  {P::radius,"ao_radius","Radius","Screen Space",K::scalar,12,0.1f,50,"","gtao"},
+  {P::intensity,"ao_intensity","Intensity","Screen Space",K::scalar,1,0,4,"","gtao"},
+  {P::ssr,"ssr","SSR","Screen Space",K::toggle,0,0,1},
+  {P::thickness,"ssr_thickness","Thickness","Screen Space",K::scalar,0.3f,0.01f,2,"","ssr"},
+  {P::taa,"taa","TAA","Post Process",K::toggle,0,0,1},
+  {P::bloom,"bloom","Bloom","Post Process",K::toggle,0,0,1},
+  {P::bloomPower,"bloom_power","Bloom intensity","Post Process",K::scalar,0.1f,0,2,"","bloom"},
+  {P::exposure,"exposure","Exposure","Post Process",K::scalar,1,0.01f,12},
+  {P::saturation,"saturation","Saturation","Post Process",K::scalar,1,0,2},
+  {P::contrast,"contrast","Contrast","Post Process",K::scalar,1,0.25f,2},
+  {P::rtgi,"rtgi","RTGI","Ray Tracing",K::toggle,0,0,1,"HMobile"},
+  {P::reflections,"reflections","Reflections","Ray Tracing",K::toggle,0,0,1,"HMobile","rtgi"},
+  {P::rtao,"rtao","RTAO","Ray Tracing",K::toggle,0,0,1,"HMobile"},
+  {P::direct,"direct","Direct lighting","Ray Tracing",K::toggle,0,0,1,"HMobile"},
+  {P::debugView,"debug_view","View","Debug",K::choice,0,0,8,"","",views},
+  {P::stats,"stats","Show statistics","Debug",K::toggle,1,0,1},
+  {P::frontierMode,"frontier_mode","Frontier mode","Renderer",K::choice,0,0,2,"Frontier","",frontierModes},
+  {P::samples,"pt_samples","Target SPP","Renderer",K::scalar,4,1,4096,"Frontier"},
+  {P::bounces,"pt_bounces","Bounces","Renderer",K::scalar,4,1,12,"Frontier"},
+  {P::seed,"pt_seed","Seed","Renderer",K::scalar,0,0,16777215,"Frontier"},
+  {P::block,"pt_block","Samples per dispatch","Renderer",K::scalar,4,1,32,"Frontier"},
+  {P::aov,"pt_aov","Reference output","Renderer",K::choice,0,0,6,"Frontier","",outputs},
+  {P::sky,"pt_sky","HDR environment intensity","Lighting",K::scalar,0,0,100,"Frontier"},
+  {P::skyYaw,"pt_sky_yaw","Environment yaw (degrees)","Lighting",K::scalar,0,-180,180,"Frontier"},
+  {P::restir,"rt_restir","ReSTIR DI","Lighting",K::toggle,1,0,1,"Frontier"},
+  {P::compact,"rt_compact","Compact reflection tiles","Lighting",K::toggle,1,0,1,"Frontier"},
+  {P::raySamples,"rt_samples","Rays per lobe","Lighting",K::scalar,1,1,8,"Frontier"},
+  {P::rayBounces,"rt_bounces","Secondary bounces","Lighting",K::scalar,1,1,4,"Frontier"},
+  {P::rayDistance,"rt_distance","Ray distance","Lighting",K::scalar,1000,0.1f,100000,"Frontier"},
+  {P::rayBias,"rt_bias","Ray offset","Lighting",K::scalar,0.001f,0.00001f,0.1f,"Frontier"},
+  {P::rayView,"rt_view","Hybrid output","Renderer",K::choice,0,0,15,"Frontier","",rayViews},
+};
+static_assert(std::size(entries)==size_t(P::count));
+static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
+}
+std::span<const FeatureParameter> catalog() { return entries; }
+
+const std::string& schema()
+{
+  static const auto metadata=[]{
+    nlohmann::json list = nlohmann::json::array();
+    for(const auto& p : entries)
+    {
+      nlohmann::json row{{"key",p.key},{"label",p.label},{"group",p.group},
+        {"kind",p.kind==K::toggle?"bool":p.kind==K::choice?"enum":"float"},
+        {"default",p.initial},{"min",p.low},{"max",p.high},{"pipeline",p.pipeline},{"parent",p.parent}};
+      for(size_t i=0;i<p.choices.size();++i)
+      {
+        nlohmann::json option{{"name",p.choices[i]},{"value",i},{"available",true}};
+        if(p.id==P::pipeline)
+        {
+          auto backend=backendFor(types[i],rhi::defaultBackend());
+          option["backend"]=rhi::toString(backend);
+          option["available"]=rhi::isBackendAvailable(backend);
+        }
+        row["options"].push_back(option);
+      }
+      list.push_back(std::move(row));
+    }
+    return list.dump();
+  }();
+  return metadata;
+}
+
+RenderSettings::RenderSettings()
+{
+  for(auto& p:entries) values[size_t(p.id)]=p.initial;
+}
+void RenderSettings::set(const FeatureParameter& p,float value)
+{
+  if(!std::isfinite(value) || value<p.low || value>p.high ||
+     ((p.kind!=K::scalar || p.id==P::samples || p.id==P::bounces || p.id==P::seed || p.id==P::block || p.id==P::raySamples || p.id==P::rayBounces) && std::floor(value)!=value))
+    throw std::invalid_argument(std::string("Invalid parameter: ")+p.key);
+  values[size_t(p.id)]=value;
+}
+void RenderSettings::set(std::string_view key,std::string_view value)
+{
+  for(auto& p:entries)
+  {
+    if(key!=p.key) continue;
+    for(size_t i=0;i<p.choices.size();++i)
+      if(value==p.choices[i]) return set(p,float(i));
+    if(p.kind==K::toggle && (value=="true" || value=="false")) return set(p,float(value=="true"));
+    float x{};
+    auto result=std::from_chars(value.data(),value.data()+value.size(),x);
+    if(result.ec!=std::errc{} || result.ptr!=value.data()+value.size())
+      throw std::invalid_argument(std::string("Invalid value for ")+p.key);
+    return set(p,x);
+  }
+  throw std::invalid_argument("Unknown feature: "+std::string(key));
+}
+RendererType RenderSettings::type() const { return types[int((*this)[P::pipeline])]; }
+ScreenFeatures RenderSettings::screen() const
+{
+  if(reference() || hybrid()) return {.gtao=false,.ssr=false,.bloom=false,.history=false};
+  return {.gtao=bool((*this)[P::gtao]),.ssr=bool((*this)[P::ssr]),.bloom=bool((*this)[P::bloom]),
+          .history=bool((*this)[P::taa])};
+}
+ScreenFeatures RenderSettings::residentScreen() const
+{
+  return type()==RendererType::frontier ? ScreenFeatures{} : screen();
+}
+const char* RenderSettings::modeName() const
+{
+  return reference()?"PathTracing":hybrid()?"HybridRT":type()==RendererType::frontier?"DiagnosticRaster":"Raster";
+}
+bool RenderSettings::samePipeline(const RenderSettings& other) const
+{
+  // Frontier owns a superset of screen resources. Changing its graph keeps
+  // the GPU scene and the device alive, including across diagnostic raster.
+  return type()==other.type() && residentScreen()==other.residentScreen();
+}
+void RenderSettings::validate() const
+{
+  if(!rhi::isBackendAvailable(backendFor(type(),rhi::defaultBackend())))
+    throw std::runtime_error(std::string(rendererName(type()))+" backend unavailable in this build");
+  for(auto& p:entries)
+    if(*p.pipeline && std::string_view(p.pipeline)!=rendererName(type()) && (*this)[p.id]!=p.initial)
+      throw std::runtime_error(std::string(p.key)+" is only available on "+p.pipeline);
+  if((reference() || hybrid()) && (*this)[P::debugView]) throw std::runtime_error("Raster debug views require DiagnosticRaster");
+  if((*this)[P::reflections] && !(*this)[P::rtgi]) throw std::runtime_error("Reflections require RTGI");
+}
+RendererSettings RenderSettings::apply(RenderParams& params) const
+{
+  auto& v=*this;
+  auto& d=params.debugOptions;
+  // Resolve the preset before the host's explicit controls, exactly once.
+  if (type() == RendererType::mobile)
+    applyMobileQuality(kDefaultMobileQuality, d);
+  const auto features=screen();
+  d.enableIBL=(reference() || hybrid()) && v[P::sky]>0;
+  if(reference() || hybrid()){
+    d.iblIntensity=v[P::sky];
+    d.referenceSkyYaw=glm::radians(v[P::skyYaw]);
+  }
+  d.enableGPUFrustumCulling=v[P::frustum];
+  d.enableGPUOcclusionCulling=v[P::occlusion];
+  d.enableGPUMeshletOcclusionCulling=false;
+  d.enablePointLights=v[P::pointLights];
+  d.pointLightIntensityScale=v[P::power];
+  params.lightSettings.shadowStrength=v[P::shadow];
+  d.enableAO=features.gtao;
+  d.aoRadius=v[P::radius];
+  d.aoIntensity=v[P::intensity];
+  d.enableSSR=features.ssr;
+  d.ssrThickness=v[P::thickness];
+  d.enablePostProcessing=true;
+  d.enableAdaptiveExposure=false;
+  d.enableTAA=features.history;
+  d.upscalingMode=features.history?1:0;
+  d.enableBloom=features.bloom;
+  d.bloomIntensity=v[P::bloomPower];
+  d.postExposure=v[P::exposure];
+  d.colorSaturation=v[P::saturation];
+  d.colorContrast=v[P::contrast];
+  const int mode=int(v[P::debugView]);
+  d.iblDebugMode=mode>=1 && mode<=6?mode+4:0;
+  d.showClusteredLightingHeatmap=mode==7;
+  d.showVelocity=mode==8;
+  RendererSettings out;
+  out.common={v[P::scale],features.history,features.bloom};
+  switch(type())
+  {
+    case RendererType::mobile: out.pipeline=MobileSettings{bool(v[P::occlusion]),features.gtao,features.ssr,std::nullopt}; break;
+    case RendererType::frontier: {
+      FrontierSettings product{bool(v[P::clustered]),bool(v[P::atlas])};
+      product.hybrid={hybrid(),bool(v[P::restir]),bool(v[P::compact]),uint32_t(v[P::raySamples]),
+        uint32_t(v[P::rayBounces]),v[P::rayDistance],v[P::rayBias],uint32_t(v[P::rayView])};
+      out.pipeline=product;
+      break;
+    }
+    case RendererType::hmobile: out.pipeline=HMobileSettings{bool(v[P::rtgi]),bool(v[P::reflections]),bool(v[P::rtao]),bool(v[P::direct])}; break;
+    default: throw std::logic_error("Missing pipeline");
+  }
+  return out;
+}
+}

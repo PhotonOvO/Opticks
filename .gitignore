@@ -2,6 +2,7 @@
 /build/
 /build-*/
 /out/
+/projects/
 CMakeUserPresets.json
 CMakeCache.txt
 CMakeFiles/
@@ -34,3 +35,12 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# External rendering assets and local runtime logs
+/resources
+*.log
+__pycache__/
+**/.gradle/
+**/.cxx/
+**/local.properties
+**/build/

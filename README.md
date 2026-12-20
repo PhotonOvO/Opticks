@@ -15,7 +15,7 @@ Opticks is a rendering research project exploring modern GPU architectures, real
 
 ## Renderer architecture
 
-The following describes the intended architecture, not a claim of implemented features.
+The three renderers have separate pipelines. The table lists their primary research platforms. Mobile also has a Metal 4 path on Apple platforms.
 
 | Renderer | Graphics API | Research direction |
 | --- | --- | --- |
@@ -33,9 +33,15 @@ The three renderers retain independent rendering strategies. Shared infrastructu
 - Neural graphics and AI-assisted rendering engineering.
 - Cross-platform graphics infrastructure and automated validation.
 
+## Generate projects
+
+Run `python generate.py windows --ide`, `python generate.py android --ide`, `python generate.py macos --ide` or `python generate.py ios --ide`. Omit `--ide` to use Ninja. All generated projects go under `projects/`. See the [generation guide](docs/renderer.md#project-generation) for prerequisites and options.
+
 ## Project status
 
-This repository is initialized as a research project. Renderer source code has not yet been migrated. Implementation status, build instructions, and feature support will be documented as the codebase evolves.
+The [renderer and host build guide](docs/renderer.md) covers the C++20 renderer library, Windows Viewer, Blender viewport add-on and Android NativeActivity. Quality is the Mobile default. Balanced and Performance remain selectable. Scene assets are external.
+
+The Windows targets retain the names `MGIPViewer`, `MGIPNative` and `MGIPBlenderAddon` for compatibility. The Android package uses `com.vkdemo` and `DemoAndroid`.
 
 ## Naming and identity
 

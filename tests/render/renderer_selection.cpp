@@ -1,0 +1,193 @@
+#include "../../src/render/renderer/RendererManager.h"
+#include "../../src/render/renderer/MobileRenderer.h"
+#include "../../src/render/renderer/FrontierRenderer.h"
+#include "../../src/render/renderer/HMobileRenderer.h"
+#include <type_traits>
+
+#include <array>
+#include <limits>
+
+int main()
+{
+	using namespace demo;
+	{
+		auto mobile = std::make_unique<MobilePipeline>(ScreenFeatures{false, false, false});
+		auto high = std::make_unique<HMobilePipeline>(ScreenFeatures{});
+		auto frontier = std::make_unique<FrontierPipeline>(ScreenFeatures{});
+		const auto a = mobile->recipe();
+		const auto b = high->recipe();
+		const auto c = frontier->recipe();
+		if (a.referenceRecorder || b.referenceRecorder || c.referenceRecorder != &frontier->reference.referencePass.recordReference) return 124;
+		if (a.select(true) || b.select(false) || c.select(false)) return 125;
+		auto* highRays = b.select(true);
+		auto* desktopRays = c.select(true);
+		if (!highRays || !desktopRays || highRays == desktopRays || highRays != b.select(true)) return 126;
+		if (b.select(false) || desktopRays != c.select(true)) return 127;
+		if (mobile->m_screenSpaceFeature.targets.selected.any() || !high->m_screenSpaceFeature.targets.selected.any()) return 128;
+	}
+	{
+		RendererManager manager;
+		try { (void)manager.select(0); return 121; }
+		catch (const std::out_of_range&) {}
+		try
+		{
+			manager.addHeadless(RendererType::mobile, rhi::BackendType::d3d12, {},
+			                    {64, 48}, rhi::TextureFormat::rgba8Unorm);
+			return 122;
+		}
+		catch (const std::runtime_error&) {}
+		if (manager.size() != 0) return 123;
+	}
+	static_assert(std::is_base_of_v<IRenderer, MobileRenderer>);
+	static_assert(std::is_base_of_v<IRenderer, FrontierRenderer>);
+	static_assert(std::is_base_of_v<IRenderer, HMobileRenderer>);
+	{
+		auto direct = std::make_unique<MobileRenderer>(std::unique_ptr<rhi::Device>{});
+		const auto initial = direct->services();
+		if (!initial.sceneUpload || !initial.rendererUi || direct->initializeHeadless({}, rhi::TextureFormat::undefined)) return 111;
+		direct->shutdown();
+		direct->shutdown();
+		if (direct->services().sceneUpload != initial.sceneUpload || direct->services().rendererUi != initial.rendererUi) return 112;
+	}
+	{
+		auto raster = std::make_unique<MobileRenderer>(ScreenFeatures{false, false, false});
+		const auto& support = raster->support();
+		if (support.initialized || support.rtgi || support.reference || support.type != RendererType::mobile) return 113;
+		if (rendererFor(rhi::BackendType::metal) != RendererType::hmobile) return 114;
+	}
+	for (bool ao : {false, true})
+	for (bool ssr : {false, true})
+	{
+		FeatureLinks links;
+		links.publish(Signal::normal, "GBuffer");
+		links.publish(Signal::depth, "Depth");
+		if (ssr)
+		{
+			links.publish(Signal::camera, "Camera");
+			links.publish(Signal::history, "History");
+		}
+		links.connectScreen({ao, ssr});
+		if (links.available(Signal::occlusion) != ao || links.available(Signal::reflection) != ssr) return 90;
+	}
+	FeatureLinks incomplete;
+	try { incomplete.connectScreen({true, false}); return 91; }
+	catch (const std::logic_error&) {}
+	incomplete.publish(Signal::depth, "Depth");
+	try { incomplete.publish(Signal::depth, "Duplicate"); return 92; }
+	catch (const std::logic_error&) {}
+	RenderParams frame{};
+	shaderio::CameraUniforms camera{};
+	SceneUploadResult scene{};
+	frame.cameraUniforms = &camera;
+	frame.gltfModel = &scene;
+	frame.viewportSize = {320, 180};
+	const RenderInput input{&frame};
+	if (input.camera() != &camera || input.scene() != &scene || input.requestedOutputExtent().width != 320)
+		return 25;
+	using Backend = rhi::BackendType;
+	using Layout = rhi::IndexedIndirectLayout;
+	static_assert(supportsBackend(RendererType::mobile, Backend::metal));
+	static_assert(backendFor(RendererType::mobile, Backend::metal) == Backend::metal);
+	static_assert(!supportsBackend(RendererType::mobile, Backend::d3d12));
+	static_assert(!supportsPath(RendererType::mobile, RenderPath::hybridRT));
+	static_assert(!supportsPath(RendererType::mobile, RenderPath::pathTracing));
+	static_assert(supportsPath(RendererType::hmobile, RenderPath::hybridRT));
+	static_assert(!supportsPath(RendererType::hmobile, RenderPath::pathTracing));
+	static_assert(supportsPath(RendererType::frontier, RenderPath::hybridRT));
+	static_assert(supportsPath(RendererType::frontier, RenderPath::pathTracing));
+	static_assert(rendererFor(Backend::vulkan) == RendererType::mobile);
+	static_assert(rendererFor(Backend::d3d12) == RendererType::frontier);
+	static_assert(rendererFor(Backend::metal) == RendererType::hmobile);
+
+	constexpr std::array backends{Backend::vulkan, Backend::d3d12, Backend::metal};
+	for (auto backend : backends)
+	{
+		const auto type = rendererFor(backend);
+		if (backendFor(type, Backend::vulkan) != backend) return 20;
+		for (auto other : backends)
+		{
+			if (other == backend) continue;
+			if (type == RendererType::mobile && other == Backend::metal)
+			{
+				auto mobile = RendererFactory::create(type, other);
+				if (bool(mobile) != rhi::isBackendAvailable(other)) return 115;
+				if (mobile && mobile.renderer->support().backend != other) return 116;
+				continue;
+			}
+			auto rejected = RendererFactory::create(type, other);
+			if (rejected || rejected.surfaceFactory || rejected.sceneUpload || rejected.diagnostic.empty()) return 1;
+		}
+		rhi::CapabilityReport caps{};
+		if (!validateRenderer(type, backend, caps)) return 2;
+		caps.coreGraphics = caps.coreCompute = caps.coreBindless = true;
+		caps.indirect = {backend == Backend::d3d12 ? Layout::drawIndexThenIndexed : Layout::indexed,
+		                 true, backend == Backend::metal, 1024};
+		if (validateRenderer(type, backend, caps)) return 3;
+		if (backend == Backend::metal && validateRenderer(RendererType::mobile, backend, caps)) return 120;
+		caps.indirect.counted = false;
+		if (!validateRenderer(type, backend, caps)) return 4;
+		caps.indirect.counted = true;
+		caps.indirect.layout = backend == Backend::d3d12 ? Layout::indexed : Layout::drawIndexThenIndexed;
+		if (!validateRenderer(type, backend, caps)) return 5;
+
+		auto selected = RendererFactory::create(RendererType::automatic, backend);
+		if (bool(selected) != rhi::isBackendAvailable(backend)) return 6;
+		if (!selected)
+		{
+			if (selected.diagnostic.empty()) return 7;
+			continue;
+		}
+		if (!selected.surfaceFactory || !selected.sceneUpload || !selected.rendererUi) return 8;
+		const auto& info = selected.renderer->support();
+		if (info.type != type || info.initialized || info.backend != backend) return 9;
+		RenderOutput output{.recorded = true};
+		selected.renderer->record({}, output);
+		if (output.recorded || output.submission.isValid() || output.contentValid || !output.color.isNull()
+		    || output.terminalState || output.colorSpace != OutputColorSpace::unknown) return 10;
+		if (RendererFactory::create(static_cast<RendererType>(0), backend)) return 11;
+	}
+
+	RendererSupport support{.type = RendererType::hmobile, .backend = Backend::metal,
+	                        .initialized = true, .apiRayQuery = true};
+	IntroFrameSchedule reference{.mode = IntroMode::Reference};
+	if (!unsupportedIntroPass(reference, support)) return 21;
+	support.reference = true;
+	if (!unsupportedIntroPass(reference, support)) return 22;
+	auto frontier = support;
+	frontier.type = RendererType::frontier;
+	frontier.backend = Backend::d3d12;
+	if (unsupportedIntroPass(reference, frontier)) return 117;
+	RendererSettings raySettings{};
+	raySettings.pipeline = FrontierSettings{.rtgi = true};
+	if (!validateSettings(raySettings, frontier)) return 118;
+	frontier.rtgi = true;
+	if (validateSettings(raySettings, frontier)) return 119;
+	IntroFrameSchedule realtime{};
+	realtime.activePassMask = 1u << static_cast<unsigned>(IntroPass::RTGI);
+	if (!unsupportedIntroPass(realtime, support)) return 23;
+	RendererSettings settings{};
+	settings.pipeline = HMobileSettings{.rtgi = true};
+	// API support alone does not establish runnable shader pipelines.
+	if (!validateSettings(settings, support)) return 12;
+	support.rtgi = true;
+	if (unsupportedIntroPass(realtime, support)) return 24;
+	if (validateSettings(settings, support)) return 13;
+	settings.pipeline = HMobileSettings{.rtgi = false, .reflections = true};
+	support.reflections = true;
+	if (!validateSettings(settings, support)) return 14;
+	static_assert(MobileSettings{}.quality == MobileQuality::quality);
+    settings.pipeline = MobileSettings{.ambientOcclusion = false};
+	if (!validateSettings(settings, support)) return 15;
+	support.type = RendererType::mobile;
+	support.backend = Backend::vulkan;
+	if (validateSettings(settings, support)) return 16;
+	settings.common.renderScale = std::numeric_limits<float>::quiet_NaN();
+	if (!validateSettings(settings, support)) return 17;
+	settings.common.renderScale = 0.5f;
+	settings.pipeline = FrontierSettings{.clusteredLighting = false};
+	if (!validateSettings(settings, support)) return 18;
+	support.type = RendererType::frontier;
+	support.backend = Backend::d3d12;
+	if (validateSettings(settings, support)) return 19;
+	return 0;
+}

@@ -1,0 +1,304 @@
+#include "../render/gpu_scene/SceneCandidate.h"
+#include "RenderHost.h"
+#include <json.hpp>
+#include <chrono>
+#include "../render/view/Camera.h"
+#include "../render/renderer/RendererManager.h"
+#include "../render/view/SceneViewResolver.h"
+#include "../render/pipelines/IntroHybridPipeline.h"
+#include "../loader/GltfLoader.h"
+#include "../scene/SceneAssetBuilder.h"
+#include "../scene/RuntimeSceneUpdate.h"
+#include "../rhi/RHICommandBuffer.h"
+#include <stb_image.h>
+#include <glm/gtc/type_ptr.hpp>
+#include <condition_variable>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <thread>
+#include <mutex>
+#include <cstring>
+
+namespace demo::host {
+struct Image {
+  std::vector<uint8_t> rgba;
+  int revision{};
+};
+
+void decode(RenderScene& input)
+{
+  for(size_t i = 0; i < input.paths.size(); ++i)
+  {
+    auto& image = input.model.images.at(i);
+    std::vector<uint8_t> bytes;
+    if(auto it = input.packed.find(int(i)); it != input.packed.end())
+      bytes = std::move(it->second);
+    else
+    {
+      std::ifstream file(std::filesystem::u8path(input.paths[i]), std::ios::binary | std::ios::ate);
+      if(!file || file.tellg() <= 0 || file.tellg() > INT_MAX)
+        throw std::runtime_error("Cannot open image: " + input.paths[i]);
+      bytes.resize(static_cast<size_t>(file.tellg()));
+      file.seekg(0);
+      if(!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size()))
+        throw std::runtime_error("Incomplete image");
+    }
+    int channels{};
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> data(
+        stbi_load_from_memory(bytes.data(), int(bytes.size()), &image.width, &image.height, &channels, 4),
+        stbi_image_free);
+    if(!data) throw std::runtime_error("Cannot decode image: " + input.paths[i]);
+    image.channels = 4;
+    image.pixels.assign(data.get(), data.get() + size_t(image.width)*image.height*4);
+  }
+}
+
+// A single producer owns staging. The worker alone owns the renderer and RHI.
+struct RenderHost::Worker {
+public:
+  uint32_t width, height;
+  std::string metrics{"{}"};
+  std::mutex mutex;
+  std::condition_variable wake;
+  Frame pending;
+  Image published;
+  bool stop{};
+  std::string error;
+  std::thread worker;
+
+  Worker(int w, int h) : width(w), height(h), worker([this]{ run(); }) {}
+  ~Worker()
+  {
+    {
+      std::lock_guard lock(mutex);
+      stop = true;
+    }
+    wake.notify_one();
+    worker.join();
+  }
+
+  void submit(Frame& staging)
+  {
+    Frame retired;
+    {
+      std::lock_guard lock(mutex);
+      if(!staging.scene)
+      {
+        staging.restartReference |= pending.restartReference;
+        staging.scene = std::move(pending.scene);
+        staging.nodes.merge(pending.nodes);
+        staging.materials.merge(pending.materials);
+        staging.lights.merge(pending.lights);
+      }
+      retired = std::move(pending);
+      pending = std::exchange(staging, Frame{});
+    }
+    wake.notify_one();
+  }
+
+  Frame next()
+  {
+    std::unique_lock lock(mutex);
+    wake.wait(lock, [&]{ return stop || pending.revision; });
+    if(stop) return {};
+    return std::exchange(pending, Frame{});
+  }
+
+  void run() noexcept
+  {
+    try
+    {
+      uint64_t sceneUploads=0;
+      uint64_t modeSwitches=0;
+      Frame request = next();
+      while(request.revision)
+      {
+        if(!request.scene) throw std::runtime_error("Missing scene");
+        decode(*request.scene);
+        demo::SceneAssetBuilder::BuildOptions options;
+        options.buildMeshlets = true;
+        auto scene = demo::prepareRuntimeScene(demo::SceneAssetBuilder::build(request.scene->model, options));
+        request.scene.reset();
+        auto& asset = scene.asset;
+        do
+        {
+        const auto resident=request.settings;
+        const auto type=resident.type();
+        const auto backend=backendFor(type,rhi::defaultBackend());
+        demo::SceneUploadResult binding;
+        RendererManager manager;
+        manager.addHeadless(type,backend,resident.residentScreen(),{width,height},rhi::TextureFormat::rgba8Unorm);
+        const auto& session=manager.active();
+        session.sceneUpload->executeUploadCommand([&](demo::rhi::CommandBuffer& cmd){
+          binding = session.sceneUpload->commitSceneUploadPlan(asset, scene.plan, cmd);
+        });
+        session.sceneUpload->waitForIdle();
+        session.giDebug->setDDGIEnabled(false);
+        ++sceneUploads;
+        int warmup = 3;
+        int activeMode = -1;
+        Image back;
+        do
+        {
+          const auto& settings=request.settings;
+          const int mode=settings.reference()?2:settings.hybrid()?1:0;
+          const bool entering=activeMode!=mode;
+          if(entering)
+          {
+            if(settings.reference() && !session.renderer->support().reference)
+              throw std::runtime_error("PathTracing requires ray query and the reference shader");
+            session.referenceControl->setIntroSchedule(demo::introBuildSchedule({
+              .mode=settings.reference()?demo::IntroMode::Reference:demo::IntroMode::Realtime,
+              .step=demo::kIntroFallbackStep,
+              .rayTracingAvailable=session.giDebug->supportsRayQueryInCompute(), .desktopTarget=true}));
+            if(activeMode>=0) ++modeSwitches;
+            activeMode=mode;
+            warmup=3;
+          }
+          if(settings.reference())
+          {
+            session.referenceControl->setReferenceSampling(uint32_t(request.settings[Parameter::seed]),
+                                                           uint32_t(request.settings[Parameter::block]),
+                                                           uint32_t(request.settings[Parameter::aov]), request.restartReference || entering);
+            session.referenceControl->setIntroReferenceTargetSamples(uint32_t(request.settings[Parameter::samples]));
+            session.referenceControl->setIntroReferenceMaxBounces(uint32_t(request.settings[Parameter::bounces]));
+          }
+          const auto started=std::chrono::steady_clock::now();
+          std::vector<demo::RuntimeNodeUpdate> nodes;
+          std::vector<demo::RuntimeMaterialUpdate> materials;
+          for(auto& [id,n] : request.nodes)
+          {
+            n.runtimeIdentity = asset.nodes.at(id).runtimeIdentity;
+            nodes.push_back(n);
+          }
+          for(auto& [id,m] : request.materials) materials.push_back(m);
+          if(!nodes.empty() || !materials.empty())
+            if(auto reason = session.sceneUpload->updateRuntimeScene(asset,binding,{nodes,materials,{}}))
+              throw std::runtime_error(reason);
+          for(auto& light : asset.lights)
+            if(auto it = request.lights.find(light.nodeIndex); it != request.lights.end())
+              light = it->second;
+
+          shaderio::CameraUniforms camera{};
+          auto proj = request.projection;
+          for(int i=0;i<4;++i)
+          {
+            if(backend!=rhi::BackendType::d3d12) proj[i][1] *= -1;
+            proj[i][2] = (proj[i][3]-proj[i][2])*0.5f;
+          }
+          demo::populateCameraUniforms(request.view,proj,glm::vec3(glm::inverse(request.view)[3]),camera);
+          demo::RenderParams params{};
+          params.viewportSize={width,height};
+          params.deltaTime=1.f/60;
+          params.timeSeconds=request.time;
+          params.renderUi=false;
+          params.cameraUniforms=&camera;
+          params.sceneLights=asset.lights;
+          params.sceneLightSceneNodes=asset.nodes;
+          if(!demo::applyPrimarySceneDirectionalLight(asset.lights, asset.nodes,
+                std::span<const demo::GltfNodeData>{}, params.lightSettings))
+            params.lightSettings.color=glm::vec3(0);
+          const auto overrides=request.settings.apply(params);
+          if(auto reason=validateSettings(overrides,session.renderer->support()))
+            throw std::runtime_error(reason);
+          const uint32_t target = settings.reference()?uint32_t(request.settings[Parameter::samples]):0;
+          const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? 8 : warmup);
+          bool superseded=false;
+          for(int i=0;i<limit;++i)
+          {
+            demo::RenderOutput output{};
+            session.renderer->record({&params,&overrides},output);
+            if(!output.recorded) throw std::runtime_error(output.diagnostic && *output.diagnostic ? output.diagnostic : "Record failed");
+            if(!output.contentValid || !output.submission.isValid() || output.color.isNull()
+               || output.outputExtent.width != width || output.outputExtent.height != height)
+              throw std::runtime_error("Invalid viewport frame output");
+            if(settings.reference())
+            {
+              const auto state=session.referenceControl->getIntroReferenceState();
+              if(state.output || state.converged() || (request.progressive && request.linearOutput.empty())) break;
+              if(i+1==limit) throw std::runtime_error("PathTracing failed to reach the requested SPP");
+              std::lock_guard lock(mutex);
+              if(stop) return;
+              if(pending.revision) { superseded=true; break; }
+            }
+          }
+          if(superseded) { request=next(); continue; }
+          if(!request.linearOutput.empty() &&
+             !session.debugResources->exportResource(DebugResource::outputHdr,request.linearOutput.c_str()))
+            throw std::runtime_error("Linear HDR export failed");
+          warmup=1;
+          back.rgba.resize(size_t(width)*height*4);
+          if(!session.debugResources->readOutput(back.rgba)) throw std::runtime_error("Viewport readback failed");
+          back.revision=request.revision;
+          const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started);
+          const auto& support=session.renderer->support();
+          auto stats=nlohmann::json{
+            {"pipeline",rendererName(type)},{"backend",rhi::toString(backend)},
+            {"mode",settings.modeName()},
+            {"denoiser",settings.hybrid()?"REBLUR_DIFFUSE_SPECULAR":"none"},
+            {"hybrid_view",settings.hybrid()?int(request.settings[Parameter::rayView]):0},
+            {"aov",settings.reference()?int(request.settings[Parameter::aov]):0},
+            {"converged",settings.reference() && session.referenceControl->getIntroReferenceState().converged()},
+            {"spp",settings.reference()?session.referenceControl->getIntroReferenceState().accumulatedSamples:0u},
+            {"scene_uploads",sceneUploads},{"mode_switches",modeSwitches},
+            {"revision",request.revision},{"frame_ms",elapsed.count()},
+            {"nodes",asset.nodes.size()},{"primitives",asset.primitives.size()},
+            {"materials",asset.materials.size()},{"textures",asset.textures.size()},
+            {"width",width},{"height",height},{"ray_query",support.apiRayQuery},{"hybrid_compiled",support.frontierHybrid},
+            {"rtgi",settings.hybrid() || support.rtgi},{"reflections",settings.hybrid() || support.reflections},
+            {"rtao",support.rayTracedAO},{"direct",settings.hybrid() || support.directLighting}
+          }.dump();
+          {
+            std::lock_guard lock(mutex);
+            if(!pending.revision) {
+              metrics=std::move(stats);
+              std::swap(published,back);
+            }
+          }
+          request = next();
+        } while(request.revision && !request.scene && resident.samePipeline(request.settings));
+        } while(request.revision && !request.scene);
+      }
+    }
+    catch(const std::exception& e)
+    {
+      std::lock_guard lock(mutex);
+      error=e.what();
+    }
+    catch(...)
+    {
+      std::lock_guard lock(mutex);
+      error="Native renderer failed";
+    }
+  }
+};
+
+RenderHost::RenderHost(int width,int height)
+{
+  if(width<16 || height<16 || width>4096 || height>4096)
+    throw std::invalid_argument("Render dimensions outside [16,4096]");
+  worker=std::make_unique<Worker>(width,height);
+}
+RenderHost::~RenderHost()=default;
+
+void RenderHost::submit()
+{
+  staging.settings.validate();
+  worker->submit(staging);
+}
+std::string RenderHost::statistics() const
+{
+  std::lock_guard lock(worker->mutex);
+  return worker->metrics;
+}
+int RenderHost::poll(int after,std::span<uint8_t> pixels)
+{
+  std::lock_guard lock(worker->mutex);
+  if(!worker->error.empty()) throw std::runtime_error(worker->error);
+  if(worker->published.revision<=after) return 0;
+  if(pixels.size()!=worker->published.rgba.size()) throw std::runtime_error("Invalid destination");
+  std::memcpy(pixels.data(),worker->published.rgba.data(),pixels.size());
+  return worker->published.revision;
+}
+} // namespace demo::host
