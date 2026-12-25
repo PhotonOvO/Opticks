@@ -52,6 +52,41 @@ try:
     for name in args[1:]:
         settings.pipeline = name
         draw()
+        if name == 'HMobile':
+            assert not settings.taa and not settings.bloom  # explicit edits survive a switch
+            assert not s.stats['preview_sun_active']
+            if s.stats['probe_gi']:
+                assert s.stats['mode'] == 'RT DDGI' and s.stats['probe_dispatch']
+                assert s.stats['probe_cascades'] == 3
+                assert settings.probe_multi_bounce and s.stats['probe_multi_bounce_active']
+                settings.probe_multi_bounce = False
+                draw()
+                assert s.stats['probe_dispatch'] and not s.stats['probe_multi_bounce_active']
+                settings.probe_multi_bounce = True
+                draw()
+                assert s.stats['probe_multi_bounce_active']
+                settings.debug_view = 'Probes'
+                for layer in ('Both', 'Outer', 'All'):
+                    settings.probe_cascade = layer
+                    draw()
+                settings.probe_cascade = 'Near'
+                for view_name in ('DDGI Irradiance', 'DDGI Visibility', 'DDGI Cascades'):
+                    settings.debug_view = view_name
+                    draw()
+                    assert s.stats['probe_dispatch']
+                settings.debug_view = 'Shaded'
+            settings.probe_gi = False
+            draw()
+            assert s.stats['mode'] == 'Raster'
+            settings.rtgi = settings.rtao = settings.direct = True
+            draw()
+            if s.stats['rtgi']:
+                assert s.stats['mode'] == 'HybridRT' and not s.stats['probe_dispatch']
+            settings.rtgi = settings.rtao = settings.direct = False
+            settings.probe_gi = True
+            draw()
+            if s.stats['probe_gi']:
+                assert s.stats['mode'] == 'RT DDGI' and s.stats['probe_dispatch']
         if name == 'Frontier' and s.stats.get('ray_query'):
             uploads = s.stats['scene_uploads']
             switches = s.stats['mode_switches']

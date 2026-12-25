@@ -173,6 +173,8 @@ namespace demo
 		}
 		m_radianceCacheFeature.bindFlaxDDGIInputs(FlaxDDGIView{
 			.asManager = m_rays ? &m_rays->scene.asManager : nullptr,
+			.geometry = m_rays ? &m_rays->scene.geometryMaterialDB : nullptr,
+			.materialSampler = m_data.m_linearRepeatSamplerHandle,
 			.iblEnvironmentView = m_lightingFeature.iblEnvironmentView,
 			.iblEnvironmentIntensity = inputs.iblEnvironmentIntensity,
 			.iblEnvironmentEnabled = inputs.iblEnvironmentEnabled,
@@ -187,7 +189,8 @@ namespace demo
 		}
 		const DDGIConfig& ddgiConfig = m_radianceCacheFeature.ddgiConfig;
 		m_radianceCacheFeature.bindGlobalSDFInputs(GlobalSDFPass::Bindings{
-			.ddgiProbeDataPathEnabled = inputs.ddgiProbeDataPathEnabled,
+			.ddgiProbeDataPathEnabled = inputs.ddgiProbeDataPathEnabled
+				&& !ddgiConfig.usesHardwareProbes(),
 			.flaxStyleDDGIRequested = inputs.flaxStyleDDGIRequested,
 			.flaxGIFreeze = ddgiConfig.flaxGIFreeze,
 			.flaxGISingleStep = ddgiConfig.flaxGISingleStep,

@@ -26,6 +26,11 @@ namespace demo
 		m_peerScene.waitForIdle();
 
 		const DDGIConfig& config = getDDGIConfig();
+		// HMobile starts without a volume. Allocate one only on an explicit
+		// switch to the legacy SDF tracer or its comparison kernel.
+		auto& sdf = m_radianceCacheFeature.globalSDFPass;
+		if (!config.usesHardwareProbes() && sdf && sdf->getVolume().sdfTexture.isNull())
+			sdf->initResources(m_submission.getRHIDevice(), m_submission.getFrameResourceCount());
 		const auto cascadeCount = m_radianceCacheFeature.initializeProbes(
 			m_submission.getRHIDevice(), config);
 		syncFlaxDDGIPassBindings();
@@ -258,6 +263,7 @@ void IndirectLighting::rebuildSurfaceAtlasObjects()
 		const bool wasEnabled = previousConfig.enabled;
 		const bool willBeEnabled = config.enabled;
 		const bool requiresResourceReset =
+			previousConfig.usesHardwareProbes() != config.usesHardwareProbes() ||
 			previousConfig.probeSpacing != config.probeSpacing ||
 			previousConfig.maxDistance != config.maxDistance ||
 			previousConfig.ddgiGamma != config.ddgiGamma ||
@@ -309,6 +315,11 @@ void IndirectLighting::rebuildSurfaceAtlasObjects()
 			m_peerScene.waitForIdle();
 			shutdownDDGIResources();
 			initFlaxDDGIResources();
+		}
+		else if (willBeEnabled && config.usesHardwareProbes() &&
+		         previousConfig.hardwareProbeMultiBounce != config.hardwareProbeMultiBounce)
+		{
+			m_radianceCacheFeature.resetProbes();
 		}
 	}
 
@@ -388,18 +399,26 @@ void IndirectLighting::rebuildSurfaceAtlasObjects()
 			status.reason = reason;
 		};
 
-		setStage(FlaxGIDebugStage::meshSDFInput,
-		         readiness.meshSDFLoaded ? FlaxGIDebugStageState::valid
-		                                 : FlaxGIDebugStageState::blocked,
-		         readiness.meshSDFLoaded ? std::string_view{}
-		                                 : std::string_view{"Load a mesh SDF before running FlaxGI"});
-		setStage(FlaxGIDebugStage::globalSDF,
-		         readiness.globalSDFVolumeReady ? FlaxGIDebugStageState::valid
-		                                         : FlaxGIDebugStageState::blocked,
-		         readiness.globalSDFVolumeReady ? std::string_view{}
-		                                         : std::string_view{"Global SDF volume is unavailable"});
-		setStage(FlaxGIDebugStage::surfaceAtlas, FlaxGIDebugStageState::notImplemented,
-		         "Raster pass is a skeleton and trace sampling is disabled");
+		if (getDDGIConfig().usesHardwareProbes())
+		{
+			for (auto stage : {FlaxGIDebugStage::meshSDFInput, FlaxGIDebugStage::globalSDF, FlaxGIDebugStage::surfaceAtlas})
+				setStage(stage, FlaxGIDebugStageState::disabled, "Hardware probes use the GPU scene");
+		}
+		else
+		{
+			setStage(FlaxGIDebugStage::meshSDFInput,
+			         readiness.meshSDFLoaded ? FlaxGIDebugStageState::valid
+			                                 : FlaxGIDebugStageState::blocked,
+			         readiness.meshSDFLoaded ? std::string_view{}
+			                                 : std::string_view{"Load a mesh SDF before running FlaxGI"});
+			setStage(FlaxGIDebugStage::globalSDF,
+			         readiness.globalSDFVolumeReady ? FlaxGIDebugStageState::valid
+			                                         : FlaxGIDebugStageState::blocked,
+			         readiness.globalSDFVolumeReady ? std::string_view{}
+			                                         : std::string_view{"Global SDF volume is unavailable"});
+			setStage(FlaxGIDebugStage::surfaceAtlas, FlaxGIDebugStageState::notImplemented,
+			         "Raster pass is a skeleton and trace sampling is disabled");
+		}
 		setStage(FlaxGIDebugStage::cascadeLayout,
 		         readiness.flaxResourcesReady ? FlaxGIDebugStageState::valid
 		                                      : FlaxGIDebugStageState::blocked,
@@ -578,6 +597,10 @@ void IndirectLighting::rebuildSurfaceAtlasObjects()
 		{
 			appendLocalLight(light, shaderio::LFlaxRadianceSourceSpot);
 		}
+
+		// TLAS hits already carry the live material emission. Mesh bounds
+		// approximate emitters only for SDF and retain the upload-time color.
+		if (getDDGIConfig().usesHardwareProbes()) return;
 
 		const float sceneRange = m_data.m_sceneView.sceneBoundsValid
 			? std::max(glm::length(m_data.m_sceneView.sceneBoundsMax - m_data.m_sceneView.sceneBoundsMin) * 1.25f, 4.0f)

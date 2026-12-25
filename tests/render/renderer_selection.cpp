@@ -19,10 +19,29 @@ int main()
 		const auto c = frontier->recipe();
 		if (a.referenceRecorder || b.referenceRecorder || c.referenceRecorder != &frontier->reference.referencePass.recordReference) return 124;
 		if (a.select(true) || b.select(false) || c.select(false)) return 125;
+		const auto& gi = high->m_radianceCacheFeature.ddgiConfig;
+		if (gi.enabled || gi.usesHardwareProbes()) return 129;
 		auto* highRays = b.select(true);
+		if (!gi.enabled || !gi.usesHardwareProbes() || gi.enableGlobalSurfaceAtlas || gi.rtgiEnabled
+		    || gi.maxCascades != 4 || gi.maxUpdatedProbesPerFrame != 168 || gi.raysPerProbe != 64) return 130;
+		std::vector<glm::uvec3> grids;
+		uint32_t budget = 0;
+		for (uint32_t i = 0; i < gi.maxCascades; ++i)
+		{
+			const auto dims = FlaxDDGIResources::computeProbesPerCascade(gi, i, gi.maxCascades);
+			if (dims != glm::uvec3(9, 5, 9)) return 131;
+			grids.push_back(dims);
+			const auto count = dims.x * dims.y * dims.z;
+			const auto share = computeFlaxGICascadeUpdateBudget(gi.maxUpdatedProbesPerFrame, count, i, gi.maxCascades);
+			if (share * 10u < count) return 132;
+			budget += share;
+		}
+		std::vector<DDGICascadeDesc> levels;
+		FlaxDDGIResources::computeCascades(gi, glm::vec3(0), glm::vec3(0), grids, levels);
+		if (budget != 168u || levels.size() != 4u || levels.back().probeSpacing != 12.f) return 133;
 		auto* desktopRays = c.select(true);
 		if (!highRays || !desktopRays || highRays == desktopRays || highRays != b.select(true)) return 126;
-		if (b.select(false) || desktopRays != c.select(true)) return 127;
+		if (b.select(false) || gi.enabled || gi.usesHardwareProbes() || desktopRays != c.select(true)) return 127;
 		if (mobile->m_screenSpaceFeature.targets.selected.any() || !high->m_screenSpaceFeature.targets.selected.any()) return 128;
 	}
 	{

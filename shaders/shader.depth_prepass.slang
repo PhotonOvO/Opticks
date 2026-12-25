@@ -16,7 +16,7 @@ struct VertexOutput
     float2 uv       : TEXCOORD0;
 };
 
-#if defined(DEMO_METAL_ICB)
+#if defined(DEMO_METAL)
 struct MetalIcbMaterialResources
 {
     Texture2D<float4> textures[LMaterialTextureCapacity];
@@ -28,15 +28,6 @@ DemoMetalSampler2D getBindlessTexture(uint index)
 {
     return makeDemoMetalSampler2D(
         materialResources.textures[index], materialResources.sampler);
-}
-#elif defined(DEMO_METAL)
-[[vk::binding(LBindTextures, LSetTextures)]]
-Texture2D<float4> inTextureResources[LMaterialTextureCapacity];
-[[vk::binding(LBindSharedTextureSampler, LSetTextures)]]
-SamplerState inTextureSampler;
-DemoMetalSampler2D getBindlessTexture(uint index)
-{
-    return makeDemoMetalSampler2D(inTextureResources[index], inTextureSampler);
 }
 #else
 [[vk::binding(LBindTextures, LSetTextures)]]

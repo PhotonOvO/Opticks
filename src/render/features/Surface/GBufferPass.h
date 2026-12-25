@@ -3,6 +3,9 @@
 #include "../../graph/LocalPhase.h"
 #include "../../draw/DrawStreamWriter.h"
 #include <vector>
+#ifdef DEMO_HAS_TVB2
+#include "TVB2Surface.h"
+#endif
 #include "../../graph/PassBindings.h"
 
 #include <cstdint>
@@ -19,7 +22,8 @@ namespace demo
 	private:
 		const VisibilityFrameData* m_visibility{};
 	public:
-		void setFrameInputs(const VisibilityFrameData* visibility) noexcept
+		mutable uint32_t tvb2Triangles{};
+        void setFrameInputs(const VisibilityFrameData* visibility) noexcept
 		{
 			m_visibility = visibility;
 		}
@@ -28,6 +32,9 @@ namespace demo
 		struct Bindings
 		{
 			bool localReadSupported{};
+#ifdef DEMO_HAS_TVB2
+            std::function<bool(TVB2Target&, std::vector<TVB2Instance>&)> collectTVB2;
+#endif
 			GBufferPassView view{};
 			std::function<void(uint32_t frameIndex, uint32_t objectCount)> publishRawCullingBootstrap{};
 			std::function<void(bool usedRawCullingStream, uint32_t objectCount)> recordRawVisibilitySource{};
@@ -50,5 +57,9 @@ namespace demo
 		mutable DrawStreamWriter m_directStream;
 		mutable std::vector<const MeshRecord*> m_directMeshes;
 		Bindings m_bindings{};
+#ifdef DEMO_HAS_TVB2
+        mutable std::vector<std::unique_ptr<TVB2Surface>> m_tvbSlots;
+        TVB2Surface* prepareTVB2(const PassContext&) const;
+#endif
 	};
 } // namespace demo

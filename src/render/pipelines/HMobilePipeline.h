@@ -7,6 +7,19 @@ namespace demo
 	{
 		explicit HMobilePipeline(ScreenFeatures features)
 		{
+			// Keep the mobile working set small. The three scrolling grids share
+			// the 128-probe budget, including on a camera cut.
+			auto& gi = m_radianceCacheFeature.ddgiConfig;
+			gi.enabled = false;
+			gi.enableGlobalSurfaceAtlas = false;
+			gi.giDistance = 6.f;
+			gi.maxCascades = 4;
+			gi.probeSpacing = 1.5f;
+			gi.indirectLightingIntensity = 1.0f;
+			gi.maxUpdatedProbesPerFrame = 168;
+			gi.raysPerProbe = 64;
+			gi.probeHistoryWeight = 0.75f;
+			gi.probeClassificationFrequency = 1;
 			connectScreenFeatures(features, m_screenSpaceFeature, m_postProcessFeature);
 		}
 
@@ -29,6 +42,8 @@ namespace demo
 		{
 			if (!rayQueries) rays.reset();
 			else if (!rays) rays = std::make_unique<RayResources>();
+			auto& gi = m_radianceCacheFeature.ddgiConfig;
+			gi.enabled = gi.flaxGIHardwareRayTracing = rayQueries;
 			return rays.get();
 		}
 

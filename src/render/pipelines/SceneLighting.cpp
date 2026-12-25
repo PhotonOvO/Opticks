@@ -270,7 +270,8 @@ namespace demo
 		{
 			const uint32_t sourceCount = static_cast<uint32_t>(std::min<size_t>(
 				m_radianceCacheFeature.flaxRadianceSources.size(), static_cast<size_t>(shaderio::LFlaxDDGIMaxRadianceSources)));
-			lightingUniforms.light.ddgiFlaxRadianceSourceParams = glm::uvec4(sourceCount, 0u, 0u, 0u);
+			lightingUniforms.light.ddgiFlaxRadianceSourceParams =
+				glm::uvec4(sourceCount, ddgiConfig.usesHardwareProbes() ? 1u : 0u, 0u, 0u);
 			for (uint32_t sourceIndex = 0; sourceIndex < sourceCount; ++sourceIndex)
 			{
 				lightingUniforms.light.ddgiFlaxRadianceSources[sourceIndex] =

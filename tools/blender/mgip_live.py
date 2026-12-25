@@ -1,10 +1,12 @@
-bl_info = {"name": "MGIP Live", "author": "MGIP", "version": (0, 2, 0),
+bl_info = {"name": "MGIP Live", "author": "MGIP", "version": (0, 2, 5),
            "blender": (5, 2, 0), "category": "Render", "location": "Render Engine > MGIP"}
 
 import ctypes as C
 import hashlib
 import json
+import os
 import time
+import sys
 from pathlib import Path
 
 import bpy
@@ -12,6 +14,7 @@ import numpy as np
 from bpy.app.handlers import persistent
 
 P, I, S = C.c_void_p, C.c_int, C.c_char_p
+_native_name = 'MGIPNative.dylib' if sys.platform == 'darwin' else 'MGIPNative.dll'
 _sessions = {}
 _library = None
 _catalog = []
@@ -48,11 +51,29 @@ def camera(view, projection, t):
     return tuple(c for m in (view, projection) for col in m.col for c in col) + (t,)
 
 
+def surface_bsdf(mat):
+    tree = mat.node_tree
+    if not tree:
+        return None
+    output = tree.get_output_node('ALL')
+    if output:
+        socket = output.inputs['Surface']
+        visited = set()
+        while socket.is_linked:
+            node = socket.links[0].from_node
+            if node.type == 'BSDF_PRINCIPLED':
+                return node
+            if node.type != 'REROUTE' or node in visited:
+                break
+            visited.add(node)
+            socket = node.inputs[0]
+    return next((n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+
+
 def material_data(mat):
     if not mat:
         return (0.8, 0.8, 0.8, 1, 0, 0.5, 0, 0, 0), ''
-    tree = mat.node_tree
-    node = next((n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED'), None) if tree else None
+    node = surface_bsdf(mat)
     if not node:
         return (*mat.diffuse_color, mat.metallic, mat.roughness, 0, 0, 0), ''
     inputs = node.inputs
@@ -116,8 +137,21 @@ def light_data(light):
 def redraw(self, context):
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
-            if area.type in {'VIEW_3D', 'PROPERTIES'}:
+            if area.type in {'VIEW_3D', 'PROPERTIES', 'NODE_EDITOR'}:
                 area.tag_redraw()
+
+
+def environment_available():
+    override = os.environ.get('MGIP_ENVIRONMENT_PATH')
+    if override:
+        return Path(override).is_file()
+    relative = 'resources/texture/environment/lilienstein_4k.ktx2'
+    return (Path(_library._name).parent / relative).is_file() or Path(relative).is_file()
+
+
+def hmobile_default(settings, value, is_set):
+    # Shared post effects follow the pipeline only until explicitly edited.
+    return value if is_set else settings.pipeline == 'HMobile'
 
 
 def make_properties():
@@ -127,6 +161,14 @@ def make_properties():
         key = field['key']
         common = dict(name=field['label'], update=redraw)
         default = field['default']
+        # Provide reflections even for imported scenes without lights. Explicit
+        # values saved in a .blend (including zero) override this RNA default.
+        if key == 'pt_sky' and sys.platform == 'darwin' and environment_available():
+            default = 0.5
+        if key == 'preview_sun':
+            default = True
+        if key in {'taa', 'bloom', 'gtao', 'ssr'}:
+            common['get_transform'] = hmobile_default
         if field['kind'] == 'bool':
             prop = bpy.props.BoolProperty(default=bool(default), **common)
         elif field['key'] in ('pt_samples', 'pt_bounces', 'pt_seed', 'pt_block', 'rt_samples', 'rt_bounces'):
@@ -187,6 +229,8 @@ class MGIP_PT_features(bpy.types.Panel):
         for field in _catalog:
             if field['pipeline'] and field['pipeline'] != settings.pipeline:
                 continue
+            if field['key'] in {'probe_cascade', 'probe_brightness'} and settings.debug_view != 'Probes':
+                continue
             group = field['group']
             if group not in groups:
                 box = groups[group] = self.layout.box()
@@ -195,7 +239,18 @@ class MGIP_PT_features(bpy.types.Panel):
             row.enabled = (not field['parent'] or bool(getattr(settings, field['parent'])))
             if info.get('pipeline') == settings.pipeline and info.get(field['key']) is False:
                 row.enabled = False
+            if field['key'] == 'probe_multi_bounce' and (settings.rtgi or settings.rtao or settings.direct):
+                row.enabled = False
+            if field['key'] == 'probe_gi' and (settings.rtgi or settings.rtao or settings.direct):
+                row.enabled = False
+                groups[group].label(text='Screen ray passes override DDGI', icon='INFO')
             row.prop(settings, field['key'])
+            if field['key'] == 'debug_view' and settings.debug_view == 'Probes':
+                hint = probe_hint(settings, info)
+                if hint:
+                    groups[group].label(text=hint, icon='INFO')
+            if field['key'] == 'pt_sky' and settings.pt_sky > 0 and not environment_available():
+                groups[group].label(text='HDR environment missing', icon='ERROR')
         if not pipeline['available']:
             self.layout.label(text=pipeline['backend'] + ' unavailable in this build', icon='ERROR')
         if session and session.error:
@@ -203,6 +258,8 @@ class MGIP_PT_features(bpy.types.Panel):
         if info and settings.stats:
             box = self.layout.box()
             box.label(text=f"{info['pipeline']} / {info['backend']}  {info['width']} x {info['height']}")
+            if info['pipeline'] == 'HMobile':
+                box.label(text=info['mode'] + (' + Preview Sun' if info.get('preview_sun_active') else ''))
             box.label(text=f"Frame {info['revision']}   {info['frame_ms']:.2f} ms incl. readback")
             box.label(text=f"{info['nodes']} nodes   {info['primitives']} primitives")
             box.label(text=f"{info['materials']} materials   {info['textures']} textures")
@@ -217,6 +274,7 @@ class Session:
         self.width, self.height = width, height
         self.pixels = np.empty((height, width, 4), np.uint8)
         self.rev = self.shown = self.builds = self.patches = 0
+        self.refinements = 0
         self.camera = None
         self.last_settings = None
         self.stats = {}
@@ -235,7 +293,7 @@ class Session:
         self.checks = []
         self.error = ''
         self.texture = None
-        self.texture_rev = 0
+        self.texture_rev = self.presented_rev = 0
         self.last_draw = time.monotonic()
 
     def close(self):
@@ -332,7 +390,8 @@ class Session:
                       normal.ctypes.data, uv.ctypes.data, selected.size, selected.ctypes.data)
             self.primitives += 1
 
-    def submit(self, view):
+    def submit(self, view, *, refine=False):
+        self.refinements = self.refinements + 1 if refine else 0
         self.rev += 1
         self.camera = view
         self.call('settings', floats(self.options), len(self.options))
@@ -463,7 +522,7 @@ class Session:
             self.stats = json.loads(self.dll.mg_statistics(self.handle))
             if not bpy.app.background:
                 for area in bpy.context.screen.areas:
-                    if area.type == 'PROPERTIES':
+                    if area.type in {'PROPERTIES', 'NODE_EDITOR'}:
                         area.tag_redraw()
         return rev
 
@@ -475,7 +534,7 @@ class Session:
 def library_path(context):
     package = context.preferences.addons.get(__name__)
     path = package.preferences.library if package else ''
-    return bpy.path.abspath(path) if path else str(Path(__file__).with_name('MGIPNative.dll'))
+    return bpy.path.abspath(path) if path else str(Path(__file__).with_name(_native_name))
 
 
 def load_preferences(self, context):
@@ -486,16 +545,35 @@ def load_preferences(self, context):
 
 class MGIPPreferences(bpy.types.AddonPreferences):
     bl_idname = __name__
-    library: bpy.props.StringProperty(name='MGIPNative.dll', subtype='FILE_PATH', update=load_preferences)
+    library: bpy.props.StringProperty(name=_native_name, subtype='FILE_PATH', update=load_preferences)
 
     def draw(self, context):
         self.layout.prop(self, 'library')
+
+
+def present_viewport(key, revision):
+    # A redraw tagged inside view_draw can be consumed by the current draw.
+    # Resolve the region again after returning to Blender's event loop.
+    session = _sessions.get(key)
+    if not session or session.texture_rev != revision:
+        return
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == 'VIEW_3D' and any(r.as_pointer() == key for r in area.regions):
+                area.tag_redraw()
+                # Give the compositor a second tick to present the new texture.
+                if session.presented_rev != revision:
+                    session.presented_rev = revision
+                    return 0.1
+                return
 
 
 class MGIPEngine(bpy.types.RenderEngine):
     bl_idname = 'MGIP_NATIVE'
     bl_label = 'MGIP'
     bl_use_preview = False
+    # Keep Shader Editor bound to the active material’s standard Principled tree.
+    bl_use_shading_nodes_custom = False
 
     def view_update(self, context, depsgraph):
         # The persistent depsgraph handler queues each evaluated change once.
@@ -523,7 +601,7 @@ class MGIPEngine(bpy.types.RenderEngine):
                 del _sessions[key]
                 session = None
             if session is None:
-                scale = min(1, 1280 / max(region.width, region.height))
+                scale = min(1, 2048 / max(region.width, region.height))
                 session = Session(load_library(library_path(context)), max(16, int(region.width * scale)),
                                   max(16, int(region.height * scale)))
                 _sessions[key] = session
@@ -534,7 +612,8 @@ class MGIPEngine(bpy.types.RenderEngine):
             rv = context.region_data
             session.sync(depsgraph, camera(rv.view_matrix, rv.window_matrix, context.scene.frame_current_final))
             session.poll()
-            if session.shown and session.texture_rev != session.shown:
+            updated = session.shown and session.texture_rev != session.shown
+            if updated:
                 data = np.ascontiguousarray(session.pixels[::-1], dtype=np.float32)
                 data *= 1.0 / 255
                 buffer = gpu.types.Buffer('FLOAT', data.size, data.ravel())
@@ -542,6 +621,18 @@ class MGIPEngine(bpy.types.RenderEngine):
                 session.texture_rev = session.shown
             if session.texture:
                 draw_texture_2d(session.texture, (0, 0), region.width, region.height)
+            # Advance the temporal buffers only after the latest edit is visible.
+            # Keep at most one refinement in flight and stop when the view settles.
+            # Allow three 10-frame sweeps for light to propagate after an edit.
+            limit = 29 if session.stats.get('probe_multi_bounce_active') else 12
+            if (updated and not session.busy() and session.refinements < limit
+                    and session.stats.get('pipeline') == 'HMobile'
+                    and session.stats.get('mode') in {'HybridRT', 'RT DDGI'}
+                    and context.scene.mgip_render.debug_view in {'Shaded', 'Probes', 'DDGI Irradiance', 'DDGI Visibility', 'DDGI Cascades'}):
+                session.submit(session.camera, refine=True)
+            if updated and not session.busy():
+                revision = session.texture_rev
+                bpy.app.timers.register(lambda: present_viewport(key, revision), first_interval=0.05)
             if session.busy():
                 self.tag_redraw()
         except Exception as error:
@@ -578,6 +669,8 @@ def updates(scene, graph):
     if not _undo:
         for session in _sessions.values():
             session.observe(graph)
+        if any(s.material_dirty for s in _sessions.values()):
+            redraw(None, None)
 
 
 @persistent
@@ -593,6 +686,90 @@ handlers = [(bpy.app.handlers.load_pre, close_all),
             (bpy.app.handlers.undo_pre, before_undo), (bpy.app.handlers.redo_pre, before_undo),
             (bpy.app.handlers.undo_post, after_undo), (bpy.app.handlers.redo_post, after_undo),
             (bpy.app.handlers.depsgraph_update_post, updates)]
+
+
+def rendered_sessions(screen):
+    for area in screen.areas:
+        if area.type == 'VIEW_3D' and area.spaces.active.shading.type == 'RENDERED':
+            for region in area.regions:
+                session = _sessions.get(region.as_pointer())
+                if session and not session.building and not session.error:
+                    yield area, session
+
+
+def watch_shader_edits():
+    # Slider interaction can coalesce depsgraph notifications. Compare only
+    # visible shader editors, keeping no RNA references across callbacks.
+    if _undo or not _sessions:
+        return 0.25
+    for window in bpy.context.window_manager.windows:
+        if window.scene.render.engine != 'MGIP_NATIVE':
+            continue
+        for editor in window.screen.areas:
+            if editor.type != 'NODE_EDITOR' or editor.spaces.active.tree_type != 'ShaderNodeTree':
+                continue
+            mat = editor.spaces.active.id
+            if not isinstance(mat, bpy.types.Material):
+                continue
+            for area, session in rendered_sessions(window.screen):
+                last = session.values.get(mat.name_full)
+                if last is not None and material_data(mat) != last:
+                    session.material_dirty = True
+                    area.tag_redraw()
+    return 0.1
+
+
+def probe_hint(settings, info):
+    if settings.pipeline != 'HMobile':
+        return 'Select HMobile for probes'
+    if not settings.probe_gi:
+        return 'Enable DDGI (RT probes)'
+    if settings.rtgi or settings.rtao or settings.direct:
+        return 'Disable RTGI, RTAO and Direct lighting'
+    if info.get('pipeline') == 'HMobile' and not info.get('probe_gi', True):
+        return 'RT probes unavailable'
+    return ''
+
+
+def draw_probe_controls(self, context):
+    if (not _properties or context.scene.render.engine != 'MGIP_NATIVE'
+            or context.space_data.shading.type != 'RENDERED'):
+        return
+    settings = context.scene.mgip_render
+    if settings.pipeline != 'HMobile':
+        return
+    row = self.layout.row(align=True)
+    row.prop_enum(settings, 'debug_view', 'Probes', text='Probes', icon='LIGHTPROBE_VOLUME')
+    if settings.debug_view == 'Probes':
+        row.prop_enum(settings, 'debug_view', 'Shaded', text='Shaded')
+        hint = probe_hint(settings, {})
+        if hint:
+            row.label(text=hint, icon='INFO')
+        else:
+            row.prop(settings, 'probe_cascade', text='')
+
+
+def draw_material_status(self, context):
+    if context.scene.render.engine != 'MGIP_NATIVE' or context.space_data.tree_type != 'ShaderNodeTree':
+        return
+    if not _properties:
+        return
+    self.layout.prop(context.scene.mgip_render, 'debug_view', text='MGIP')
+    mat = context.space_data.id
+    if not isinstance(mat, bpy.types.Material):
+        return
+    session = next((s for _, s in rendered_sessions(context.screen)
+                    if mat.name_full in s.values), None)
+    if not session:
+        self.layout.label(text='MGIP: material not in rendered view')
+        return
+    node = surface_bsdf(mat)
+    if node and node.inputs['Roughness'].is_linked:
+        self.layout.label(text='MGIP: linked roughness unsupported', icon='ERROR')
+        return
+    value = node.inputs['Roughness'].default_value if node else mat.roughness
+    sent = session.values[mat.name_full][0][5]
+    self.layout.label(text=f'Roughness {value:.3f} → {sent:.3f}   Frame {session.shown}/{session.rev}')
 
 
 def retire_closed_views():
@@ -618,14 +795,21 @@ def register():
     if _library:
         make_properties()
     bpy.utils.register_class(MGIP_PT_features)
+    bpy.types.VIEW3D_HT_header.append(draw_probe_controls)
+    bpy.types.NODE_HT_header.append(draw_material_status)
     for collection, callback in handlers:
         collection.append(callback)
     if not bpy.app.background:
         bpy.app.timers.register(retire_closed_views, persistent=True)
+        bpy.app.timers.register(watch_shader_edits, persistent=True)
 
 
 def unregister():
     global _properties
+    bpy.types.VIEW3D_HT_header.remove(draw_probe_controls)
+    bpy.types.NODE_HT_header.remove(draw_material_status)
+    if bpy.app.timers.is_registered(watch_shader_edits):
+        bpy.app.timers.unregister(watch_shader_edits)
     if bpy.app.timers.is_registered(retire_closed_views):
         bpy.app.timers.unregister(retire_closed_views)
     close_all()

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -450,16 +451,43 @@ MetalPipelineRecord compileMetalGraphicsPipeline(
   if(vertex == nullptr)
     throw std::invalid_argument("Metal graphics pipeline requires a vertex shader");
 
+  bool useNestedMaterialBuffer = desc.supportsGpuGeneratedCommands;
+  if(!useNestedMaterialBuffer)
+  {
+    for(const PipelineArgumentSlotDesc& slot : desc.bindingSchema.argumentSlots)
+    {
+      const MetalArgumentLayoutRecord* layout =
+        resources.tryGetArgumentLayout(slot.layout);
+      if(layout == nullptr)
+        continue;
+      for(const ArgumentBinding& binding : layout->bindings)
+      {
+        if(binding.bindless || binding.arrayCount > 128u)
+        {
+          useNestedMaterialBuffer = true;
+          break;
+        }
+      }
+      if(useNestedMaterialBuffer)
+        break;
+    }
+  }
+
   MetalPipelineRecord result;
   result.kind = MetalPipelineKind::graphics;
   result.debugName = std::string(vertex->entryPoint);
   result.bindingLayout = buildMetalPipelineBindingLayout(
     desc.bindingSchema, desc.vertexInput, resources,
-    desc.supportsGpuGeneratedCommands);
+    useNestedMaterialBuffer);
   result.rasterState = desc.rasterState;
   result.depthState = desc.depthState;
   result.specializationVariant = desc.specializationVariant;
-  result.supportsGpuGeneratedCommands = desc.supportsGpuGeneratedCommands;
+  // Shader validation can silently drop GPU-generated ICB draws on Xcode 27.
+  // Keep the same shader ABI and consume the builder's clamped arguments via
+  // individual indirect draws when validation is enabled by the app or shell.
+  const char* validation = std::getenv("MTL_SHADER_VALIDATION");
+  const bool validateShaders = enableShaderValidation || (validation && std::atoi(validation) != 0);
+  result.supportsGpuGeneratedCommands = desc.supportsGpuGeneratedCommands && !validateShaders;
 
   FunctionDescriptorOwner vertexFunction = makeFunctionDescriptor(
     *vertex, resources, desc.supportsGpuGeneratedCommands);
@@ -484,9 +512,6 @@ MetalPipelineRecord compileMetalGraphicsPipeline(
     pipelineDesc->setSupportIndirectCommandBuffers(
       MTL4::IndirectCommandBufferSupportStateEnabled);
   }
-  // Xcode 27 beta's shader validation drops draws from GPU-generated ICBs and
-  // then crashes its diagnostic decoder. The Slang ICB builder and ordinary
-  // pipelines remain validated; API validation still covers this PSO.
   configurePipelineOptions(*pipelineDesc, enableShaderValidation,
                            result.supportsGpuGeneratedCommands);
 

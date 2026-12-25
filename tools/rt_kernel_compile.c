@@ -3,8 +3,8 @@
 //
 // Mirrors tools/rt_demo/ddgi_compile.c but takes the descriptor-table sizes from
 // the command line so multiple GI kernels can share one root signature shape:
-//   rt_kernel_compile <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount]
-// Defaults match the DDGI trace kernel (SRV 11 / UAV 2 / sampler 5 / CBV 1).
+//   rt_kernel_compile <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount] [sdk]
+// Defaults match the SDF comparison kernel (SRV 11 / UAV 2 / sampler 5 / CBV 1).
 
 #include <metal_irconverter/metal_irconverter.h>
 #include <stdio.h>
@@ -39,7 +39,7 @@ int main(int argc, char** argv)
   if(argc < 4)
   {
     fprintf(stderr,
-            "usage: %s <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount]\n",
+            "usage: %s <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount] [sdk]\n",
             argv[0]);
     return 2;
   }
@@ -107,7 +107,11 @@ int main(int argc, char** argv)
   IRCompiler* compiler = IRCompilerCreate();
   IRCompilerSetGlobalRootSignature(compiler, root);
   IRCompilerSetMinimumGPUFamily(compiler, IRGPUFamilyApple9);
-  IRCompilerSetMinimumDeploymentTarget(compiler, IROperatingSystem_macOS, "26.0.0");
+  const char* sdk = argc > 7 ? argv[7] : "macosx";
+  IRCompilerSetMinimumDeploymentTarget(compiler,
+      strcmp(sdk, "iphoneos") == 0 ? IROperatingSystem_iOS :
+      strcmp(sdk, "iphonesimulator") == 0 ? IROperatingSystem_iOSSimulator : IROperatingSystem_macOS,
+      "26.0.0");
   IRError* compileError = NULL;
   IRObject* ir = IRCompilerAllocCompileAndLink(compiler, entry, object, &compileError);
   if(ir == NULL)

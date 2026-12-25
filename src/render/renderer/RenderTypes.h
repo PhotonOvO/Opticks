@@ -118,6 +118,7 @@ namespace demo
 		float colorContrast{1.0f};
 		float colorGamma{1.0f};
 		float colorLutStrength{0.0f};
+		int tonemapMode{0}; // 0=ACES, 1=AgX, 2=Single-pass HDR Log2-shaper 3D LUT
 		float vignetteIntensity{0.0f};
 		float lensDirtIntensity{0.0f};
 		float iblIntensity{1.0f};
@@ -144,7 +145,7 @@ namespace demo
 		// Reserved Flax GI debug toggles. They do not allocate or dispatch
 		// resources until the matching Surface Atlas / cascaded DDGI stages land.
 		bool ddgiDebugSurfaceAtlasCoverage{false};
-		int ddgiDebugCascadeIndex{0}; // -1 = all cascades, 0-3 = specific cascade
+		int ddgiDebugCascadeIndex{0}; // -2 = first two, -1 = all cascades, 0-3 = specific cascade
 		bool ddgiDebugActiveProbes{true};
 		bool ddgiDebugProbeState{false};
 		int flaxGIDebugMode{0}; // 0=Off, 1=Irradiance, 2=No visibility, 3=Diffuse, 4=Gate, 5=Direct atlas

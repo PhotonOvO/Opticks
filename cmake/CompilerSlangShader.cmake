@@ -679,16 +679,22 @@ endfunction()
 # Locate the RT toolchain once; sets MGIP_RT_TOOLCHAIN_FOUND and builds the
 # converter helper tool. Safe to call multiple times.
 function(mgip_setup_rt_toolchain)
-  if(TARGET mgip_rt_metallib_compile)
+  if(TARGET mgip_rt_metallib_compile OR TARGET mgip_rt_kernel_compile)
     set(MGIP_RT_TOOLCHAIN_FOUND TRUE PARENT_SCOPE)
     return()
   endif()
-  find_program(MGIP_DXC_EXECUTABLE dxc)
-  find_library(MGIP_METALIRCONVERTER_LIB metalirconverter)
-  find_path(MGIP_METALIRCONVERTER_INCLUDE_DIR metal_irconverter/metal_irconverter.h)
+  # Both DXC and the converter execute on the build host.
+  find_program(MGIP_DXC_EXECUTABLE dxc NO_CMAKE_FIND_ROOT_PATH)
+  find_library(MGIP_METALIRCONVERTER_LIB metalirconverter NO_CMAKE_FIND_ROOT_PATH)
+  find_path(MGIP_METALIRCONVERTER_INCLUDE_DIR metal_irconverter/metal_irconverter.h NO_CMAKE_FIND_ROOT_PATH)
   if(NOT MGIP_DXC_EXECUTABLE OR NOT MGIP_METALIRCONVERTER_LIB OR NOT MGIP_METALIRCONVERTER_INCLUDE_DIR)
     message(STATUS "Metal RT toolchain (dxc / libmetalirconverter) not found; RT shader compilation disabled")
     set(MGIP_RT_TOOLCHAIN_FOUND FALSE PARENT_SCOPE)
+    return()
+  endif()
+  if(DEMO_PLATFORM_IOS)
+    # Only the inline compute kernels are portable to the iOS backend.
+    set(MGIP_RT_TOOLCHAIN_FOUND TRUE PARENT_SCOPE)
     return()
   endif()
   add_executable(mgip_rt_metallib_compile "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/rt_metallib_compile.c")
@@ -812,11 +818,11 @@ endfunction()
 #   [SRV <n>] [UAV <n>] [SMP <n>] [VARIABLE_NAME <id>] [EXTRA_FLAGS ...])
 function(compile_slang_metal_rt_kernel)
   cmake_parse_arguments(K "" "NAME;SHADER_FILE;ENTRY;OUTPUT_DIR;HEADER_VAR;SRV;UAV;SMP;VARIABLE_NAME;AVAILABLE_VAR" "EXTRA_FLAGS" ${ARGN})
+  if(NOT K_VARIABLE_NAME)
+    string(MAKE_C_IDENTIFIER "${K_NAME}_metallib" K_VARIABLE_NAME)
+  endif()
   mgip_setup_rt_toolchain()
   if(NOT MGIP_RT_TOOLCHAIN_FOUND)
-    # Cross toolchains (iOS) do not resolve the host MSC libs. Keep the build
-    # configuring by emitting an empty header; the caller compiles the kernel
-    # out via the availability define.
     message(STATUS "MSC RT kernel toolchain not found; skipping ${K_NAME} (RTGI disabled)")
     file(MAKE_DIRECTORY "${K_OUTPUT_DIR}")
     set(_stub "${K_OUTPUT_DIR}/${K_NAME}.metallib.h")
@@ -836,10 +842,22 @@ function(compile_slang_metal_rt_kernel)
   if(NOT K_SMP)
     set(K_SMP 5)
   endif()
-  if(NOT K_VARIABLE_NAME)
-    string(MAKE_C_IDENTIFIER "${K_NAME}_metallib" K_VARIABLE_NAME)
-  endif()
 
+  if(DEMO_PLATFORM_IOS)
+    set(_kernel_tool "${CMAKE_BINARY_DIR}/host/rt_kernel_compile")
+    if(NOT TARGET mgip_rt_kernel_compile)
+      get_filename_component(_msc_dir "${MGIP_METALIRCONVERTER_LIB}" DIRECTORY)
+      set(_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/rt_kernel_compile.c")
+      add_custom_command(OUTPUT "${_kernel_tool}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/host"
+        COMMAND xcrun --sdk macosx clang -O2 "-I${MGIP_METALIRCONVERTER_INCLUDE_DIR}"
+          "${_source}" "${MGIP_METALIRCONVERTER_LIB}" "-Wl,-rpath,${_msc_dir}" -o "${_kernel_tool}"
+        DEPENDS "${_source}" "${MGIP_METALIRCONVERTER_LIB}" VERBATIM)
+      add_custom_target(mgip_rt_kernel_compile DEPENDS "${_kernel_tool}")
+    endif()
+  else()
+    set(_kernel_tool "$<TARGET_FILE:mgip_rt_kernel_compile>")
+  endif()
   if(NOT TARGET mgip_rt_kernel_compile)
     add_executable(mgip_rt_kernel_compile
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/rt_kernel_compile.c")
@@ -878,9 +896,9 @@ function(compile_slang_metal_rt_kernel)
     VERBATIM)
   add_custom_command(
     OUTPUT "${_metallib}"
-    COMMAND "$<TARGET_FILE:mgip_rt_kernel_compile>"
-      "${_dxil}" "${K_ENTRY}" "${_metallib}" "${K_SRV}" "${K_UAV}" "${K_SMP}"
-    DEPENDS mgip_rt_kernel_compile "${_dxil}"
+    COMMAND "${_kernel_tool}"
+      "${_dxil}" "${K_ENTRY}" "${_metallib}" "${K_SRV}" "${K_UAV}" "${K_SMP}" "${DEMO_METAL_SDK}"
+    DEPENDS mgip_rt_kernel_compile "${_kernel_tool}" "${_dxil}"
     COMMENT "RT kernel DXIL->metallib (MSC): ${K_NAME}"
     VERBATIM)
   add_custom_command(

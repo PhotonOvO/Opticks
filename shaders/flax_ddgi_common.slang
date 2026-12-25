@@ -278,6 +278,9 @@ bool getProbeUpdateSelection(
         (updateCount * kFlaxDDGIHighPriorityBudgetNumerator
          + kFlaxDDGIHighPriorityBudgetDenominator - 1u)
         / kFlaxDDGIHighPriorityBudgetDenominator);
+    // On the hardware path only cells without valid history are priority.
+    // Finish those before refreshing already lit cells.
+    if (ddgi.radianceSourceParams.y != 0u) prioritySlots = updateCount;
     prioritySlots = min(prioritySlots, priorityCount);
     uint regularSlots = min(regularCount, updateCount - prioritySlots);
     prioritySlots += min(priorityCount - prioritySlots,
@@ -285,6 +288,11 @@ bool getProbeUpdateSelection(
     if (updateSlot < prioritySlots)
     {
         uint priorityOffset = ddgi.updateParams[cascadeIndex].z;
+        // Logical order is Y, Z, X. During a cold start take a centered
+        // slice of the shrinking list so the camera-height slab lights first.
+        // Keep the rotating offset for smaller scroll updates.
+        if (ddgi.radianceSourceParams.y != 0u && priorityCount > totalProbes / 2u)
+            priorityOffset = (priorityCount - prioritySlots) / 2u;
         uint prioritySlot = priorityCount == 0u ? 0u
             : (priorityOffset + updateSlot) % priorityCount;
         probeIndex = activeProbes[priorityListBase + prioritySlot];
@@ -440,7 +448,8 @@ float3 sampleFlaxDDGIIrradianceCascade(
     float3 worldNormal,
     uint cascadeIndex,
     float probesSpacing,
-    float3 biasedWorldPosition)
+    float3 biasedWorldPosition,
+    bool showVisibility)
 {
     // Clamp cascade index
     if (cascadeIndex >= ddgi.probesCounts.w)
@@ -462,6 +471,7 @@ float3 sampleFlaxDDGIIrradianceCascade(
     // Trilinear interpolation over 8 nearest probes
     float3 irradiance = float3(0,0,0);
     float totalWeight = 0.0f;
+    float visibleWeight = 0.0f;
     float validTrilinearWeight = 0.0f;
     float inactiveTrilinearWeight = 0.0f;
     float2 surfaceNormalOct = flaxOctahedralEncode(worldNormal);
@@ -509,12 +519,11 @@ float3 sampleFlaxDDGIIrradianceCascade(
         float3 probeToPointDir = -pointToProbeDir;
         float2 probeToPointOct = flaxOctahedralEncode(probeToPointDir);
 
-        // Smooth wrap shading with a non-zero floor. A hard surface-side gate
-        // can reject all probes on one side of a cell while moment visibility
-        // rejects the other side, producing a cell-aligned fallback band.
+        // Tight wrap floor prevents sunlit probes on the far side of an arch
+        // or thin wall from bleeding warm radiance through solid geometry.
         float normalAlignment = dot(pointToProbeDir, worldNormal);
         float wrapShading = saturate((normalAlignment + 1.0f) * 0.5f);
-        float backFaceWeight = wrapShading * wrapShading + 0.2f;
+        float backFaceWeight = wrapShading * wrapShading + 0.04f;
 
         // The distance atlas stores normalized raw moments (E[d], E[d^2]),
         // not variance. Raw moments can be blended temporally without losing
@@ -550,7 +559,7 @@ float3 sampleFlaxDDGIIrradianceCascade(
         float distVis = distToProbe <= meanDistance
             ? 1.0f : max(chebyshevWeight, minimumVisibility);
 
-        // irrSample was decoded above after validating the probe payload.
+        if (showVisibility) visibleWeight += weight * distVis;
 
         // Keep the interpolation continuous. Cubing low weights makes one
         // probe abruptly become the winner at cell boundaries.
@@ -561,6 +570,7 @@ float3 sampleFlaxDDGIIrradianceCascade(
         totalWeight += contribWeight;
     }
 
+    if (showVisibility) return float3(visibleWeight);
     if (totalWeight > 1.0e-8f)
     {
         // Missing probes use the average modulation of the valid cage so their
@@ -590,7 +600,9 @@ float3 sampleFlaxDDGIIrradiance(
     float3 worldToCameraDirection,
     float normalBias,
     float viewBias,
-    float cascadeBlendDistance)
+    float cascadeBlendDistance,
+    uint debugView = 0u,
+    int feedbackCascade = -1)
 {
     float3 result = float3(0,0,0);
     float remainingWeight = 1.0f;
@@ -603,7 +615,10 @@ float3 sampleFlaxDDGIIrradiance(
         + safeNormal * normalBias
         + safeViewDirection * viewBias;
 
-    for (uint c = 0; c < ddgi.probesCounts.w; c++)
+    // Trace and atlas updates run from fine to coarse and update both
+    // parities in place. Only the current and coarser levels still contain
+    // last frame's data when tracing a given level.
+    for (uint c = uint(max(feedbackCascade, 0)); c < ddgi.probesCounts.w; c++)
     {
         float spacing = ddgi.probesOriginAndSpacing[c].w;
         // Coverage and cross-cascade blending follow the continuous camera
@@ -622,19 +637,37 @@ float3 sampleFlaxDDGIIrradiance(
         if (cascadeWeight <= 1.0e-6f)
             continue;
 
+        if (debugView == 13u)
+        {
+            float3 color = c == 0u ? float3(1,0,0) :
+                           c == 1u ? float3(0,1,0) :
+                           c == 2u ? float3(0,0,1) : float3(1,1,0);
+            result += color * cascadeWeight;
+            remainingWeight = max(remainingWeight - cascadeWeight, 0.0f);
+            continue;
+        }
+        // Scale sampling bias proportionally to cascade spacing so coarse outer
+        // cascades do not suffer Chebyshev self-shadowing dark rings on curved
+        // concave vaults while keeping tight 0.15m bias on Cascade 0 (1.5m).
+        float cascadeBiasScale = max(spacing / 1.5f, 1.0f);
+        float3 cascadeBiasedPos = worldPosition
+            + safeNormal * (normalBias * cascadeBiasScale)
+            + safeViewDirection * (viewBias * cascadeBiasScale);
         float3 cascadeIrradiance = sampleFlaxDDGIIrradianceCascade(
             ddgi, probesData, probesDistance, probesIrradiance,
-            worldPosition, safeNormal, c, spacing, biasedPos);
+            worldPosition, safeNormal, c, spacing, cascadeBiasedPos, debugView == 12u);
         result += cascadeIrradiance * cascadeWeight;
         remainingWeight = max(remainingWeight - cascadeWeight, 0.0f);
         if (remainingWeight <= 1.0e-6f)
             break;
     }
 
+    if (debugView == 12u || debugView == 13u) return result;
     if (remainingWeight > 1.0e-6f)
         result += ddgi.fallbackIrradiance.rgb * remainingWeight;
 
-    return result * ddgi.indirectLightingIntensity;
+    // The display gain belongs to the final light pass, outside the loop.
+    return feedbackCascade >= 0 ? result : result * ddgi.indirectLightingIntensity;
 }
 
 #endif // FLAX_DDGI_COMMON_SLANG

@@ -11,6 +11,7 @@ namespace demo
 		rhi::BackendType backend{};
 		bool initialized{};
 		bool apiRayQuery{};
+		bool probeGI{};
 		bool rtgi{};
 		bool reflections{};
 		bool rayTracedAO{};

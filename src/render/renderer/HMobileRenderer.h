@@ -14,6 +14,7 @@ namespace demo
 		RendererDisplay m_display{m_frame, m_sceneDevice, m_pipeline.m_policy, m_pipeline.m_geometryFeature,
 		                          m_pipeline.type, backend};
 		std::optional<RendererSettings> m_settings;
+		bool m_probeGI{true};
 
 	public:
 		explicit HMobileRenderer(ScreenFeatures features = {})
@@ -39,6 +40,8 @@ namespace demo
 		{
 			m_display.shutdown();
 			m_settings.reset();
+			m_probeGI = true;
+			m_pipeline.m_surfaceFeature.tvb2Enabled = false;
 		}
 		void resize(rhi::Extent2D size) override { m_display.resize(size); }
 
@@ -67,8 +70,11 @@ namespace demo
 			}
 			m_frame.m_lifeOps.selectGraph(m_frame.m_rays ? RenderPath::hybridRT : RenderPath::raster);
 			m_frame.m_giOps.prepareLightingFrame();
+			auto& surface = m_pipeline.m_surfaceFeature.gbufferPass;
+			if (surface) surface->tvb2Triangles = 0;
 			output.recorded = m_frame.m_frameOps.render(m_frame.m_lifeOps, *input.params,
 			                                             m_settings ? &options : nullptr, &output);
+			if (surface && output.recorded) output.tvb2Triangles = surface->tvb2Triangles;
 			m_display.publishSubmittedOutput(output);
 		}
 
@@ -78,6 +84,7 @@ namespace demo
 			const auto* config = std::get_if<HMobileSettings>(&settings.pipeline);
 			if (!config) return;
 			auto gi = m_frame.m_giOps.getDDGIConfig();
+			if (config->tvb2) m_pipeline.m_surfaceFeature.tvb2Enabled = *config->tvb2;
 			if (config->rtgi) gi.rtgiEnabled = *config->rtgi;
 			if (config->reflections)
 			{
@@ -86,6 +93,12 @@ namespace demo
 			}
 			if (config->rayTracedAO) gi.rtaoEnabled = *config->rayTracedAO;
 			if (config->directLighting) gi.hybridRTDirectLightingEnabled = *config->directLighting;
+			// The full-resolution ray passes suppress probe updates. Use the
+			// probe path only when none of those explicit overrides is active.
+			if (config->probeMultiBounce) gi.hardwareProbeMultiBounce = *config->probeMultiBounce;
+			if (config->probeGI) m_probeGI = *config->probeGI;
+			gi.enabled = gi.flaxGIHardwareRayTracing = m_probeGI && m_frame.m_rays
+				&& !gi.rtgiEnabled && !gi.rtaoEnabled && !gi.hybridRTDirectLightingEnabled;
 			m_frame.m_giOps.setEditableDDGIConfig(gi);
 		}
 	};

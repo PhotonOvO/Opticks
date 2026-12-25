@@ -149,7 +149,7 @@ STATIC_CONST int LBindIBLIrradiance = 9;
 STATIC_CONST int LBindIBLPrefiltered = 10;
 STATIC_CONST int LBindIBLBrdfLut = 11;
 STATIC_CONST int LBindShadowMap = 13;
-STATIC_CONST int LMetalMaterialTextureCapacity = 128;
+STATIC_CONST int LMetalMaterialTextureCapacity = 512;
 STATIC_CONST int LLightingTextureCapacity = 33;
 #ifdef DEMO_METAL
 STATIC_CONST int LMaterialTextureCapacity = LMetalMaterialTextureCapacity;
@@ -269,7 +269,7 @@ struct PostProcessUniforms
   vec4 params1;  // source texel size x/y, output texel size x/y
   vec4 params2;  // adaptive enabled, target luminance, min exposure, max exposure
   vec4 params3;  // saturation, contrast, gamma, vignette intensity
-  vec4 params4;  // lens enabled, lens dirt, color LUT strength, AgX highlight compression
+  vec4 params4;  // lens enabled, lens dirt, color LUT strength, tonemap mode (0=ACES, 1=AgX, 2=HdrLut)
   vec4 params5;  // TAA enabled, AgX shadow compression, blend weight, show velocity
 };
 

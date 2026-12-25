@@ -51,9 +51,14 @@ void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
          / float(kDDGIProbeIrradianceResolution)) * 2.0f - 1.0f;
     float3 texelDirection = flaxOctahedralDecode(octahedralCoord);
     const uint raysCount = uint(ddgi.viewPos.w);
+    const bool isHardware = ddgi.radianceSourceParams.y != 0u;
     for (uint r = 0; r < raysCount; r++)
     {
         float4 traceData = probesTrace.Load(int3(uint2(r, activeSlot), 0));
+        // Skip hardware backface hits (negative w) so solid-wall interior hits
+        // never contaminate front-hemisphere irradiance.
+        if (isHardware && traceData.w < 0.0f)
+            continue;
         // Miss rays carry sky radiance and must participate in the directional
         // irradiance integral just like surface hits.
         float3 rayDirection = flaxSphericalFibonacci(float(r), float(raysCount));
@@ -79,6 +84,94 @@ void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     probesIrradianceOut[texel] = encodedIrradiance;
     probesIrradianceHist[texel] = encodedIrradiance;
     if (all(groupThreadId.xy == uint2(0u, 0u)))
-        probesData[probeTile] = encodeProbeData(
-            probeData.xyz, kDDGIProbeStateActive, activeAttention);
+    {
+        if (isHardware)
+        {
+            // NVIDIA RTXGI ray-based probe relocation & wall-interior classification
+            // (zero extra rays, zero extra passes, mobile-budget friendly).
+            const float spacing = ddgi.probesOriginAndSpacing[cascadeIndex].w;
+            const float distanceLimit = flaxProbeDistanceLimit(ddgi, cascadeIndex);
+            const float minFrontfaceDist = min(spacing * 0.30f, 0.75f);
+            const float relocateLimit = spacing * 0.45f;
+
+            uint backfaceCount = 0u;
+            float closestBackfaceDist = 1.0e9f;
+            float3 closestBackfaceDir = float3(0, 0, 0);
+            float closestFrontfaceDist = 1.0e9f;
+            float3 closestFrontfaceDir = float3(0, 0, 0);
+            float farthestFrontfaceDist = 0.0f;
+            float3 farthestFrontfaceDir = float3(0, 1, 0);
+
+            for (uint r = 0; r < raysCount; r++)
+            {
+                float d = probesTrace.Load(int3(uint2(r, activeSlot), 0)).w;
+                float3 dir = flaxSphericalFibonacci(float(r), float(raysCount));
+                if (d < 0.0f)
+                {
+                    backfaceCount++;
+                    float bd = -d;
+                    if (bd < closestBackfaceDist)
+                    {
+                        closestBackfaceDist = bd;
+                        closestBackfaceDir = dir;
+                    }
+                }
+                else
+                {
+                    if (d < closestFrontfaceDist)
+                    {
+                        closestFrontfaceDist = d;
+                        closestFrontfaceDir = dir;
+                    }
+                    if (d > farthestFrontfaceDist)
+                    {
+                        farthestFrontfaceDist = d;
+                        farthestFrontfaceDir = dir;
+                    }
+                }
+            }
+
+            float3 curOffset = probeData.xyz * spacing;
+            float3 newOffset = curOffset;
+            float backfaceRatio = float(backfaceCount) / max(float(raysCount), 1.0f);
+
+            if (backfaceRatio > 0.25f && closestBackfaceDist < 1.0e8f)
+            {
+                // Probe is inside solid geometry: push out through the nearest backface.
+                newOffset = curOffset + closestBackfaceDir * (closestBackfaceDist + minFrontfaceDist * 0.5f);
+            }
+            else if (closestFrontfaceDist < minFrontfaceDist)
+            {
+                // Probe is grazing a wall: push gently toward open space away from the wall.
+                float3 escapeDir = dot(closestFrontfaceDir, farthestFrontfaceDir) <= 0.0f
+                    ? farthestFrontfaceDir : -closestFrontfaceDir;
+                newOffset = curOffset + escapeDir * (minFrontfaceDist - closestFrontfaceDist);
+            }
+
+            float offsetLen = length(newOffset);
+            if (offsetLen > relocateLimit && offsetLen > 1.0e-6f)
+                newOffset *= relocateLimit / offsetLen;
+
+            float moveDist = length(newOffset - curOffset);
+            if (backfaceRatio > 0.25f && moveDist < spacing * 0.02f)
+            {
+                // Still trapped inside a thick stone wall/vault after hitting relocation limit:
+                // deactivate with sentinel xyz=(0.9,0.9,0.9) so CS_Classify keeps it excluded.
+                probesData[probeTile] = encodeProbeData(
+                    float3(0.9f, 0.9f, 0.9f), kDDGIProbeStateInactive, 0.0f);
+            }
+            else
+            {
+                uint nextState = moveDist > spacing * 0.04f
+                    ? kDDGIProbeStateActivated : kDDGIProbeStateActive;
+                probesData[probeTile] = encodeProbeData(
+                    newOffset / max(spacing, 1.0e-4f), nextState, activeAttention);
+            }
+        }
+        else
+        {
+            probesData[probeTile] = encodeProbeData(
+                probeData.xyz, kDDGIProbeStateActive, activeAttention);
+        }
+    }
 }

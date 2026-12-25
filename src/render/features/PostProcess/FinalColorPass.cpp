@@ -147,8 +147,8 @@ namespace demo
 					                     && context.params->debugOptions.enableColorGrading)
 					                     ? std::clamp(context.params->debugOptions.colorLutStrength, 0.0f, 1.0f)
 					                     : 0.0f,
-					                     std::clamp(context.params->debugOptions.agxHighlightCompression,
-					                                0.0f, 0.5f)),
+					                     static_cast<float>(std::clamp(context.params->debugOptions.tonemapMode,
+					                                0, 2))),
 				.params5 = glm::vec4((!introReferenceActive
 					                     && context.params->debugOptions.enablePostProcessing
 					                     && useResolvedHistory)

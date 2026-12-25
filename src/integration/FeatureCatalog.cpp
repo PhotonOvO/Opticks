@@ -15,7 +15,9 @@ constexpr RendererType types[]{RendererType::mobile,RendererType::frontier,Rende
 constexpr const char* frontierModes[]{"DiagnosticRaster","PathTracing","HybridRT"};
 constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal"};
 constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission"};
-constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity"};
+constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity","Probes","DDGI Irradiance","DDGI Visibility","DDGI Cascades"};
+constexpr const char* probeCascades[]{"Near","Far","Both","Outer","All"};
+constexpr const char* tonemappers[]{"ACES","AgX","HdrLut"};
 constexpr FeatureParameter entries[]{
   {P::pipeline,"pipeline","Pipeline","Renderer",K::choice,0,0,2,"","",pipelines},
   {P::scale,"scale","Render scale","Renderer",K::scalar,1,0.25f,1},
@@ -37,11 +39,12 @@ constexpr FeatureParameter entries[]{
   {P::exposure,"exposure","Exposure","Post Process",K::scalar,1,0.01f,12},
   {P::saturation,"saturation","Saturation","Post Process",K::scalar,1,0,2},
   {P::contrast,"contrast","Contrast","Post Process",K::scalar,1,0.25f,2},
+  {P::tonemap,"tonemap","Tone mapping","Post Process",K::choice,0,0,2,"","",tonemappers},
   {P::rtgi,"rtgi","RTGI","Ray Tracing",K::toggle,0,0,1,"HMobile"},
   {P::reflections,"reflections","Reflections","Ray Tracing",K::toggle,0,0,1,"HMobile","rtgi"},
   {P::rtao,"rtao","RTAO","Ray Tracing",K::toggle,0,0,1,"HMobile"},
   {P::direct,"direct","Direct lighting","Ray Tracing",K::toggle,0,0,1,"HMobile"},
-  {P::debugView,"debug_view","View","Debug",K::choice,0,0,8,"","",views},
+  {P::debugView,"debug_view","View","Debug",K::choice,0,0,12,"","",views},
   {P::stats,"stats","Show statistics","Debug",K::toggle,1,0,1},
   {P::frontierMode,"frontier_mode","Frontier mode","Renderer",K::choice,0,0,2,"Frontier","",frontierModes},
   {P::samples,"pt_samples","Target SPP","Renderer",K::scalar,4,1,4096,"Frontier"},
@@ -49,7 +52,7 @@ constexpr FeatureParameter entries[]{
   {P::seed,"pt_seed","Seed","Renderer",K::scalar,0,0,16777215,"Frontier"},
   {P::block,"pt_block","Samples per dispatch","Renderer",K::scalar,4,1,32,"Frontier"},
   {P::aov,"pt_aov","Reference output","Renderer",K::choice,0,0,6,"Frontier","",outputs},
-  {P::sky,"pt_sky","HDR environment intensity","Lighting",K::scalar,0,0,100,"Frontier"},
+  {P::sky,"pt_sky","HDR environment intensity","Lighting",K::scalar,0,0,100},
   {P::skyYaw,"pt_sky_yaw","Environment yaw (degrees)","Lighting",K::scalar,0,-180,180,"Frontier"},
   {P::restir,"rt_restir","ReSTIR DI","Lighting",K::toggle,1,0,1,"Frontier"},
   {P::compact,"rt_compact","Compact reflection tiles","Lighting",K::toggle,1,0,1,"Frontier"},
@@ -58,6 +61,12 @@ constexpr FeatureParameter entries[]{
   {P::rayDistance,"rt_distance","Ray distance","Lighting",K::scalar,1000,0.1f,100000,"Frontier"},
   {P::rayBias,"rt_bias","Ray offset","Lighting",K::scalar,0.001f,0.00001f,0.1f,"Frontier"},
   {P::rayView,"rt_view","Hybrid output","Renderer",K::choice,0,0,15,"Frontier","",rayViews},
+  {P::previewSun,"preview_sun","Sun when scene has no lights","Lighting",K::toggle,0,0,1,"HMobile"},
+  {P::probeGI,"probe_gi","DDGI (RT probes)","Ray Tracing",K::toggle,1,0,1,"HMobile"},
+  {P::probeCascade,"probe_cascade","Probe cascade","Debug",K::choice,0,0,4,"HMobile","probe_gi",probeCascades},
+  {P::probeBrightness,"probe_brightness","Probe brightness","Debug",K::scalar,2,0.05f,32,"HMobile","probe_gi"},
+  {P::probeMultiBounce,"probe_multi_bounce","DDGI multi-bounce","Ray Tracing",K::toggle,1,0,1,"HMobile","probe_gi"},
+  {P::tvb2,"tvb2","TVB2 opaque visibility (experimental)","Renderer",K::toggle,0,0,1,"HMobile"},
 };
 static_assert(std::size(entries)==size_t(P::count));
 static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
@@ -157,9 +166,9 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
   if (type() == RendererType::mobile)
     applyMobileQuality(kDefaultMobileQuality, d);
   const auto features=screen();
-  d.enableIBL=(reference() || hybrid()) && v[P::sky]>0;
+  d.enableIBL=v[P::sky]>0;
+  d.iblIntensity=v[P::sky];
   if(reference() || hybrid()){
-    d.iblIntensity=v[P::sky];
     d.referenceSkyYaw=glm::radians(v[P::skyYaw]);
   }
   d.enableGPUFrustumCulling=v[P::frustum];
@@ -182,10 +191,22 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
   d.postExposure=v[P::exposure];
   d.colorSaturation=v[P::saturation];
   d.colorContrast=v[P::contrast];
+  d.tonemapMode=int(v[P::tonemap]);
   const int mode=int(v[P::debugView]);
   d.iblDebugMode=mode>=1 && mode<=6?mode+4:0;
   d.showClusteredLightingHeatmap=mode==7;
   d.showVelocity=mode==8;
+  if(type()==RendererType::hmobile)
+  {
+    if(mode>=10) d.iblDebugMode=mode+1;
+    d.ddgiDebugVisualize=mode==9;
+    // Preserve the original Near, Far and Both indices in saved projects.
+    constexpr int cascadeSelection[]{0, 1, -2, 2, -1};
+    d.ddgiDebugCascadeIndex=cascadeSelection[int(v[P::probeCascade])];
+    d.flaxGIProbeVisualizationScale=v[P::probeBrightness];
+    d.flaxGIDebugTelemetryEnabled=false;
+    d.flaxGIDebugOverlayEnabled=false;
+  }
   RendererSettings out;
   out.common={v[P::scale],features.history,features.bloom};
   switch(type())
@@ -198,7 +219,7 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
       out.pipeline=product;
       break;
     }
-    case RendererType::hmobile: out.pipeline=HMobileSettings{bool(v[P::rtgi]),bool(v[P::reflections]),bool(v[P::rtao]),bool(v[P::direct])}; break;
+    case RendererType::hmobile: out.pipeline=HMobileSettings{bool(v[P::rtgi]),bool(v[P::reflections]),bool(v[P::rtao]),bool(v[P::direct]),bool(v[P::probeGI]),bool(v[P::probeMultiBounce]),bool(v[P::tvb2])}; break;
     default: throw std::logic_error("Missing pipeline");
   }
   return out;

@@ -61,11 +61,12 @@ void CS_UpdateDistance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
     for (uint r = 0; r < raysCount; r++)
     {
         float4 traceData = probesTrace.Load(int3(uint2(r, activeSlot), 0));
-        // Trace writes the finite distance horizon for misses. Clamp here as
-        // well so captures made by older trace code cannot reintroduce a
-        // conditional-on-hit distance estimator.
+        // Hardware RT encodes opaque backface hits as negative distance (RTXGI);
+        // treat them as zero-distance blockers so Chebyshev visibility rejects
+        // wall-interior probes instead of treating them as open misses.
         float rayDistance = traceData.w < 0.0f
-            ? distanceLimit : min(traceData.w, distanceLimit);
+            ? (ddgi.radianceSourceParams.y != 0u ? 0.0f : distanceLimit)
+            : min(traceData.w, distanceLimit);
         float3 rayDirection = flaxSphericalFibonacci(float(r), float(raysCount));
         float rayWeight = saturate(dot(texelDirection, rayDirection));
         // Flax sharpens the directional lobe to preserve depth discontinuities.

@@ -188,13 +188,18 @@ namespace demo
 		uint32_t rtaoRaysPerPixel{2u};
 
 		// --- Hardware ray tracing (inline RayQuery vs scene TLAS) ---
-		// When true, the Flax probe primary trace uses the MSC-compiled inline
-		// RayQuery kernel against the scene TLAS instead of Global-SDF marching.
+		// Use TLAS for visibility and read the live GPU scene at each probe hit.
 		bool flaxGIHardwareRayTracing{false};
+		bool hardwareProbeMultiBounce{true};
 		// Validation mode: RT kernel still marches the SDF for hitTime so the
 		// irradiance is bit-identical to the SDF path, isolating the RT binding /
 		// dispatch / residency plumbing for an exact A/B comparison.
 		bool flaxGIHardwareRTMatchSDF{false};
+
+		[[nodiscard]] bool usesHardwareProbes() const noexcept
+		{
+			return flaxGIHardwareRayTracing && !flaxGIHardwareRTMatchSDF;
+		}
 	};
 
 	struct FlaxGIDebugStatus

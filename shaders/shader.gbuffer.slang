@@ -31,7 +31,7 @@ struct VertexOutput
 //------------------------------------------------------------------------------
 
 // Set 0: Bindless textures (for material sampling)
-#if defined(DEMO_METAL_ICB)
+#if defined(DEMO_METAL)
 struct MetalIcbMaterialResources
 {
     Texture2D<float4> textures[LMaterialTextureCapacity];
@@ -43,15 +43,6 @@ float4 sampleBindlessTexture(uint index, float2 uv)
 {
     return materialResources.textures[index].Sample(
         materialResources.sampler, uv);
-}
-#elif defined(DEMO_METAL)
-[[vk::binding(LBindTextures, LSetTextures)]]
-Texture2D<float4> inTextureResources[LMaterialTextureCapacity];
-[[vk::binding(LBindSharedTextureSampler, LSetTextures)]]
-SamplerState inTextureSampler;
-float4 sampleBindlessTexture(uint index, float2 uv)
-{
-    return inTextureResources[index].Sample(inTextureSampler, uv);
 }
 #else
 [[vk::binding(LBindTextures, LSetTextures)]]
@@ -234,23 +225,25 @@ GBufferOutput fragmentMain(
 
     if(draw.normalTextureIndex >= 0)
     {
-        // Sample normal map (tangent space)
+        // Reconstruct positive tangent-space Z from XY (exact for standard OpenGL,
+        // [0,1]-Z, and BC5 two-channel normal maps), cap extreme crevice slopes,
+        // and guard against degenerate tangents.
         uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
-        float3 tangentNormal = sampleBindlessTexture(normalTextureIndex, input.uv).rgb;
-        // Convert from [0,1] to [-1,1]
-        tangentNormal = tangentNormal * 2.0 - 1.0;
-        tangentNormal.xy *= draw.normalScale;
+        float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
+        float xy2 = dot(nXY, nXY);
+        if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
+        float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
+        float3 tangentNormal = normalize(float3(nXY, nZ));
 
-        tangentNormal = normalize(tangentNormal);
-        // Build TBN matrix
-        float3 N = normalize(input.worldNormal);
-        float3 T = normalize(input.worldTangent);
-        // Recalculate bitangent using normal and tangent
-        float3 B = normalize(cross(N, T)) * input.tangentW;
-
-        // Transform to world space explicitly to avoid row/column-major ambiguity.
-        worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
-        // worldNormal = tangentNormal;
+        float3 N = worldNormal;
+        float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
+        float tLen2 = dot(Traw, Traw);
+        if (tLen2 > 1.0e-6)
+        {
+            float3 T = Traw * rsqrt(tLen2);
+            float3 B = cross(N, T) * (input.tangentW < 0.0 ? -1.0 : 1.0);
+            worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
+        }
     }
 
     // Flip normal for back faces (double-sided rendering support)
@@ -318,14 +311,20 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     if(draw.normalTextureIndex >= 0)
     {
         uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
-        float3 tangentNormal = sampleBindlessTexture(normalTextureIndex, input.uv).rgb;
-        tangentNormal = tangentNormal * 2.0 - 1.0;
-        tangentNormal.xy *= draw.normalScale;
-        tangentNormal = normalize(tangentNormal);
+        float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
+        float xy2 = dot(nXY, nXY);
+        if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
+        float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
+        float3 tangentNormal = normalize(float3(nXY, nZ));
         float3 N = worldNormal;
-        float3 T = normalize(input.worldTangent);
-        float3 B = normalize(cross(N, T)) * input.tangentW;
-        worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
+        float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
+        float tLen2 = dot(Traw, Traw);
+        if (tLen2 > 1.0e-6)
+        {
+            float3 T = Traw * rsqrt(tLen2);
+            float3 B = cross(N, T) * (input.tangentW < 0.0 ? -1.0 : 1.0);
+            worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
+        }
     }
     if (!isFrontFace)
     {

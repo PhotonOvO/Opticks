@@ -73,7 +73,9 @@ namespace demo
 		}
 
 		// Log once per shape change so a capture states which features were scheduled.
-		const uint32_t state = (static_cast<uint32_t>(m_policy.rtSchedule.entryCount) << 8)
+		const bool hardwareProbes = config.enabled && config.usesHardwareProbes() && !m_policy.rtSchedule.entryCount;
+		const uint32_t state = (static_cast<uint32_t>(hardwareProbes) << 24)
+			| (static_cast<uint32_t>(m_policy.rtSchedule.entryCount) << 8)
 			| (m_policy.rtSchedule.suppressedSubstitutes & 0xFFu)
 			| (static_cast<uint32_t>(m_policy.rtSchedule.furnaceMode) << 16);
 		if (state != m_policy.rtScheduleLoggedState)
@@ -81,7 +83,7 @@ namespace demo
 			m_policy.rtScheduleLoggedState = state;
 			std::fprintf(stderr,
 				"[RTSchedule] mode=%s furnace=%s features=%u suppressed=0x%02X\n",
-				rtModeName(settings.mode), rtFurnaceModeName(m_policy.rtSchedule.furnaceMode),
+				hardwareProbes ? "rt-ddgi" : rtModeName(settings.mode), rtFurnaceModeName(m_policy.rtSchedule.furnaceMode),
 				m_policy.rtSchedule.entryCount, m_policy.rtSchedule.suppressedSubstitutes);
 		}
 	}

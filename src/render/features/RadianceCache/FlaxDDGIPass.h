@@ -35,6 +35,7 @@ struct FlaxDDGIRadianceSource;
 namespace demo
 {
 class AccelerationStructureManager;
+class GPUGeometryMaterialDB;
 class GlobalSDFPass;
 class SurfaceAtlasResources;
 struct DebugPassOptions;
@@ -50,6 +51,8 @@ struct FlaxDDGIView
   const GlobalSDFPass* sdfPass{nullptr};
   const SurfaceAtlasResources* atlasPass{nullptr};
   const AccelerationStructureManager* asManager{nullptr};
+  const GPUGeometryMaterialDB* geometry{nullptr};
+  rhi::SamplerHandle materialSampler{};
   const std::vector<shaderio::FlaxDDGIRadianceSource>* radianceSources{nullptr};
   rhi::TextureViewHandle iblEnvironmentView{};
   glm::vec3 lastCameraPosition{0.0f};
@@ -177,6 +180,7 @@ private:
 	rhi::TextureViewHandle m_probesIrradianceViewB{};
 	rhi::TextureViewHandle m_probesDistanceViewA{};
 	rhi::TextureViewHandle m_probesDistanceViewB{};
+	rhi::TextureHandle m_unusedVolume{};
 	rhi::TextureViewHandle m_classifySDFView{};
 	rhi::TextureViewHandle m_traceSDFView{};
 	rhi::TextureViewHandle m_atlasDepthView{};

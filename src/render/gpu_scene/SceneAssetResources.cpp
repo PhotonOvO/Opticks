@@ -672,6 +672,8 @@ namespace demo
 				.addressModeU = rhi::AddressMode::repeat,
 				.addressModeV = rhi::AddressMode::repeat,
 				.addressModeW = rhi::AddressMode::repeat,
+				.anisotropyEnable = true,
+				.maxAnisotropy = 8.0f,
 				// maxLod stays at the SamplerDesc default (1000.0f = full LOD range).
 				.debugName = "MaterialSampler",
 			});

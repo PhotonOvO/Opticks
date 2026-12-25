@@ -1,13 +1,48 @@
 # MGIP Native Viewport
 
-Windows x64，Blender 5.2，默认使用 Mobile 和 Vulkan。插件只负责交互式渲染视口，不提供 F12 离线渲染。
+Blender 5.2。Windows x64 默认使用 Mobile 和 Vulkan。macOS 的 Metal 4 构建支持 Mobile 和 HMobile。插件只负责交互式渲染视口，不提供 F12 离线渲染。
 
 ## 安装
 
 1. 关闭使用旧 MGIP 插件的预览。在偏好设置中禁用并移除旧版 mgip_live.py，重启 Blender，避免已加载的 DLL 占用文件。
-2. 用偏好设置的“从磁盘安装”选择 MGIP-Live.zip，启用 MGIP Live。压缩包内的 mgip_live 目录包含 __init__.py 和 MGIPNative.dll。Windows DX12 包还包含同一构建生成的 MGIPShaders.cbor。请完整解压安装，更新前保存并退出所有使用该插件的 Blender 实例，避免旧 DLL 与新着色器混用。也可以单独安装 mgip_live.py，在插件偏好设置中选择本机构建的 MGIPNative.dll。只使用可信的本地库。更换 DLL 后需要重启 Blender。
+2. 用偏好设置的“从磁盘安装”选择 MGIP-Live.zip，启用 MGIP Live。压缩包内的 mgip_live 目录包含 __init__.py 和 MGIPNative.dll（macOS 为 MGIPNative.dylib）。Windows DX12 包还包含同一构建生成的 MGIPShaders.cbor。请完整解压安装，更新前保存并退出所有使用该插件的 Blender 实例，避免旧 DLL 与新着色器混用。也可以单独安装 mgip_live.py，在插件偏好设置中选择本机构建的 MGIPNative.dll。只使用可信的本地库。更换 DLL 后需要重启 Blender。
 3. 在渲染属性中把渲染引擎切换为 MGIP。在 3D 视图按 Z 选择“渲染”，或者点击右上角的渲染着色球。默认跟随当前视角，小键盘 0 切换到活动相机。场景至少需要一个可见三角网格，建议添加 Sun 光源。
 4. 切换回实体模式后会释放不再使用的视口会话。大型场景初次加载或几何重建时，建议等待首帧完成后再关闭视口。
+
+## HMobile 渲染预览
+
+在渲染属性中选择 MGIP → Pipeline → HMobile，按 Z → Rendered。支持硬件查询且包含 MSC 着色器的构建默认使用 DDGI (RT probes)，搭配 GTAO、SSR、TAA 和 Bloom。统计行显示 RT DDGI。三个跟随相机的 9×5×9 探针网格间距分别为 1.5、3 和 6 个引擎单位，每帧分别分配 43、43 和 42 个更新名额。外层沿 X、Z 轴覆盖相机两侧各 24 个单位，沿 Y 轴各 12 个单位，最外一格逐渐过渡到环境光。每个探针发射 64 条主射线，阴影查询另计。命中直接读取 GPU 场景材质，无需导出 glTF 或烘焙 SDF。当前的硬件路径使用距离矩估计可见性，尚未进行墙内探针重定位。
+
+点击 3D 视口顶栏的 Probes，或在 Shader Editor 顶栏选 MGIP → Probes。Near、Far 和 Outer 分别显示三层。Both 沿用原来的前两层，All 显示全部三层。球面颜色来自探针辐照度图集，受场景深度遮挡。渲染属性的 Debug → Probe brightness 只调整探针球的显示亮度。选 Shaded 返回正常着色。
+
+Ray Tracing → DDGI multi-bounce 默认开启。探针命中表面时，使用本层和更粗层尚未写入的历史辐照度，按 0.8 的反馈系数传播漫反射。切换开关时会清空旧探针历史。Viewer 可用 `probe_multi_bounce=false` 对照单次反弹。视口停稳后，多次反弹最多追加 29 帧，单次反弹最多追加 12 帧。每帧主射线预算不变，命中着色会增加探针采样。全金属材质没有漫反射，检查砖墙等非金属表面时请核对 Metallic。
+
+HMobile 开启 RT DDGI 时，可在 Debug → View 或 Shader Editor 顶栏选择以下视图。命令行使用例如 `debug_view="DDGI Cascades"`。排查时建议关闭 TAA 和 Bloom。
+
+- DDGI Irradiance 显示探针辐照度除以 π 的结果，未乘表面颜色或金属度。
+- DDGI Visibility 显示有效探针按三线性权重混合的距离可见性。前两种视图均乘以探针覆盖权重，不含回退环境光。
+- DDGI Cascades 用红、绿、蓝分别表示Near、Far 和 Outer 的权重，白色表示回退光照。三种视图仍经过显示变换。
+
+旧工程中显式保存的开关继续生效。RTGI、RTAO 或 Direct lighting 任一开启会优先使用屏幕光追路径，统计行显示 HybridRT。查看探针时请关闭这三项并勾选 DDGI (RT probes)。关闭全部光追选项可回到 Raster。
+
+没有场景灯光时，Lighting 下的 Sun when scene has no lights 会提供一盏暖色预览太阳，统计行显示 Preview Sun。它不创建 Blender 对象，也不会导出到 glTF。添加场景灯光或关闭选项即可停用。命令行 Viewer 可用 `pipeline=HMobile probe_gi=true gtao=true ssr=true taa=true bloom=true preview_sun=true pt_sky=0.5 debug_view=Probes probe_cascade=Near` 对照。
+
+## macOS Metal 4 视口验证
+
+使用打开 Metal 4 的 macOS 构建目录编译 `MGIPBlenderAddon`。以下测试启动独立的 Blender 界面，临时解压插件，导入带透视相机的 glTF，截取相机移动前后的视口。可通过 `MGIP_ENVIRONMENT_PATH` 指定本机的 KTX2 环境贴图。
+
+```sh
+cmake --build build-metal4 --target MGIPBlenderAddon
+/Applications/Blender.app/Contents/MacOS/Blender --factory-startup --disable-autoexec \
+  --python-exit-code 1 --python tools/blender/metal_viewport_test.py -- \
+  "$PWD/build-metal4/MGIP-Live.zip" "$PWD/out/sponza/camera.gltf" "$PWD/out/blender"
+```
+
+检查日志中的 `MGIP VIEWPORT PASS` 和输出目录的 `atrium.png`、`moved.png`。示例场景路径指向本地测试副本，仓库不包含 Sponza 资源。
+
+在 macOS 上，配置构建时可用 `-DMGIP_BLENDER_ENVIRONMENT=/path/to/lilienstein_4k.ktx2` 打包引擎支持的环境贴图。插件会从动态库所在目录加载它。包含环境贴图时，macOS 插件的 HDR environment intensity 默认值为 0.5，工程中显式保存的值优先。关闭灯光、预览太阳、DDGI 和 HDR 环境时，恒定环境光只反映底色和遮蔽，金属度与粗糙度不会影响它。
+
+在 3D 视口选择 Z → Rendered，并在 Shader Editor 顶栏选择 MGIP → Shaded 查看完整着色。要回归测试无灯光时的金属地板反射，在上述命令的 `--` 和插件路径之间加入 `--shaded --roughness sponza:floor1`，不设置 `MGIP_ENVIRONMENT_PATH`，使用带环境贴图的插件包。用 `--probes` 对照同机位的探针和正常着色。用 `--bounce --roughness sponza:floor1` 关掉光源、环境贴图和屏幕反射，切换地板自发光颜色并检查拱顶反弹光。
 
 ## 共享渲染核心和参数
 

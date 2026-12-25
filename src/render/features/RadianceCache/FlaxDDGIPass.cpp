@@ -8,6 +8,7 @@
 #include "../../renderer/DDGIConfig.h"
 #include "../../resources/ShaderInterop.h"
 #include "../../gpu_scene/AccelerationStructureManager.h"
+#include "../../gpu_scene/GPUGeometryMaterialDB.h"
 #include "../../pipelines/IntroHybridPipeline.h"
 #include "GlobalSDFPass.h"
 #include "SurfaceAtlasResources.h"
@@ -95,12 +96,15 @@ FlaxGICascadeSchedule buildFlaxGICascadeSchedule(
   {
     const bool dirty = cascadeIndex >= cascades.size()
       || hasDirtyProbeSlab(cascades[cascadeIndex]);
+    // Hardware grids divide a fixed global budget. Skipping the outer
+    // grids strands their share and leaves newly visible cells unlit.
+    const uint32_t periodIndex = config.usesHardwareProbes() ? 0u : cascadeIndex;
     schedule.update[cascadeIndex] = shouldUpdateFlaxGICascade(
-      frameIndex, config.cascadeUpdateFrequency, cascadeIndex, dirty, forceUpdate);
+      frameIndex, config.cascadeUpdateFrequency, periodIndex, dirty, forceUpdate);
     schedule.classify[cascadeIndex] = schedule.update[cascadeIndex]
       && shouldClassifyFlaxGICascade(
         frameIndex, config.cascadeUpdateFrequency,
-        config.probeClassificationFrequency, cascadeIndex, dirty, forceUpdate);
+        config.probeClassificationFrequency, periodIndex, dirty, forceUpdate);
     schedule.updateCount += schedule.update[cascadeIndex] ? 1u : 0u;
     schedule.classifyCount += schedule.classify[cascadeIndex] ? 1u : 0u;
   }
@@ -239,7 +243,8 @@ void FlaxDDGIPass::initResources(rhi::Device& device, uint32_t frameCount)
   }
 
   const GlobalSDFPass* sdfPass = view.sdfPass;
-  if (sdfPass == nullptr || sdfPass->getVolume().sdfTexture.isNull())
+  const bool hardware = view.config && view.config->usesHardwareProbes();
+  if (!hardware && (sdfPass == nullptr || sdfPass->getVolume().sdfTexture.isNull()))
   {
     LOGE("FlaxDDGIPass::initResources requires an initialized Global SDF volume");
     m_device = nullptr;
@@ -326,7 +331,7 @@ void FlaxDDGIPass::initResources(rhi::Device& device, uint32_t frameCount)
   m_fallbackSampler = device.createSampler(rhi::SamplerDesc{
     .magFilter = rhi::Filter::linear,
     .minFilter = rhi::Filter::linear,
-    .mipmapMode = rhi::MipmapMode::nearest,
+    .mipmapMode = rhi::MipmapMode::linear,
     .addressModeU = rhi::AddressMode::clampToEdge,
     .addressModeV = rhi::AddressMode::clampToEdge,
     .addressModeW = rhi::AddressMode::clampToEdge,
@@ -498,18 +503,37 @@ void FlaxDDGIPass::initResources(rhi::Device& device, uint32_t frameCount)
 		vd.debugName = name;
 		return device.createTextureView(vd);
 	};
-	const GlobalSDFVolume& sdfVolume = sdfPass->getVolume();
-	m_classifySDFView = createVolumeView(
-		sdfVolume.sdfTexture, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.SDFView");
-	m_traceSDFView = createVolumeView(
-		sdfVolume.sdfTexture, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.TraceSDFView");
-	if(!sdfVolume.albedoTexture.isNull())
+	rhi::SamplerHandle sdfSampler{};
+	if (hardware)
 	{
-		m_traceAlbedoView = createVolumeView(
-			sdfVolume.albedoTexture, rhi::TextureFormat::rgba8Unorm, "FlaxDDGI.AlbedoView");
+		// Shared classification/debug layouts require valid 3D descriptors,
+		// even when the hardware branch never samples a distance field.
+		m_unusedVolume = device.createTexture({
+			.dimension = rhi::TextureDimension::e3D,
+			.format = rhi::TextureFormat::r16Sfloat,
+			.usage = rhi::TextureUsageFlags::sampled,
+			.extent = {1, 1, 1},
+			.mipLevels = 1, .arrayLayers = 1,
+			.debugName = "FlaxDDGI.UnusedVolume",
+		});
+		m_classifySDFView = createVolumeView(m_unusedVolume, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.UnusedClassify");
+		m_traceSDFView = createVolumeView(m_unusedVolume, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.UnusedDistance");
+		m_traceAlbedoView = createVolumeView(m_unusedVolume, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.UnusedAlbedo");
 	}
-
-	rhi::SamplerHandle sdfSampler = sdfPass->getMeshSDFSampler();
+	else
+	{
+		const GlobalSDFVolume& sdfVolume = sdfPass->getVolume();
+		m_classifySDFView = createVolumeView(
+			sdfVolume.sdfTexture, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.SDFView");
+		m_traceSDFView = createVolumeView(
+			sdfVolume.sdfTexture, rhi::TextureFormat::r16Sfloat, "FlaxDDGI.TraceSDFView");
+		if(!sdfVolume.albedoTexture.isNull())
+		{
+			m_traceAlbedoView = createVolumeView(
+				sdfVolume.albedoTexture, rhi::TextureFormat::rgba8Unorm, "FlaxDDGI.AlbedoView");
+		}
+		sdfSampler = sdfPass->getMeshSDFSampler();
+	}
 	if(sdfSampler.isNull()) sdfSampler = m_fallbackSampler;
 	ASSERT(!sdfSampler.isNull(), "Flax DDGI SDF sampler must be valid");
 
@@ -683,14 +707,14 @@ void FlaxDDGIPass::initResources(rhi::Device& device, uint32_t frameCount)
 	  m_initArgsPipeline = createPipeline(ddgi_flax_init_args_slang, std::size(ddgi_flax_init_args_slang), "CS_UpdateProbesInitArgs", m_initArgsLayout, initArgsPushSize, {1, 1, 1}, 0x1008u);
 	  m_traceRaysPipeline = createPipeline(ddgi_flax_trace_rays_slang, std::size(ddgi_flax_trace_rays_slang), "CS_TraceRays", m_traceRaysLayout, sizeof(FlaxDDGICascadePush), {64, 1, 1}, 0x1004u);
 	  // Hardware-RT variant: MSC inline-RayQuery kernel using standard 3-slot
-	  // ArgumentTables (slot 0=SRV t0..t10, slot 1=UAV u0..u1, slot 2=Sampler s0..s4)
+	  // ArgumentTables (slot 0=SRV t0..t527, slot 1=UAV u0..u1, slot 2=Sampler s0..s4)
 	  // plus root constants (b0 = cascade push). Lowered transparently via MetalMscDescriptorBridge.
 	  // Optional hardware RT: needs ray-query-in-compute and real (non-stub) kernels.
 	  if(device.queryCapabilities().rayQueryInCompute
 	     && std::size(ddgi_flax_trace_rays_rt_metallib) > 1u
 	     && std::size(ddgi_flax_trace_rays_sdfmatch_metallib) > 1u)
 	  {
-		  const std::array<rhi::ArgumentBinding, 9> rtSrvBindings{{
+		  const std::array<rhi::ArgumentBinding, 14> rtSrvBindings{{
 			  {0,  rhi::ArgumentType::sampledTexture,        rhi::ShaderStage::compute, 1},
 			  {1,  rhi::ArgumentType::sampledTexture,        rhi::ShaderStage::compute, 1},
 			  {4,  rhi::ArgumentType::storageBuffer,         rhi::ShaderStage::compute, 1},
@@ -700,6 +724,12 @@ void FlaxDDGIPass::initResources(rhi::Device& device, uint32_t frameCount)
 			  {8,  rhi::ArgumentType::sampledTexture,        rhi::ShaderStage::compute, 1},
 			  {9,  rhi::ArgumentType::sampledTexture,        rhi::ShaderStage::compute, 1},
 			  {10, rhi::ArgumentType::accelerationStructure, rhi::ShaderStage::compute, 1},
+              {11, rhi::ArgumentType::storageBuffer, rhi::ShaderStage::compute, 1},
+              {12, rhi::ArgumentType::storageBuffer, rhi::ShaderStage::compute, 1},
+              {13, rhi::ArgumentType::storageBuffer, rhi::ShaderStage::compute, 1},
+              {14, rhi::ArgumentType::storageBuffer, rhi::ShaderStage::compute, 1},
+              {16, rhi::ArgumentType::sampledTexture, rhi::ShaderStage::compute,
+               GPUGeometryMaterialDB::kMaxBindlessMaterialTextures, true},
 		  }};
 		  const std::array<rhi::ArgumentBinding, 2> rtUavBindings{{
 			  {0, rhi::ArgumentType::storageBuffer,  rhi::ShaderStage::compute, 1},
@@ -763,6 +793,8 @@ void FlaxDDGIPass::initResources(rhi::Device& device, uint32_t frameCount)
 	  m_debugViewsPipeline = createPipeline(ddgi_flax_debug_views_slang, std::size(ddgi_flax_debug_views_slang), "CS_FlaxGIDebugViews", m_debugViewsLayout, sizeof(FlaxGIDebugViewPush), {8, 8, 1}, 0x1007u);
 #endif
 
+  if (hardware && m_traceRaysRTPipeline.isNull())
+    throw std::runtime_error("DDGI ray query kernel is unavailable");
   m_pipelinesCreated = true;
   m_debugTextureId = m_bindings.registerDebugTexture
     ? m_bindings.registerDebugTexture(m_debugAtlasView) : 0u;
@@ -854,6 +886,11 @@ void FlaxDDGIPass::shutdownResources()
 	destroyView(m_atlasDepthView);
 	destroyView(m_atlasLightingView);
 	destroyView(m_traceAlbedoView);
+	if (!m_unusedVolume.isNull())
+	{
+		m_device->destroyTexture(m_unusedVolume);
+		m_unusedVolume = {};
+	}
 	destroyView(m_debugAtlasView);
 	if(!m_debugAtlas.isNull())
 	{
@@ -965,7 +1002,10 @@ static shaderio::FlaxDDGIData buildFlaxDDGIData(
     spatialSnapshot.probeCounts[2],
     spatialSnapshot.cascadeCount};
   ddgi.irradianceGamma = config.ddgiGamma;
-  ddgi.probeHistoryWeight = config.probeHistoryWeight;
+  // A mobile probe is revisited only once per budget cycle. The hardware
+  // rays are deterministic, so avoid filtering the feedback over many cycles.
+  ddgi.probeHistoryWeight = config.usesHardwareProbes() && config.hardwareProbeMultiBounce
+    ? std::min(config.probeHistoryWeight, 0.2f) : config.probeHistoryWeight;
   ddgi.rayMaxDistance = config.maxDistance;
   ddgi.indirectLightingIntensity = config.indirectLightingIntensity;
   ddgi.viewPos = shaderio::vec4{
@@ -974,9 +1014,15 @@ static shaderio::FlaxDDGIData buildFlaxDDGIData(
 
   ddgi.environmentParams = shaderio::vec4{
     view.iblEnvironmentEnabled ? 1.0f : 0.0f,
-    view.iblEnvironmentIntensity, 0.0f, 0.0f};
+    view.iblEnvironmentIntensity, config.normalBias, config.viewBias};
 
-  // Populate SDF bounds from GlobalSDFPass volume
+  const bool hardware = config.usesHardwareProbes();
+  if (hardware)
+  {
+    ddgi.sdfBoundsMinAndVoxel = shaderio::vec4{0.f, 0.f, 0.f, 0.002f};
+    ddgi.sdfBoundsMaxAndRes = shaderio::vec4{0.f};
+  }
+  else
   {
     const GlobalSDFPass* sdfPass = view.sdfPass;
     if (sdfPass)
@@ -1006,7 +1052,7 @@ static shaderio::FlaxDDGIData buildFlaxDDGIData(
     ? view.radianceSources->size() : 0u;
   const uint32_t radianceSourceCount = static_cast<uint32_t>(std::min<size_t>(
     radianceSourceTotal, static_cast<size_t>(shaderio::LFlaxDDGIMaxRadianceSources)));
-  ddgi.radianceSourceParams = shaderio::uvec4{radianceSourceCount, 0u, 0u, 0u};
+  ddgi.radianceSourceParams = shaderio::uvec4{radianceSourceCount, hardware ? 1u : 0u, 0u, 0u};
   for (uint32_t sourceIndex = 0; sourceIndex < radianceSourceCount; ++sourceIndex)
   {
     ddgi.radianceSources[sourceIndex] = (*view.radianceSources)[sourceIndex];
@@ -1351,6 +1397,14 @@ void FlaxDDGIPass::execute(const PassContext& context) const
     m_bindings.noteSubstituteExecuted();
 
   const DDGIConfig& ddgiConfig = *view.config;
+  // Never substitute SDF tracing for an unready GPU scene.
+  const bool hardware = ddgiConfig.usesHardwareProbes();
+  m_debugSnapshot.hardwareTraceEncoded = false;
+  if (hardware && (!view.geometry || !view.asManager || !view.asManager->isValid()
+      || m_traceRaysRTPipeline.isNull() || view.geometry->getInstanceShadingBuffer().isNull()
+      || view.geometry->getVertexArena().isNull() || view.geometry->getIndexArena().isNull()
+      || view.geometry->getMaterialBuffer().isNull()))
+    return;
   const DebugPassOptions defaultDebugOptions{};
   const DebugPassOptions& debugOptions = context.params != nullptr
     ? context.params->debugOptions : defaultDebugOptions;
@@ -1536,9 +1590,8 @@ void FlaxDDGIPass::execute(const PassContext& context) const
   m_debugSnapshot.distanceMomentHorizon =
     computeFlaxGIDistanceLimit(probeSpacing, ddgiConfig.maxDistance);
   m_debugSnapshot.sdfVoxelSize = sdfVoxelSize;
-  m_debugSnapshot.traceRayStartOffset =
-    computeFlaxGIRayStartOffset(probeSpacing, sdfVoxelSize);
-  m_debugSnapshot.selfHitThreshold = std::max(sdfVoxelSize, 0.0001f);
+  m_debugSnapshot.traceRayStartOffset = hardware ? 0.002f : computeFlaxGIRayStartOffset(probeSpacing, sdfVoxelSize);
+  m_debugSnapshot.selfHitThreshold = hardware ? 0.002f : std::max(sdfVoxelSize, 0.0001f);
   m_debugSnapshot.minimumVisibility = kFlaxGIMinVisibility;
 
   if (totalProbes == 0 || cascadeCount == 0)
@@ -1644,7 +1697,7 @@ void FlaxDDGIPass::execute(const PassContext& context) const
           }
           else
           {
-            const uint32_t regularBudget = computeFlaxGIRegularUpdateBudget(updateBudget);
+            const uint32_t regularBudget = hardware ? updateBudget : computeFlaxGIRegularUpdateBudget(updateBudget);
             const uint32_t priorityBudget = computeFlaxGIHighPriorityUpdateBudget(updateBudget);
             m_probeUpdateOffsets[cascadeIndex] = (m_probeUpdateOffsets[cascadeIndex] + regularBudget) % totalProbes;
             m_priorityProbeUpdateOffsets[cascadeIndex] = (m_priorityProbeUpdateOffsets[cascadeIndex] + priorityBudget) % totalProbes;
@@ -1809,7 +1862,7 @@ void FlaxDDGIPass::execute(const PassContext& context) const
         const rhi::TextureViewHandle envView = view.iblEnvironmentView.isNull()
           ? m_probesIrradianceViewA : view.iblEnvironmentView;
 
-        const std::array<rhi::ArgumentWrite, 9> srvWrites{{
+        std::vector<rhi::ArgumentWrite> srvWrites{
           {.binding = 0,  .type = rhi::ArgumentType::sampledTexture,        .textureView = m_probesDataView},
           {.binding = 1,  .type = rhi::ArgumentType::sampledTexture,        .textureView = m_traceSDFView},
           {.binding = 4,  .type = rhi::ArgumentType::storageBuffer,         .buffer = m_ddgiUniformBuffers[frameIndex]},
@@ -1819,14 +1872,31 @@ void FlaxDDGIPass::execute(const PassContext& context) const
           {.binding = 8,  .type = rhi::ArgumentType::sampledTexture,        .textureView = m_probesDistanceViewA},
           {.binding = 9,  .type = rhi::ArgumentType::sampledTexture,        .textureView = m_probesIrradianceViewA},
           {.binding = 10, .type = rhi::ArgumentType::accelerationStructure, .accelerationStructure = asManager->getTLAS()},
-        }};
+        };
+        uint32_t textureCount = 0;
+        if (hardware)
+        {
+          const auto& db = *view.geometry;
+          const auto textures = db.getBindlessTextureViews();
+          textureCount = static_cast<uint32_t>(std::min<size_t>(
+              textures.size(), GPUGeometryMaterialDB::kMaxBindlessMaterialTextures));
+          srvWrites.reserve(srvWrites.size() + 4 + textureCount);
+          srvWrites.push_back({.binding=11, .type=rhi::ArgumentType::storageBuffer, .buffer=db.getInstanceShadingBuffer()});
+          srvWrites.push_back({.binding=12, .type=rhi::ArgumentType::storageBuffer, .buffer=db.getVertexArena()});
+          srvWrites.push_back({.binding=13, .type=rhi::ArgumentType::storageBuffer, .buffer=db.getIndexArena()});
+          srvWrites.push_back({.binding=14, .type=rhi::ArgumentType::storageBuffer, .buffer=db.getMaterialBuffer()});
+          for (uint32_t i=0; i<textureCount; ++i)
+            if (!textures[i].isNull())
+              srvWrites.push_back({.binding=16, .arrayElement=i, .type=rhi::ArgumentType::sampledTexture,
+                                   .textureView=textures[i]});
+        }
         const std::array<rhi::ArgumentWrite, 2> uavWrites{{
           {.binding = 0, .type = rhi::ArgumentType::storageBuffer,  .buffer = m_flaxResources->getActiveProbes(cascadeIndex)},
           {.binding = 1, .type = rhi::ArgumentType::storageTexture, .textureView = m_probesTraceView},
         }};
         const std::array<rhi::ArgumentWrite, 5> smpWrites{{
-          {.binding = 0, .type = rhi::ArgumentType::sampler, .sampler = rtSdfSampler},
-          {.binding = 1, .type = rhi::ArgumentType::sampler, .sampler = rtSdfSampler},
+          {.binding = 0, .type = rhi::ArgumentType::sampler, .sampler = hardware && !view.materialSampler.isNull() ? view.materialSampler : rtSdfSampler},
+          {.binding = 1, .type = rhi::ArgumentType::sampler, .sampler = hardware ? m_fallbackSampler : rtSdfSampler},
           {.binding = 2, .type = rhi::ArgumentType::sampler, .sampler = m_fallbackSampler},
           {.binding = 3, .type = rhi::ArgumentType::sampler, .sampler = m_fallbackSampler},
           {.binding = 4, .type = rhi::ArgumentType::sampler, .sampler = m_fallbackSampler},
@@ -1836,7 +1906,8 @@ void FlaxDDGIPass::execute(const PassContext& context) const
         m_device->updateArgumentTable(m_traceRaysRTSamplerTables[frameCascadeIndex], smpWrites);
 
         asManager->bindResidency(cmd);
-        const uint32_t rtCascadeCBV[4] = {cascadeIndex, 0u, 0u, 0u};
+        const uint32_t rtCascadeCBV[4] = {cascadeIndex, textureCount,
+            hardware && rtConfig.hardwareProbeMultiBounce ? 1u : 0u, 0u};
         updateEncoder->setPipeline(
           rtConfig.flaxGIHardwareRTMatchSDF ? m_traceRaysMatchPipeline : m_traceRaysRTPipeline);
         updateEncoder->setArgumentTable(0, m_traceRaysRTSrvTables[frameCascadeIndex]);
@@ -1846,10 +1917,12 @@ void FlaxDDGIPass::execute(const PassContext& context) const
         updateEncoder->dispatchIndirect({
           m_flaxResources->getUpdateProbesInitArgs(),
           indirectOffset(cascadeIndex, FlaxDDGIResources::IndirectPass::Trace)});
+        m_debugSnapshot.hardwareTraceEncoded = hardware;
         rtEncoded = true;
       }
       if(!rtEncoded)
       {
+        if (hardware) throw std::runtime_error("Missing DDGI hardware trace bindings");
         updateEncoder->setPipeline(m_traceRaysPipeline);
         updateEncoder->setArgumentTable(0, m_traceRaysTables[frameCascadeIndex]);
         updateEncoder->setRootConstants(kPrimaryRootConstantsSlot, std::as_bytes(std::span{&cascadePush, 1}));

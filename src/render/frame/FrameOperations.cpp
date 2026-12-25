@@ -221,6 +221,7 @@ namespace demo
 		info.temporalUpscaling = device.supportsTemporalUpscaling();
 		if (m_data.m_useHybridGraph && info.apiRayQuery)
 		{
+			info.probeGI = m_product == RendererType::hmobile;
 			info.rtgi = m_reconstructionFeature.signalReconstruction.isReady() && !m_rays->passes.rtgiPipeline.isNull() && !m_policy.targets.rtgiDiffuseRawView.isNull();
 			info.reflections = info.rtgi && !m_rays->passes.rtReflectionPipeline.isNull();
 			info.rayTracedAO = m_reconstructionFeature.signalReconstruction.isReady() && m_rays->passes.stochasticDirectLightFeature.isRTAOReady();
@@ -276,6 +277,36 @@ namespace demo
 		},
 			GBufferPass::Bindings{
 			.localReadSupported = m_submission.getRHIDevice().queryCapabilities().tileLocalRead,
+#ifdef DEMO_HAS_TVB2
+            .collectTVB2 = [this](TVB2Target& target, std::vector<TVB2Instance>& instances)
+            {
+                if (!m_surfaceFeature.tvb2Enabled) return false;
+                // Meshlets share one scene object and one original MeshPool index range.
+                std::vector<bool> seen(m_scene.registry.getObjectCount());
+                auto& pool = m_peerScene.getMeshPool();
+                for (uint32_t index : m_peerScene.getOpaqueDrawIndices())
+                {
+                    if (index >= m_scene.persistentDrawData.size() || index >= m_scene.draws.identities.size())
+                        return false;
+                    GPUSceneRegistrationDesc object{};
+                    const auto handle = m_scene.draws.identities[index].registryObjectHandle;
+                    uint32_t dense{};
+                    if (!m_scene.registry.tryGetDenseIndex(handle,dense) || dense >= seen.size()) return false;
+                    if (seen[dense]) continue;
+                    seen[dense] = true;
+                    if (!m_scene.registry.tryGetRegistrationDesc(handle, object)) return false;
+                    if (!object.visible) continue;
+                    const auto* mesh = pool.tryGet(object.meshHandle);
+                    if (!mesh || mesh->vertexStride != 48 || mesh->alphaMode || mesh->indexCount % 3)
+                        return false;
+                    if (mesh->indexCount) instances.push_back({mesh,&m_scene.persistentDrawData[index]});
+                }
+                target = {&m_submission.getRHIDevice(),m_surfaceFeature.pipelines.gbufferArgumentLayouts[0],
+                          m_sceneTargets.getGBufferFormats(),m_sceneTargets.getSceneDepthFormat(),
+                          m_sceneTargets.getSceneExtent()};
+                return !instances.empty();
+            },
+#endif
 			.publishRawCullingBootstrap = [this](uint32_t frameIndex, uint32_t objectCount)
 			{
 				m_peerVisibility.publishRawCullingBootstrapStateForFrame(frameIndex, objectCount);
@@ -435,7 +466,8 @@ namespace demo
 
 		m_sort.initTransparentVisibilityPatchResources(m_submission.getRHIDevice(), m_submission.getFrameResourceCount());
 		initIndirectLightingResources();
-		m_radianceCacheFeature.globalSDFPass->initResources(m_submission.getRHIDevice(), frameSlotCount);
+		if (!m_peerGi.getDDGIConfig().usesHardwareProbes())
+			m_radianceCacheFeature.globalSDFPass->initResources(m_submission.getRHIDevice(), frameSlotCount);
 		m_peerGi.initDDGIResources();
 		m_scene.visibility.reset(frameSlotCount);
 		if (kEnableShippingVisibilitySort)

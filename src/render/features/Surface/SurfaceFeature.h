@@ -17,6 +17,7 @@ namespace demo
 {
 	struct SurfaceFeature
 	{
+        bool tvb2Enabled{};
         void setVisibilityInputs(const VisibilityFrameData& frame)
         {
             depthPrepass->setFrameInputs(&frame);

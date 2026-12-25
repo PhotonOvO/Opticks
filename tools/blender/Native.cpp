@@ -161,6 +161,7 @@ API int mg_submit(Viewport* v,int rev,const float* camera)
     v->staging.view=glm::make_mat4(camera) * glm::mat4(glm::transpose(blenderToRender));
     v->staging.projection=glm::make_mat4(camera+16);
     v->staging.time=camera[32];
+    v->staging.interactiveViewport=true;
     v->staging.revision=rev;
     v->submit();
     return 0;

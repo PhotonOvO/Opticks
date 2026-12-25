@@ -2,6 +2,8 @@
 #include "EnvironmentPath.h"
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <dlfcn.h>
 #endif
 
 std::filesystem::path demo::defaultEnvironmentPath()
@@ -24,6 +26,15 @@ std::filesystem::path demo::defaultEnvironmentPath()
             auto local = std::filesystem::path(path).parent_path() / relative;
             if (std::filesystem::is_regular_file(local)) return local;
         }
+    }
+#elif defined(__APPLE__)
+    // Blender's working directory is independent of the loaded add-on.
+    static const int anchor = 0;
+    Dl_info info{};
+    if (dladdr(&anchor, &info) && info.dli_fname)
+    {
+        auto local = std::filesystem::path(info.dli_fname).parent_path() / relative;
+        if (std::filesystem::is_regular_file(local)) return local;
     }
 #endif
     return relative;

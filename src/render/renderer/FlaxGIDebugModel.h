@@ -300,6 +300,7 @@ namespace demo
 		uint32_t totalProbes{0};
 		uint32_t raysPerProbe{0};
 		bool surfaceAtlasSampledByTrace{false};
+		bool hardwareTraceEncoded{false};
 		float probeSpacing{0.0f};
 		float distanceMomentHorizon{0.0f};
 		float sdfVoxelSize{0.0f};

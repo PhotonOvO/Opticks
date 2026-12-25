@@ -57,6 +57,42 @@ namespace demo
 
 	void GBufferPass::execute(const PassContext& context) const { recordSurface(context,nullptr); }
 
+#ifdef DEMO_HAS_TVB2
+    TVB2Surface* GBufferPass::prepareTVB2(const PassContext& context) const
+    {
+        TVB2Target target{};
+        std::vector<TVB2Instance> draws;
+        if (!context.params->cameraUniforms || !m_bindings.collectTVB2 ||
+            !m_bindings.collectTVB2(target,draws))
+        {
+            // Only the retired slot may be released on a settings change.
+            if (context.frameIndex < m_tvbSlots.size()) m_tvbSlots[context.frameIndex].reset();
+            return nullptr;
+        }
+        uint64_t count = 0;
+        for (const auto& item : draws) count += item.mesh->indexCount/3;
+        if (!count || count > UINT32_MAX-1023u) return nullptr;
+        if (m_tvbSlots.size() <= context.frameIndex) m_tvbSlots.resize(context.frameIndex+1);
+        auto& slot = m_tvbSlots[context.frameIndex];
+        const auto triangles = static_cast<uint32_t>(count);
+        const auto instances = static_cast<uint32_t>(draws.size());
+        if (!slot || !slot->fits(target,triangles,instances))
+        {
+            try { slot = std::make_unique<TVB2Surface>(target,triangles,instances); }
+            catch (const std::runtime_error& e)
+            {
+                LOGW("[HMobile] TVB2 unavailable, using hardware raster: %s", e.what());
+                return nullptr;
+            }
+        }
+        context.commandBuffer->beginEvent("TVB2 Visibility");
+        slot->prepare(*context.commandBuffer,context.params->cameraUniforms->viewProjection,draws);
+        context.commandBuffer->endEvent();
+        tvb2Triangles = triangles;
+        return slot.get();
+    }
+#endif
+
     void GBufferPass::recordSurface(const PassContext& context,const LocalReadPhase* next) const
 	{
 		if (context.params == nullptr || context.transientAllocator == nullptr
@@ -133,6 +169,12 @@ namespace demo
 			m_bindings.recordRawVisibilitySource(useCurrentRawStream, currentIndirectObjectCount);
 		}
 
+        bool resolveOpaque = false;
+#ifdef DEMO_HAS_TVB2
+        auto* tvb = !next && useCurrentRawStream && context.cameraAllocValid
+                  ? prepareTVB2(context) : nullptr;
+        resolveOpaque = tvb != nullptr;
+#endif
 		bool drawReady = false;
 		rhi::BufferHandle vertexBuffer{};
 		rhi::BufferHandle indexBuffer{};
@@ -175,7 +217,7 @@ namespace demo
 						.maxDrawCount = currentIndirectObjectCount,
 						.stride = indirectCommandStride,
 					};
-					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
+					if (!resolveOpaque) context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
 						.draw = opaqueDraw,
 						.indexBuffer = indexBuffer,
 						.indexBufferOffset = 0,
@@ -222,6 +264,13 @@ namespace demo
 				0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f
 			});
 			enc->setScissor(rhi::Rect2D{{0, 0}, extent});
+#ifdef DEMO_HAS_TVB2
+            if (tvb && !alphaTest)
+            {
+                tvb->resolve(encoder,bindings.materialArgumentTable);
+                return;
+            }
+#endif
 			if (drawReady)
 			{
 				enc->setPipeline(alphaTest ? view.alphaTestMDIPipeline : view.opaqueMDIPipeline);

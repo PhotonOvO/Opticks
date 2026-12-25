@@ -87,6 +87,9 @@ namespace demo
 		std::optional<bool> reflections;
 		std::optional<bool> rayTracedAO;
 		std::optional<bool> directLighting;
+		std::optional<bool> probeGI;
+		std::optional<bool> probeMultiBounce;
+		std::optional<bool> tvb2;
 	};
 
 	// Common and raster overrides replace the preceding snapshot. Hybrid feature edits

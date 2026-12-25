@@ -134,7 +134,7 @@ public:
           binding = session.sceneUpload->commitSceneUploadPlan(asset, scene.plan, cmd);
         });
         session.sceneUpload->waitForIdle();
-        session.giDebug->setDDGIEnabled(false);
+        if(type!=RendererType::hmobile) session.giDebug->setDDGIEnabled(false);
         ++sceneUploads;
         int warmup = 3;
         int activeMode = -1;
@@ -184,7 +184,7 @@ public:
           auto proj = request.projection;
           for(int i=0;i<4;++i)
           {
-            if(backend!=rhi::BackendType::d3d12) proj[i][1] *= -1;
+            if(backend==rhi::BackendType::vulkan) proj[i][1] *= -1;
             proj[i][2] = (proj[i][3]-proj[i][2])*0.5f;
           }
           demo::populateCameraUniforms(request.view,proj,glm::vec3(glm::inverse(request.view)[3]),camera);
@@ -196,19 +196,45 @@ public:
           params.cameraUniforms=&camera;
           params.sceneLights=asset.lights;
           params.sceneLightSceneNodes=asset.nodes;
-          if(!demo::applyPrimarySceneDirectionalLight(asset.lights, asset.nodes,
+          const bool previewSun=asset.lights.empty() && settings[Parameter::previewSun];
+          if(previewSun)
+          {
+            params.lightSettings.direction=glm::normalize(glm::vec3(0.23f,-1.f,-0.12f));
+            params.lightSettings.color=glm::vec3(5.f,4.7f,4.25f);
+            params.lightSettings.ambient=glm::vec3(0.08f,0.09f,0.11f);
+          }
+          else if(!demo::applyPrimarySceneDirectionalLight(asset.lights, asset.nodes,
                 std::span<const demo::GltfNodeData>{}, params.lightSettings))
             params.lightSettings.color=glm::vec3(0);
-          const auto overrides=request.settings.apply(params);
-          if(auto reason=validateSettings(overrides,session.renderer->support()))
+          auto overrides=settings.apply(params);
+          const auto& support=session.renderer->support();
+          auto* rt=std::get_if<HMobileSettings>(&overrides.pipeline);
+          if(rt && request.interactiveViewport)
+          {
+            rt->rtgi=rt->rtgi.value_or(false) && support.rtgi;
+            rt->reflections=rt->reflections.value_or(false) && *rt->rtgi && support.reflections;
+            rt->rayTracedAO=rt->rayTracedAO.value_or(false) && support.rayTracedAO;
+            rt->directLighting=rt->directLighting.value_or(false) && support.directLighting;
+          }
+          const bool useRays=rt && (rt->rtgi.value_or(false) || rt->rayTracedAO.value_or(false)
+                                    || rt->directLighting.value_or(false));
+          if(auto reason=validateSettings(overrides,support))
             throw std::runtime_error(reason);
+          const bool probes=rt && rt->probeGI.value_or(false) && support.probeGI && !useRays;
+          // The Viewer only reads one image. Blender continues refining after
+          // presentation and should not wait for the full grid on its first frame.
+          const bool multiBounce = probes && rt->probeMultiBounce.value_or(true);
+          if(probes && warmup>1 && !request.interactiveViewport)
+            warmup=multiBounce ? 30 : 16;
           const uint32_t target = settings.reference()?uint32_t(request.settings[Parameter::samples]):0;
           const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? 8 : warmup);
+          uint32_t tvb2Triangles = 0;
           bool superseded=false;
           for(int i=0;i<limit;++i)
           {
             demo::RenderOutput output{};
             session.renderer->record({&params,&overrides},output);
+            tvb2Triangles = output.tvb2Triangles;
             if(!output.recorded) throw std::runtime_error(output.diagnostic && *output.diagnostic ? output.diagnostic : "Record failed");
             if(!output.contentValid || !output.submission.isValid() || output.color.isNull()
                || output.outputExtent.width != width || output.outputExtent.height != height)
@@ -232,10 +258,14 @@ public:
           if(!session.debugResources->readOutput(back.rgba)) throw std::runtime_error("Viewport readback failed");
           back.revision=request.revision;
           const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started);
-          const auto& support=session.renderer->support();
+          const auto probeState = probes ? session.giDebug->getFlaxGIDebugSnapshot() : FlaxGIDebugSnapshot{};
           auto stats=nlohmann::json{
+            {"tvb2_triangles",tvb2Triangles},{"tvb2_active",tvb2Triangles != 0},
+            {"probe_multi_bounce_active",probeState.hardwareTraceEncoded && multiBounce},
+            {"probe_gi",support.probeGI},{"probe_rays",probeState.raysPerProbe},
+            {"probe_cascades",probeState.cascadeCount},{"probe_dispatch",probeState.hardwareTraceEncoded},
             {"pipeline",rendererName(type)},{"backend",rhi::toString(backend)},
-            {"mode",settings.modeName()},
+            {"mode",useRays?"HybridRT":probeState.hardwareTraceEncoded?"RT DDGI":settings.modeName()},{"preview_sun_active",previewSun},
             {"denoiser",settings.hybrid()?"REBLUR_DIFFUSE_SPECULAR":"none"},
             {"hybrid_view",settings.hybrid()?int(request.settings[Parameter::rayView]):0},
             {"aov",settings.reference()?int(request.settings[Parameter::aov]):0},

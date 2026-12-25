@@ -362,64 +362,64 @@ float cascadeCoverageBlendWeight(float2 shadowUv)
     return 1.0 - smoothstep(blendStartTexels, blendEndTexels, edgeDistanceTexels);
 }
 
-// The shadow sampler is nearest-filtered; each tap performs its own depth
-// comparison, which is true manual PCF.
+// Full-precision D32 manual PCF with smooth sub-texel weighting.
 float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
 {
-    // depthBias is a receiver-only world-space light-depth offset. Orthographic
-    // reverse-Z is linear, so multiplying by 1/(far-near) converts it to NDC.
-    // There is deliberately no cascade-index scale: every cascade uses the same
-    // physical bias and only its projection range changes the NDC magnitude.
-    const float receiverBiasWorld = max(lighting.light.shadowMetrics.y, 0.0);
+    // Normal-offset bias already resolves slope-dependent acne; keep receiver
+    // depth bias minimal so thin architectural trims (window shutters, awnings)
+    // do not get double-biased and leak sunlight.
+    const float worldTexel = max(lighting.light.cascadeSplitDistances.worldTexelSize[cascadeIdx], 0.001);
+    const float receiverBiasWorld = max(lighting.light.shadowMetrics.y, worldTexel * 0.25);
     const float invDepthRange = max(lighting.light.cascadeSplitDistances.invDepthRange[cascadeIdx], 0.0);
     const float bias = receiverBiasWorld * invDepthRange;
-    // D32 rasterization can differ by a few ULPs between Vulkan and D3D12.
-    // Compare on a shared fixed grid so those backend rounding differences do
-    // not flip individual PCF taps at a shadow edge.
-    const float shadowComparisonLevels = 64.0;
-    const float receiverDepth = floor(
-        saturate(projection.z + bias) * shadowComparisonLevels + 0.5);
+    const float receiverDepth = saturate(projection.z + bias);
 
-    float texelSize = lighting.light.shadowMetrics.x;
+    const float texelSize = lighting.light.shadowMetrics.x;
+    const float2 texelPos = projection.xy / texelSize - 0.5;
+    const float2 baseTexel = floor(texelPos);
+    const float2 fracUv = saturate(texelPos - baseTexel);
 #ifdef MGIP_TILE_DEFERRED
-    // Gather the same 3x3 nearest-depth footprint at four texel corners.
-    // xyzw = bottom-left, bottom-right, top-right, top-left of each 2x2.
-    float2 corner = floor(projection.xy / texelSize) * texelSize;
-    float4 tl = shadowMap.GatherRed(float3(corner, cascadeIdx));
-    float4 tr = shadowMap.GatherRed(float3(corner + float2(texelSize, 0), cascadeIdx));
-    float4 bl = shadowMap.GatherRed(float3(corner + float2(0, texelSize), cascadeIdx));
-    float4 br = shadowMap.GatherRed(float3(corner + texelSize, cascadeIdx));
-    // floor(clamp(depth)*64 + .5) <= receiverDepth, with receiver in [0,64].
-    float limit = (receiverDepth + 0.5) / shadowComparisonLevels;
-    float visibility = dot(float4(tl < limit), float4(1.0)) +
-                       dot(float4(float4(tr.yz, bl.xy) < limit), float4(1.0)) +
-                       (br.y < limit ? 1.0 : 0.0);
+    // 2x2 bilinear-filtered 3x3 GatherRed footprint (4 gathers = 16 taps, smooth penumbra).
+    const float2 origin = (baseTexel + 1.0) * texelSize;
+    float4 g00 = shadowMap.GatherRed(float3(origin + float2(-texelSize, -texelSize), cascadeIdx));
+    float4 g10 = shadowMap.GatherRed(float3(origin + float2( texelSize, -texelSize), cascadeIdx));
+    float4 g01 = shadowMap.GatherRed(float3(origin + float2(-texelSize,  texelSize), cascadeIdx));
+    float4 g11 = shadowMap.GatherRed(float3(origin + float2( texelSize,  texelSize), cascadeIdx));
+    float4 v00 = float4(receiverDepth >= g00);
+    float4 v10 = float4(receiverDepth >= g10);
+    float4 v01 = float4(receiverDepth >= g01);
+    float4 v11 = float4(receiverDepth >= g11);
+    return (dot(v00, float4(1.0)) + dot(v10, float4(1.0))
+          + dot(v01, float4(1.0)) + dot(v11, float4(1.0))) * (1.0 / 16.0);
 #else
+    // Bilinear-weighted 4x4 PCF over the 3x3 neighborhood (smooth edges, no 6-bit depth banding).
     float visibility = 0.0;
-
+    float weightSum = 0.0;
     [unroll]
     for(int y = -LCascadePcfRadius; y <= LCascadePcfRadius; ++y)
     {
+        float wy = (y == -LCascadePcfRadius) ? (1.0 - fracUv.y)
+                 : (y ==  LCascadePcfRadius) ? fracUv.y : 1.0;
         [unroll]
         for(int x = -LCascadePcfRadius; x <= LCascadePcfRadius; ++x)
         {
-            float2 offset = float2(x, y) * texelSize;
-            float3 sampleCoord = float3(projection.xy + offset, float(cascadeIdx));
-            float shadowDepth = shadowMap.SampleLevel(sampleCoord, 0.0).r;
-            const float quantizedShadowDepth = floor(
-                saturate(shadowDepth) * shadowComparisonLevels + 0.5);
-            visibility += (receiverDepth >= quantizedShadowDepth) ? 1.0 : 0.0;
+            float wx = (x == -LCascadePcfRadius) ? (1.0 - fracUv.x)
+                     : (x ==  LCascadePcfRadius) ? fracUv.x : 1.0;
+            float w = wx * wy;
+            float2 sampleUv = (baseTexel + float2(float(x) + 0.5, float(y) + 0.5)) * texelSize;
+            float shadowDepth = shadowMap.SampleLevel(float3(sampleUv, float(cascadeIdx)), 0.0).r;
+            visibility += ((receiverDepth >= shadowDepth) ? 1.0 : 0.0) * w;
+            weightSum += w;
         }
     }
-
+    return weightSum > 0.0 ? (visibility / weightSum) : 1.0;
 #endif
-    const float pcfDiameter = float(LCascadePcfRadius * 2 + 1);
-    return visibility / (pcfDiameter * pcfDiameter);
 }
 
-float sampleCSMShadow(vec3 worldPos)
+float sampleCSMShadow(vec3 worldPos, vec3 N, vec3 L)
 {
     const int cascadeCount = clamp(int(lighting.light.shadowMetrics.w + 0.5), 1, LCascadeCount);
+    const float slopeSin = sqrt(saturate(1.0 - pow(saturate(dot(N, L)), 2.0)));
     int selectedCascade = -1;
     float4 selectedProjection = float4(0.0);
     [unroll]
@@ -427,7 +427,9 @@ float sampleCSMShadow(vec3 worldPos)
     {
         if(cascadeIdx < cascadeCount && selectedCascade < 0)
         {
-            const float4 projection = projectCSMShadowCascade(worldPos, cascadeIdx);
+            const float worldTexel = max(lighting.light.cascadeSplitDistances.worldTexelSize[cascadeIdx], 0.001);
+            const float normalOffset = max(lighting.light.shadowMetrics.z, worldTexel * (0.5 + 1.0 * slopeSin));
+            const float4 projection = projectCSMShadowCascade(worldPos + N * normalOffset, cascadeIdx);
             if(projection.w > 0.5)
             {
                 selectedCascade = cascadeIdx;
@@ -450,8 +452,10 @@ float sampleCSMShadow(vec3 worldPos)
         if(selectedCascade < cascadeCount - 1)
         {
             const int fallbackCascade = selectedCascade + 1;
+            const float fbTexel = max(lighting.light.cascadeSplitDistances.worldTexelSize[fallbackCascade], 0.001);
+            const float fbNormalOffset = max(lighting.light.shadowMetrics.z, fbTexel * (0.5 + 1.0 * slopeSin));
             const float4 fallbackProjection =
-                projectCSMShadowCascade(worldPos, fallbackCascade);
+                projectCSMShadowCascade(worldPos + N * fbNormalOffset, fallbackCascade);
             if(fallbackProjection.w > 0.5)
             {
                 fallbackVisibility =
@@ -510,7 +514,7 @@ DirectionalLightEvaluation evaluateDirectionalLight(
     vec3 direct = evaluateDirectBRDF(N, V, L, radiance, baseColor, metallic, roughness);
 
     const float shadowStrength = saturate(lighting.light.lightDirectionAndShadowStrength.w);
-    float shadowVisibility = shadowStrength > 0.0 ? sampleCSMShadow(worldPos) : 1.0;
+    float shadowVisibility = shadowStrength > 0.0 ? sampleCSMShadow(worldPos, N, L) : 1.0;
 #ifdef MGIP_DYNAMIC_CSM
     const int dynamicLayer = int(lighting.light.shadowMetrics.w);
     if (shadowStrength > 0.0 && dynamicLayer > 0 && dynamicLayer < LCascadeCount && shadowVisibility > 0.0)
@@ -751,16 +755,33 @@ DDGISampleVolume buildSharedDDGISampleVolume()
     return volume;
 }
 
+// Fade to the environment over the last cell of the outer scrolling grid.
+// The lookup uses the same biased position as sampleFlaxDDGIIrradiance.
+float hardwareProbeWeight(vec3 worldPos, vec3 N, vec3 V)
+{
+    uint outer = uint(lighting.light.ddgiFlaxEnabledAndCascades.y) - 1u;
+    float spacing = lighting.light.ddgiFlaxOriginAndSpacing[outer].w;
+    vec3 extent = float3(lighting.light.ddgiFlaxCountsAndRays.xyz - 1u) * (spacing * 0.5);
+    vec3 position = worldPos + N * lighting.light.ddgiFlaxFallbackIrradiance.w
+                             + V * lighting.light.ddgiFlaxEnabledAndCascades.w;
+    vec3 edge = extent - abs(position - lighting.light.ddgiFlaxBlendOrigin[outer].xyz);
+    return saturate(min(min(edge.x, edge.y), edge.z) / spacing)
+        * saturate(lighting.light.ddgiParams0.x);
+}
+
 // Flax-style DDGI irradiance evaluation (FGI-061).
 // Uses the Flax-specific ProbesData, ProbesDistance, and ProbesIrradiance
 // textures bound at bindless indices 23-25. These are populated by the
 // FlaxDDGIPass classify/trace/update pipeline.
-vec3 evaluateFlaxDDGIIrradiance(vec3 worldPos, vec3 N, vec3 Wo)
+vec3 evaluateFlaxDDGIIrradiance(vec3 worldPos, vec3 N, vec3 Wo, uint debugView = 0u)
 {
     FlaxDDGIData ddgi = buildFlaxDDGIData(lighting);
     float normalBias = lighting.light.ddgiFlaxFallbackIrradiance.w;
     float viewBias = lighting.light.ddgiFlaxEnabledAndCascades.w;
-    float cascadeBlendDist = kDDGICascadeBlendSize;
+    // A mobile grid has only two vertical cells on either side. Reserve
+    // the central cell for the fine grid instead of blending over both.
+    float cascadeBlendDist = lighting.light.ddgiFlaxRadianceSourceParams.y != 0u
+        ? 1.0 : kDDGICascadeBlendSize;
 
     return sampleFlaxDDGIIrradiance(
         ddgi,
@@ -768,7 +789,17 @@ vec3 evaluateFlaxDDGIIrradiance(vec3 worldPos, vec3 N, vec3 Wo)
         getBindlessTexture(kFlaxDDGIProbesDistanceIndex),
         getBindlessTexture(kFlaxDDGIProbesIrradianceIndex),
         worldPos, N, Wo, normalBias, viewBias,
-        cascadeBlendDist);
+        cascadeBlendDist, debugView);
+}
+
+vec3 hardwareProbeDebug(vec3 worldPos, vec3 N, vec3 V, uint mode)
+{
+    if (!flaxDDGIEnabled() || lighting.light.ddgiFlaxRadianceSourceParams.y == 0u)
+        return vec3(0.0);
+    float weight = hardwareProbeWeight(worldPos, N, V);
+    vec3 value = evaluateFlaxDDGIIrradiance(worldPos, N, V, mode);
+    if (mode == 13u) return lerp(vec3(1.0), value, weight);
+    return value * weight * (mode == 11u ? 1.0 / PI : 1.0);
 }
 
 // RTGI gate: reuses the reserved ddgiParams2.w flag. When set, the indirect
@@ -884,19 +915,22 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         return rtgiDiffuse + rtgiSpecular;
     }
 
+    const bool useHardwareProbes = lighting.light.ddgiFlaxRadianceSourceParams.y != 0u;
     const bool useIBL = lighting.light.iblParams.x > 0.5 && lighting.light.iblParams.w > 0.5;
-	    if(!useIBL)
-	    {
-	        const vec3 ambientTerm = lighting.light.ambientColorAndTexelSize.rgb * baseColor * ao;
-
-	        // FlaxDDGI software fallback indirect diffuse.
-	        if(flaxDDGIEnabled())
-	        {
-	            const vec3 ddgiDiffuse = evaluateFlaxDDGIIrradiance(worldPos, N, V) * baseColor / PI * ao;
-	            return lerp(ambientTerm, ddgiDiffuse, saturate(lighting.light.ddgiParams0.x));
-	        }
-	        return ambientTerm;
-	    }
+    if (!useIBL)
+    {
+        const vec3 ambientTerm = lighting.light.ambientColorAndTexelSize.rgb * baseColor * ao;
+        if (flaxDDGIEnabled())
+        {
+            const vec3 ddgiDiffuse = evaluateFlaxDDGIIrradiance(worldPos, N, V) * baseColor / PI * ao;
+            if (useHardwareProbes)
+                // Both sides of the coverage fade are diffuse. Applying the
+                // material only to probes gives distant metals a diffuse glow.
+                return lerp(ambientTerm, ddgiDiffuse, hardwareProbeWeight(worldPos, N, V)) * (1.0 - metallic);
+            return lerp(ambientTerm, ddgiDiffuse, saturate(lighting.light.ddgiParams0.x));
+        }
+        return ambientTerm;
+    }
 
     const float intensity = lighting.light.iblParams.y;
     const float maxMip = max(lighting.light.iblParams.z, 0.0);
@@ -907,47 +941,75 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     const vec3 R = reflect(-V, N);
     vec3 diffuse;
     vec3 specular;
+    vec3 unoccludedReflIrradiance = vec3(0.0, 0.0, 0.0);
+    vec2 specEnvBRDF = vec2(0.0, 0.0);
 #ifdef GPU_DRIVEN_SPLIT_SUM_IBL
     const bool useSplitSumIBL = lighting.light.iblDebugInfo.y > 0.5;
     if(useSplitSumIBL)
     {
         const vec3 irradiance = max(iblIrradianceMap.Sample(N).rgb, 0.0);
         const vec3 prefiltered = max(iblPrefilteredMap.SampleLevel(R, roughness * maxMip).rgb, 0.0);
-        const vec2 envBRDF = iblBrdfLut.Sample(float2(NdotV, roughness)).rg;
+        specEnvBRDF = iblBrdfLut.Sample(float2(NdotV, roughness)).rg;
+        unoccludedReflIrradiance = max(iblIrradianceMap.Sample(R).rgb, 0.0);
         diffuse = kD * irradiance * baseColor / PI;
         // Blend SSR radiance into the specular term at the same BRDF weight, replacing the
         // prefiltered env sample where SSR confidence is high.
         const vec3 ssrRadiance = lerp(prefiltered, ssr.rgb, saturate(ssr.a));
-        specular = ssrRadiance * (F0 * envBRDF.x + envBRDF.y);
+        specular = ssrRadiance * (F0 * specEnvBRDF.x + specEnvBRDF.y);
     }
     else
 #endif
     {
-        const vec2 envBRDF = approximateEnvironmentBRDF(NdotV, roughness);
+        specEnvBRDF = approximateEnvironmentBRDF(NdotV, roughness);
         const vec3 irradiance = sampleEquirectEnvironment(N, maxMip);
         const vec3 prefiltered = sampleEquirectEnvironment(R, roughness * maxMip);
+        unoccludedReflIrradiance = sampleEquirectEnvironment(R, maxMip);
         diffuse = kD * irradiance * baseColor / PI;
         // Same SSR blend for the equirect path.
         const vec3 ssrRadiance = lerp(prefiltered, ssr.rgb, saturate(ssr.a));
-        specular = ssrRadiance * (F * envBRDF.x + envBRDF.y) * kEquirectSpecularFallbackWeight;
+        specular = ssrRadiance * (F * specEnvBRDF.x + specEnvBRDF.y) * kEquirectSpecularFallbackWeight;
     }
 
-	    // FlaxDDGI indirect diffuse fallback.
-	    if(flaxDDGIEnabled())
-	    {
-	        const vec3 ddgiDiffuse = kD * evaluateFlaxDDGIIrradiance(worldPos, N, V) * baseColor / PI;
-	        diffuse = lerp(diffuse, ddgiDiffuse, saturate(lighting.light.ddgiParams0.x));
-	    }
+    diffuse *= intensity;
+    vec3 finalSpecular = specular * intensity;
+    if (flaxDDGIEnabled())
+    {
+        // Hardware probes already applied sky intensity to misses. Scaling
+        // again would also dim light bounced from lamps and emitters.
+        const vec3 ddgiIrradiance = evaluateFlaxDDGIIrradiance(worldPos, N, V);
+        vec3 bounced = kD * ddgiIrradiance * baseColor / PI;
+        float weight = saturate(lighting.light.ddgiParams0.x);
+        if (useHardwareProbes)
+        {
+            weight = hardwareProbeWeight(worldPos, N, V);
+            // Evaluate DDGI along the reflection vector R (matched to unoccludedReflIrradiance(R))
+            // so upward-tilted windows reflecting open sky retain full sky visibility while
+            // canyon-facing windows/glass reflecting shaded buildings are physically occluded.
+            const vec3 ddgiReflIrradiance = evaluateFlaxDDGIIrradiance(worldPos, R, V);
+            const float specAO = saturate(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+            const float skyReflLum = max(luminance(unoccludedReflIrradiance * intensity), 1.0e-4);
+            const float macroReflVis = saturate(luminance(ddgiReflIrradiance) / skyReflLum);
+            const float glossyOcc = lerp(1.0, min(specAO, macroReflVis), weight * (1.0 - saturate(ssr.a)));
+            const float roughSpecBlend = smoothstep(0.20, 0.68, roughness) * (1.0 - saturate(ssr.a)) * weight;
+            const vec3 ddgiRoughSpec = (ddgiReflIrradiance / PI) * (F0 * specEnvBRDF.x + specEnvBRDF.y);
+            finalSpecular = lerp(finalSpecular * glossyOcc, ddgiRoughSpec, roughSpecBlend);
+        }
+        else
+        {
+            bounced *= intensity;
+        }
+        diffuse = lerp(diffuse, bounced, weight);
+    }
 
     const uint debugMode = uint(lighting.light.iblDebugInfo.x);
     if(debugMode == 1u)
     {
-        return diffuse * ao * intensity;
+        return diffuse * ao;
     }
     if(debugMode == 2u)
     {
         // Debug mode 2 visualises specular, which now includes the SSR blend result.
-        return specular * intensity;
+        return finalSpecular;
     }
     if(debugMode == 3u)
     {
@@ -958,7 +1020,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         return sampleEquirectEnvironment(N, 0.0) * intensity;
     }
 
-    return (diffuse * ao + specular) * intensity;
+    return diffuse * ao + finalSpecular;
 }
 
 // Sharpness of the depth weight used by the SSR upsample, in inverse view-space
@@ -1175,6 +1237,8 @@ float4 fragmentMain(VSOutput input) : SV_Target
     if(surfaceView == 8u) return float4(float3(roughness), 1.0);
     if(surfaceView == 9u) return float4(float3(metallic), 1.0);
     if(surfaceView == 10u) return float4(float3(ao), 1.0);
+    if(surfaceView >= 11u && surfaceView <= 13u)
+        return float4(hardwareProbeDebug(worldPos, N, V, surfaceView), 1.0);
 
     // Evaluate SSR first so its confidence can drive IBL specular blending, avoiding the
     // double-count that results from adding SSR on top of full IBL specular.
@@ -1343,6 +1407,8 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     if(surfaceView == 8u) return float4(float3(roughness), 1.0);
     if(surfaceView == 9u) return float4(float3(metallic), 1.0);
     if(surfaceView == 10u) return float4(float3(ao), 1.0);
+    if(surfaceView >= 11u && surfaceView <= 13u)
+        return float4(hardwareProbeDebug(worldPos, N, V, surfaceView), 1.0);
 
     // Evaluate SSR first so its confidence can drive IBL specular blending.
     float4 ssr = evaluateSSR(input.uv, N, V, baseColor, metallic, roughness);
@@ -1533,9 +1599,20 @@ float3 sampleColorGradingLut(float3 color)
 
     float2 uv0 = (float2(coord.r + slice0 * lutSize, coord.g) + 0.5) / float2(lutWidth, lutSize);
     float2 uv1 = (float2(coord.r + slice1 * lutSize, coord.g) + 0.5) / float2(lutWidth, lutSize);
-    float3 grade0 = samplePostTexture(kColorGradingLutIndex, uv0);
-    float3 grade1 = samplePostTexture(kColorGradingLutIndex, uv1);
+    float3 grade0 = max(getBindlessTexture(kColorGradingLutIndex).SampleLevel(uv0, 0.0).rgb, 0.0);
+    float3 grade1 = max(getBindlessTexture(kColorGradingLutIndex).SampleLevel(uv1, 0.0).rgb, 0.0);
     return lerp(grade0, grade1, blend);
+}
+
+// Single-pass HDR Log2-shaper 3D LUT matching Blender OCIO AllocationTransform lg2 [-10.0, 4.5].
+// Replaces toneMapACES + LDR color LUT in one table lookup.
+float3 toneMapHdrLut(float3 hdrColor)
+{
+    const float minEv = -10.0;
+    const float maxEv = 4.5;
+    const float minLin = 9.765625e-4; // 2^-10
+    float3 logCoord = saturate((log2(max(hdrColor, float3(minLin))) - minEv) / (maxEv - minEv));
+    return sampleColorGradingLut(logCoord);
 }
 
 float3 applyColorGrade(float3 color, float2 uv)
@@ -1544,7 +1621,9 @@ float3 applyColorGrade(float3 color, float2 uv)
     color = lerp(float3(gray, gray, gray), color, postProcess.params3.x);
     color = (color - 0.5) * postProcess.params3.y + 0.5;
     color = pow(max(color, 0.0), float3(1.0 / max(postProcess.params3.z, 0.01)));
-    color = lerp(color, sampleColorGradingLut(color), saturate(postProcess.params4.z));
+    const int tonemapMode = int(postProcess.params4.w + 0.5);
+    if (tonemapMode != 2)
+        color = lerp(color, sampleColorGradingLut(color), saturate(postProcess.params4.z));
 
     float2 centeredUv = uv * 2.0 - 1.0;
     float vignette = saturate(1.0 - dot(centeredUv, centeredUv) * postProcess.params3.w);
@@ -1642,11 +1721,14 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
     float lensDirt = proceduralLensDirt(input.uv) * postProcess.params4.y * lensEnabled;
     float3 lensBloom = bloom * lensDirt;
     float3 color = (hdrColor + (bloom + lensBloom) * postProcess.params0.y * bloomEnabled) * exposure;
-    // Single display transform for the whole frame. The lighting pass now emits linear HDR, so this
-    // is the only place tone mapping happens. ACES (Narkowicz) is used because it is the transform
-    // the reference comparator applies to the offline render, which makes the two directly
-    // comparable; AgX can return later behind an explicit control if the look is wanted.
-    color = toneMapACES(max(color, 0.0));
+    // Single display transform for the whole frame (0=ACES, 1=AgX, 2=Single-pass HDR Log2-shaper 3D LUT).
+    const int tonemapMode = int(postProcess.params4.w + 0.5);
+    if (tonemapMode == 2)
+        color = toneMapHdrLut(max(color, 0.0));
+    else if (tonemapMode == 1)
+        color = toneMapAgX(max(color, 0.0));
+    else
+        color = toneMapACES(max(color, 0.0));
     // The former "Blender-reference display shoulder" and shadow compression were removed: they were
     // tuned downstream of AgX to compensate for the double transform, and with one transform they
     // have nothing left to compensate.

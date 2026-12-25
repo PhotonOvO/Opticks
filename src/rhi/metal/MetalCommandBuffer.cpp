@@ -163,6 +163,29 @@ uint32_t mipDimension(uint32_t dimension, uint32_t mipLevel)
   return mipLevel >= 32 ? 1u : std::max(1u, dimension >> mipLevel);
 }
 
+void validateTextureCopyRegion(const BufferTextureCopyDesc& copy,
+                               const TextureDesc& texture)
+{
+  if(copy.mipLevel >= texture.mipLevels || copy.layerCount == 0 ||
+     copy.baseArrayLayer >= texture.arrayLayers ||
+     copy.layerCount > texture.arrayLayers - copy.baseArrayLayer)
+    throw std::out_of_range("Metal buffer/texture copy subresource is out of range");
+
+  const auto checkAxis = [&](int32_t origin, uint32_t size, uint32_t dimension,
+                             uint32_t blockSize) {
+    const uint32_t limit = mipDimension(dimension, copy.mipLevel);
+    if(origin < 0 || size == 0 || static_cast<uint32_t>(origin) >= limit ||
+       size > limit - static_cast<uint32_t>(origin))
+      throw std::out_of_range("Metal buffer/texture copy exceeds mip extent");
+    // A partial compressed block is legal only at the edge of the mip.
+    if(origin % blockSize != 0 || (size % blockSize != 0 && origin + size != limit))
+      throw std::invalid_argument("Metal texture copy is not block aligned");
+  };
+  checkAxis(copy.textureOffset.x, copy.width, texture.extent.width, formatBlockWidth(texture.format));
+  checkAxis(copy.textureOffset.y, copy.height, texture.extent.height, formatBlockHeight(texture.format));
+  checkAxis(copy.textureOffset.z, copy.depth, texture.extent.depth, 1);
+}
+
 TextureSubresourceRange resolveTextureRange(
   const TextureSubresourceRange& range, const TextureDesc& desc,
   const char* operation)
@@ -1072,9 +1095,7 @@ void MetalComputeEncoder::copyBufferToTexture(const BufferTextureCopyDesc& desc)
   const MetalTextureRecord* texture = m_owner->resources().tryGetTexture(desc.texture);
   if(buffer == nullptr || texture == nullptr)
     throw std::invalid_argument("Metal buffer-to-texture copy references a stale resource");
-  if(desc.mipLevel >= texture->desc.mipLevels ||
-     desc.baseArrayLayer + desc.layerCount > texture->desc.arrayLayers)
-    throw std::out_of_range("Metal buffer-to-texture subresource is out of range");
+  validateTextureCopyRegion(desc, texture->desc);
   const uint32_t bytesPerRow = copyBytesPerRow(texture->desc.format, desc.width);
   const uint32_t blockHeight = formatBlockHeight(texture->desc.format);
   const uint32_t blockRows = isBlockCompressed(texture->desc.format)
@@ -1112,9 +1133,7 @@ void MetalComputeEncoder::copyTextureToBuffer(const BufferTextureCopyDesc& desc)
   const MetalTextureRecord* texture = m_owner->resources().tryGetTexture(desc.texture);
   if(buffer == nullptr || texture == nullptr)
     throw std::invalid_argument("Metal texture-to-buffer copy references a stale resource");
-  if(desc.mipLevel >= texture->desc.mipLevels ||
-     desc.baseArrayLayer + desc.layerCount > texture->desc.arrayLayers)
-    throw std::out_of_range("Metal texture-to-buffer subresource is out of range");
+  validateTextureCopyRegion(desc, texture->desc);
   const uint32_t bytesPerRow = copyBytesPerRow(texture->desc.format, desc.width);
   const uint32_t blockHeight = formatBlockHeight(texture->desc.format);
   const uint32_t blockRows = isBlockCompressed(texture->desc.format)

@@ -281,7 +281,8 @@ void MetalDevice::init(const DeviceCreateInfo& createInfo)
       .extensionAsyncCompute = true,
       .extensionMeshShader = false,
       .extensionRayTracing = m_device->supportsRaytracing(),
-      .rayQueryInCompute = m_device->supportsRaytracing(),
+      // Inline MSC kernels are compiled for the Apple9 instruction set.
+      .rayQueryInCompute = m_device->supportsRaytracing() && m_device->supportsFamily(MTL::GPUFamilyApple9),
       .accelerationStructureCompaction = m_device->supportsRaytracing(),
       .accelerationStructureScratchAlignment = 256,
       .descriptorHeap = true,

@@ -393,6 +393,8 @@ namespace demo
 		}
 		const int requestedCascade =
 			context.params->debugOptions.ddgiDebugCascadeIndex;
+		const uint32_t drawCount = requestedCascade == -2
+			? std::min(2u, availableCascadeCount) : availableCascadeCount;
 		const uint32_t selectedCascade = requestedCascade >= 0
 			? std::min(static_cast<uint32_t>(requestedCascade), availableCascadeCount - 1u)
 			: 0u;
@@ -410,7 +412,7 @@ namespace demo
 		}
 		else
 		{
-			for (uint32_t cascadeIndex = 0; cascadeIndex < availableCascadeCount; ++cascadeIndex)
+			for (uint32_t cascadeIndex = 0; cascadeIndex < drawCount; ++cascadeIndex)
 				writeUniforms(frameIndex, cascadeIndex, context);
 		}
 
@@ -472,7 +474,7 @@ namespace demo
 			else
 			{
 				// Draw coarse cascades first so the inner cascade remains legible.
-				for (uint32_t cascadeIndex = availableCascadeCount; cascadeIndex > 0u; --cascadeIndex)
+				for (uint32_t cascadeIndex = drawCount; cascadeIndex > 0u; --cascadeIndex)
 					drawCascade(cascadeIndex - 1u);
 			}
 

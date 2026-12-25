@@ -684,8 +684,8 @@ if(USE_SLANG)
       "${DEMO_RT_REFLECTION_KERNEL_HEADER}"
       "${DEMO_RT_DIRECT_LIGHT_KERNEL_HEADER}"
       "${DEMO_RTAO_KERNEL_HEADER}")
-    # Flax DDGI hardware-RT probe trace: same MSC root-signature shape as RTGI
-    # (SRV t0..t10 with t10=TLAS, UAV u0..u1, sampler s0..s4, CBV b0). The
+    # Flax DDGI hardware-RT probe trace: GPU scene at t11..14, bindless textures at t16..527
+    # (t10=TLAS, UAV u0..u1, CBV b0). The
     # "sdfmatch" variant is the SDF-marching twin of the same kernel, used to
     # cross-check the TLAS trace against the Global SDF (flaxGIHardwareRTMatchSDF).
     compile_slang_metal_rt_kernel(
@@ -694,7 +694,7 @@ if(USE_SLANG)
       ENTRY CS_TraceRays
       OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
       HEADER_VAR DEMO_FLAX_RT_TRACE_KERNEL_HEADER
-      SRV 11
+      SRV 528
       UAV 2
       SMP 5)
     compile_slang_metal_rt_kernel(
@@ -1232,6 +1232,21 @@ if(DEMO_ENABLE_VULKAN)
 endif()
 
 if(APPLE AND DEMO_ENABLE_METAL4)
+  target_compile_definitions(opticks_rendering PUBLIC DEMO_HAS_TVB2=1)
+  set(tvb2_lib "${SHADER_OUTPUT_DIR}/HMobileTVB2.metallib")
+  set(tvb2_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/hmobile_tvb2.metal")
+  set(tvb2_tools /usr/bin/xcrun --sdk "${DEMO_METAL_SDK}" --toolchain "${DEMO_METAL_TOOLCHAIN_IDENTIFIER}")
+  add_custom_command(
+    OUTPUT "${tvb2_lib}.h"
+    BYPRODUCTS "${tvb2_lib}.air" "${tvb2_lib}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_OUTPUT_DIR}"
+    COMMAND ${tvb2_tools} metal -std=metal4.0 -fno-fast-math -c "${tvb2_source}" -o "${tvb2_lib}.air"
+    COMMAND ${tvb2_tools} metallib "${tvb2_lib}.air" -o "${tvb2_lib}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT_FILE=${tvb2_lib}" "-DOUTPUT_FILE=${tvb2_lib}.h"
+      -DVARIABLE_NAME=tvb2_lib -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+    DEPENDS "${tvb2_source}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+    VERBATIM)
+  target_sources(opticks_renderer PRIVATE src/render/features/Surface/TVB2Pass.cpp "${tvb2_lib}.h")
   target_sources(opticks_renderer PRIVATE ${DEMO_METAL4_SOURCES})
   demo_configure_metal4_target(opticks_renderer)
 endif()
@@ -1456,15 +1471,16 @@ target_include_directories(mgif_imgui_overlay PUBLIC
   endif()
 
 endif()
-if(WIN32)
+if(WIN32 OR (APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS))
   add_library(mgip_render_host STATIC EXCLUDE_FROM_ALL
     src/integration/FeatureCatalog.cpp src/integration/FeatureCatalog.h
     src/integration/RenderHost.cpp src/integration/RenderHost.h)
   target_link_libraries(mgip_render_host PUBLIC opticks_renderer tinygltf)
-  add_library(MGIPNative SHARED EXCLUDE_FROM_ALL tools/blender/Native.cpp)
-  target_link_libraries(MGIPNative PRIVATE mgip_render_host)
   add_executable(MGIPViewer EXCLUDE_FROM_ALL tools/viewer/Viewer.cpp)
   target_link_libraries(MGIPViewer PRIVATE mgip_render_host SDL3::SDL3)
+  add_library(MGIPNative SHARED EXCLUDE_FROM_ALL tools/blender/Native.cpp)
+  target_link_libraries(MGIPNative PRIVATE mgip_render_host)
+  set_target_properties(MGIPNative PROPERTIES PREFIX "")
   if(WIN32 AND DEMO_ENABLE_D3D12)
     target_sources(MGIPViewer PRIVATE src/rhi/d3d12/D3D12AgilitySDK.cpp)
     demo_apply_d3d12_agility(MGIPViewer)
@@ -1477,12 +1493,14 @@ if(WIN32)
       "$<TARGET_FILE_DIR:MGIPNative>/addon/mgip_live/NRD-LICENSE.txt")
   endif()
   set(mgip_env resources/texture/environment/lilienstein_4k.ktx2)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${mgip_env}")
+  set(MGIP_BLENDER_ENVIRONMENT "${CMAKE_CURRENT_SOURCE_DIR}/${mgip_env}" CACHE FILEPATH
+      "Optional equirectangular KTX2 environment to bundle with MGIP Live")
+  if(EXISTS "${MGIP_BLENDER_ENVIRONMENT}")
     set(mgip_env_file mgip_live/${mgip_env})
     set(mgip_env_stage COMMAND "${CMAKE_COMMAND}" -E make_directory
       "$<TARGET_FILE_DIR:MGIPNative>/addon/mgip_live/resources/texture/environment"
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "${CMAKE_CURRENT_SOURCE_DIR}/${mgip_env}" "$<TARGET_FILE_DIR:MGIPNative>/addon/${mgip_env_file}")
+      "${MGIP_BLENDER_ENVIRONMENT}" "$<TARGET_FILE_DIR:MGIPNative>/addon/${mgip_env_file}")
   endif()
   set(mgip_addon_dir "$<TARGET_FILE_DIR:MGIPNative>/addon")
   if(WIN32 AND DEMO_ENABLE_D3D12 AND USE_SLANG)
@@ -1498,13 +1516,13 @@ if(WIN32)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/blender/mgip_live.py" "${mgip_addon_dir}/mgip_live/__init__.py"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "$<TARGET_FILE:MGIPNative>" "${mgip_addon_dir}/mgip_live/MGIPNative.dll"
+      "$<TARGET_FILE:MGIPNative>" "${mgip_addon_dir}/mgip_live/$<TARGET_FILE_NAME:MGIPNative>"
     ${dxil_stage}
     ${mgip_env_stage}
     ${nrd_stage}
     COMMAND "${CMAKE_COMMAND}" -E chdir "${mgip_addon_dir}"
       "${CMAKE_COMMAND}" -E tar cf "$<TARGET_FILE_DIR:MGIPNative>/MGIP-Live.zip" --format=zip
-      mgip_live/__init__.py mgip_live/MGIPNative.dll ${nrd_addon_files} ${mgip_env_file} ${dxil_file}
+      mgip_live/__init__.py mgip_live/$<TARGET_FILE_NAME:MGIPNative> ${nrd_addon_files} ${mgip_env_file} ${dxil_file}
     DEPENDS MGIPNative tools/blender/mgip_live.py
     VERBATIM)
 endif()
@@ -1534,6 +1552,26 @@ if(MGIP_FRONTIER_NRD)
 endif()
 
 if(BUILD_TESTING AND NOT ANDROID)
+  if(APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS)
+    compile_slang_metal_embedded(
+      "${CMAKE_CURRENT_LIST_DIR}/tests/render/metal4_readback.slang"
+      "${SHADER_OUTPUT_DIR}"
+      NAME MetalReadback
+      VARIABLE_NAME readback_lib
+      HEADER_VAR METAL_READBACK_HEADER
+      METAL_TOOLCHAIN "${DEMO_METAL_TOOLCHAIN_IDENTIFIER}"
+      METAL_SDK "${DEMO_METAL_SDK}"
+      ENTRY_POINTS "readbackVertex:vertex" "readbackFragment:fragment")
+    add_executable(metal4_tvb2_tests tests/render/metal4_tvb2.cpp)
+    target_link_libraries(metal4_tvb2_tests PRIVATE opticks_renderer)
+    add_test(NAME metal4_tvb2 COMMAND metal4_tvb2_tests)
+    set_tests_properties(metal4_tvb2 PROPERTIES TIMEOUT 90 LABELS "metal4;gpu")
+    add_executable(metal4_readback_tests tests/render/metal4_readback.cpp ${METAL_READBACK_HEADER})
+    target_link_libraries(metal4_readback_tests PRIVATE opticks_renderer)
+    add_test(NAME metal4_readback COMMAND metal4_readback_tests)
+    set_tests_properties(metal4_readback PROPERTIES TIMEOUT 90 LABELS "metal4;gpu")
+  endif()
+
   add_executable(runtime_gltf_source_tests tests/render/runtime_gltf_source.cpp)
   target_link_libraries(runtime_gltf_source_tests PRIVATE opticks_gltf_source)
   add_executable(runtime_scene_update_tests tests/render/runtime_scene_update.cpp)

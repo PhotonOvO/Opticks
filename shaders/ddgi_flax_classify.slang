@@ -88,6 +88,34 @@ void CS_Classify(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     float3 probePosition = probeBasePos + probeOffset;
 
+    // Hardware probes use traced ray hits for relocation and wall-interior
+    // deactivation. Preserve relocation offsets and deactivated wall probes
+    // across frames; reset only when a ring cell scrolls to a new world position.
+    if (ddgi.radianceSourceParams.y != 0u)
+    {
+        if (wasScrolled)
+        {
+            probesData[dataCoord] = encodeProbeData(float3(0,0,0),
+                kDDGIProbeStateActivated, kDDGIProbeAttentionMax);
+            activeProbes[priorityBase + probeIndex] = 1u;
+            return;
+        }
+        bool wallDeactivated = stateOld == kDDGIProbeStateInactive
+            && all(probeData.xyz > float3(0.8f, 0.8f, 0.8f));
+        if (wallDeactivated)
+        {
+            probesData[dataCoord] = encodeProbeData(probeData.xyz,
+                kDDGIProbeStateInactive, 0.0f);
+            return;
+        }
+        bool dirty = newlyActivated || stateOld == kDDGIProbeStateActivated;
+        float3 keptOffset = newlyActivated ? float3(0,0,0) : probeData.xyz;
+        probesData[dataCoord] = encodeProbeData(keptOffset,
+            dirty ? kDDGIProbeStateActivated : kDDGIProbeStateActive, kDDGIProbeAttentionMax);
+        activeProbes[(dirty ? priorityBase : regularBase) + probeIndex] = 1u;
+        return;
+    }
+
     // Sample SDF distance using real bounds from FlaxDDGIData
     float3 boundsMin = ddgi.sdfBoundsMinAndVoxel.xyz;
     float3 boundsMax = ddgi.sdfBoundsMaxAndRes.xyz;

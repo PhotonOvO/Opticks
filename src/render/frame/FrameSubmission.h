@@ -540,6 +540,7 @@ namespace demo
 		}
 		rhi::TextureHandle getCurrentSwapchainTextureHandle() const;
 		rhi::TextureViewHandle getOrRegisterSwapchainViewHandle(uint32_t idx) const;
+		auto getGBufferFormats() const { return m_swapchainDependent.sceneTargets.colorFormats; }
 		rhi::TextureFormat getEmissiveFormat() const { return m_swapchainDependent.sceneTargets.colorFormats[2]; }
 		rhi::TextureFormat getSceneDepthFormat() const { return m_swapchainDependent.sceneTargets.depthFormat; }
 		rhi::TextureHandle getSceneDepthImage() const { return m_swapchainDependent.sceneTargets.depthImage; }

@@ -1,5 +1,6 @@
 #include "MaterialResources.h"
 #include "SceneResources.h"
+#include "BuiltInHdrLutData.h"
 #include "SceneAssetResources.h"
 #include "../../loader/GltfLoader.h"
 #include "../../scene/SceneAsset.h"
@@ -17,8 +18,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <numeric>
+#include <sstream>
 #include <utility>
 #include <cstring>
 #include <vector>
@@ -42,56 +45,68 @@ namespace demo
 		std::vector<uint8_t> generateBuiltInColorGradingLut()
 		{
 			constexpr uint32_t kLutSize = SceneResources::kColorGradingLutSize;
-			constexpr float kInvMax = 1.0f / static_cast<float>(kLutSize - 1u);
-			std::vector<uint8_t> pixels(static_cast<size_t>(kLutSize) * kLutSize * kLutSize * 4u);
+			constexpr uint32_t kLutWidth = kLutSize * kLutSize;
+			static_assert(kLutSize == kBuiltInHdrLutSize, "Built-in HDR LUT size mismatch");
+			std::vector<uint8_t> pixels(static_cast<size_t>(kLutWidth) * kLutSize * 4u, 255u);
 
-			const auto saturate = [](float value) { return std::clamp(value, 0.0f, 1.0f); };
-			const auto smoothstep = [](float edge0, float edge1, float x)
+			auto writeEntry = [&](uint32_t r, uint32_t g, uint32_t b, uint8_t cr, uint8_t cg, uint8_t cb)
 			{
-				const float t = std::clamp((x - edge0) / std::max(edge1 - edge0, 1.0e-5f), 0.0f, 1.0f);
-				return t * t * (3.0f - 2.0f * t);
-			};
-			const auto toByte = [&](float value)
-			{
-				return static_cast<uint8_t>(std::round(saturate(value) * 255.0f));
+				// Row-major 2D horizontal strip layout matching shader.light.slang:
+				//   x = r + b * kLutSize,  y = g
+				const size_t x = static_cast<size_t>(r) + static_cast<size_t>(b) * kLutSize;
+				const size_t index = (static_cast<size_t>(g) * kLutWidth + x) * 4u;
+				pixels[index + 0u] = cr;
+				pixels[index + 1u] = cg;
+				pixels[index + 2u] = cb;
+				pixels[index + 3u] = 255u;
 			};
 
+			// Optional runtime .cube override (32x32x32) for fast look-dev iteration.
+			if (const char* cubeEnv = std::getenv("OPTICKS_HDR_LUT_CUBE"); cubeEnv && *cubeEnv)
+			{
+				std::ifstream file(cubeEnv);
+				if (file.is_open())
+				{
+					std::vector<std::array<uint8_t, 3>> loaded;
+					loaded.reserve(kLutSize * kLutSize * kLutSize);
+					std::string line;
+					while (std::getline(file, line))
+					{
+						if (line.empty() || line[0] == '#') continue;
+						std::istringstream iss(line);
+						float fr = 0.0f, fg = 0.0f, fb = 0.0f;
+						if ((iss >> fr >> fg >> fb) && (iss >> std::ws).eof())
+						{
+							auto toByte = [](float v) -> uint8_t
+							{
+								return static_cast<uint8_t>(std::round(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+							};
+							loaded.push_back({toByte(fr), toByte(fg), toByte(fb)});
+						}
+					}
+					if (loaded.size() == kLutSize * kLutSize * kLutSize)
+					{
+						size_t srcIdx = 0;
+						for (uint32_t b = 0; b < kLutSize; ++b)
+							for (uint32_t g = 0; g < kLutSize; ++g)
+								for (uint32_t r = 0; r < kLutSize; ++r, ++srcIdx)
+									writeEntry(r, g, b, loaded[srcIdx][0], loaded[srcIdx][1], loaded[srcIdx][2]);
+						return pixels;
+					}
+				}
+			}
+
+			size_t srcIdx = 0;
 			for (uint32_t b = 0; b < kLutSize; ++b)
 			{
 				for (uint32_t g = 0; g < kLutSize; ++g)
 				{
-					for (uint32_t r = 0; r < kLutSize; ++r)
+					for (uint32_t r = 0; r < kLutSize; ++r, srcIdx += 3u)
 					{
-						float rr = static_cast<float>(r) * kInvMax;
-						float gg = static_cast<float>(g) * kInvMax;
-						float bb = static_cast<float>(b) * kInvMax;
-						const float lum = rr * 0.2126f + gg * 0.7152f + bb * 0.0722f;
-
-						const float shadowWeight = 1.0f - smoothstep(0.15f, 0.58f, lum);
-						const float midWeight = 1.0f - std::abs(lum - 0.5f) * 2.0f;
-						const float highlightWeight = smoothstep(0.38f, 1.0f, lum);
-
-						rr = (rr - 0.5f) * 1.08f + 0.5f;
-						gg = (gg - 0.5f) * 1.05f + 0.5f;
-						bb = (bb - 0.5f) * 1.08f + 0.5f;
-
-						rr += highlightWeight * 0.055f + midWeight * 0.018f;
-						gg += highlightWeight * 0.018f + shadowWeight * 0.025f;
-						bb += shadowWeight * 0.075f - highlightWeight * 0.035f;
-
-						const float warmPush = highlightWeight * 0.045f;
-						const float tealPush = shadowWeight * 0.055f;
-						rr = rr + warmPush - tealPush * 0.015f;
-						gg = gg + tealPush * 0.025f;
-						bb = bb + tealPush - warmPush * 0.020f;
-
-						const size_t index = (static_cast<size_t>(b) * kLutSize * kLutSize
-							+ static_cast<size_t>(g) * kLutSize
-							+ static_cast<size_t>(r)) * 4u;
-						pixels[index + 0u] = toByte(rr);
-						pixels[index + 1u] = toByte(gg);
-						pixels[index + 2u] = toByte(bb);
-						pixels[index + 3u] = 255u;
+						writeEntry(r, g, b,
+						           kBuiltInHdrLutRgb8[srcIdx + 0u],
+						           kBuiltInHdrLutRgb8[srcIdx + 1u],
+						           kBuiltInHdrLutRgb8[srcIdx + 2u]);
 					}
 				}
 			}

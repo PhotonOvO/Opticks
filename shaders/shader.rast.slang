@@ -45,13 +45,17 @@ struct PixelOutput
 // Bind an array of textures
 // Note: [[vk::binding(x,y)]] specifies binding=x in descriptor set=y for Vulkan
 #ifdef DEMO_METAL
+struct MetalIcbMaterialResources
+{
+    Texture2D<float4> textures[LMaterialTextureCapacity];
+    SamplerState sampler;
+};
 [[vk::binding(LBindTextures, LSetTextures)]]
-Texture2D<float4> inTextureResources[LMaterialTextureCapacity];
-[[vk::binding(LBindSharedTextureSampler, LSetTextures)]]
-SamplerState inTextureSampler;
+ParameterBlock<MetalIcbMaterialResources> materialResources;
 DemoMetalSampler2D getBindlessTexture(uint index)
 {
-    return makeDemoMetalSampler2D(inTextureResources[index], inTextureSampler);
+    return makeDemoMetalSampler2D(
+        materialResources.textures[index], materialResources.sampler);
 }
 #else
 [[vk::binding(LBindTextures, LSetTextures)]]
