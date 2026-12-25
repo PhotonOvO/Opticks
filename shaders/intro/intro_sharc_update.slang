@@ -204,13 +204,13 @@ SharcHit sharcTraceClosest(float3 origin, float3 dir)
             h.albedo = saturate(mat.baseColorFactor.rgb);
         }
         const uint workflow = uint(mat.alphaAndWorkflow.z + 0.5f);
-        float metallic = (workflow == 1u) ? 0.0f : saturate(mat.pbrFactors.x);
+        float metallic = (workflow != 0u) ? 0.0f : saturate(mat.pbrFactors.x);
         const int mrTex = mat.textureIndices0.z;
         if (mrTex >= 0 && uint(mrTex) < texCount && uint(mrTex) < kRTBindlessMaterialTextureCapacity)
         {
             const float4 mr = sharcBindless[NonUniformResourceIndex(uint(mrTex))]
                                   .SampleLevel(sharcSampler, uv, mip);
-            metallic = (workflow == 1u) ? 0.0f : saturate(mr.b * mat.pbrFactors.x);
+            metallic = (workflow != 0u) ? 0.0f : saturate(mr.b * mat.pbrFactors.x);
         }
         // Cache stores diffuse bounce radiance: metallic surfaces have no Lambertian diffuse lobe.
         h.baseColor = h.albedo;

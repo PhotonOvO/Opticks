@@ -23,7 +23,8 @@ namespace demo
 	public:
 		using Bindings = CSMShadowPassView;
 
-		CSMShadowPass() = default;
+		class ShadowAtlasPass* computeSource{};
+        CSMShadowPass() = default;
 		explicit CSMShadowPass(Bindings bindings);
 		void setCasters(ShadowCasterInputs inputs) noexcept { m_casters = inputs; }
 		void setBindings(Bindings bindings) { m_bindings = bindings; }

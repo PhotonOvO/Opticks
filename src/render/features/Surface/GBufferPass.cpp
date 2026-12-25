@@ -193,7 +193,7 @@ namespace demo
                 slot = std::move(fresh);
             }
             frontier = slot.get();
-            frontier->record(*context.commandBuffer, context.params->cameraUniforms->viewProjection,
+            asyncVisibility = frontier->record(*context.commandBuffer, context.params->cameraUniforms->viewProjection,
                 currentIndirectObjectCount, bindings.materialArgumentTable, {view.vertexBuffer, view.indexBuffer,
                 currentRawIndirectBuffer, currentRawCountBuffer, view.drawData});
             resolveOpaque = true;

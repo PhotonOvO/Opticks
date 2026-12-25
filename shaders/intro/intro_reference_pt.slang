@@ -147,6 +147,7 @@ struct IntroHit
     float3 albedo;
     float3 emissive;
     float transmission;
+    float3 specularF0;
     float roughness;
     float metallic;
 };
@@ -223,6 +224,7 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
     IntroHit h;
     h.hit = false;
     h.transmission = 0;
+    h.specularF0 = -1;
     h.t = 1e9;
     h.instance = 0u;
     h.primitive = 0u;
@@ -329,6 +331,7 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
         if (mrTex >= 0 && uint(mrTex) < texCount && uint(mrTex) < kRTBindlessMaterialTextureCapacity)
             mr = introBindlessTextures[NonUniformResourceIndex(uint(mrTex))].SampleLevel(introLinear, uv, mip);
         const float2 decoded = materialMetalRough(workflow, mat.pbrFactors.xy, mr);
+        if(workflow>=0x200000u) h.specularF0=specularGlossF0(workflow,mr.rgb);
         h.metallic = decoded.x;
         h.roughness = max(decoded.y, 0.045f);
 

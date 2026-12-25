@@ -55,6 +55,12 @@ IntroHit primaryHit(uint2 p){
     float4 emission=emissionBuffer[p];
     h.emissive=emission.xyz;
     h.transmission=saturate(emission.w);
+    h.specularF0=-1;
+    if(emission.w<0){
+        uint q=f32tof16(-emission.w)-1024u;
+        float3 f=float3(q&31u,(q>>5)&31u,q>>10)/float3(31,31,15);
+        h.specularF0=f*f;
+    }
     return h;
 }
 void factors(IntroHit h,float3 V,out float3 d,out float3 s){

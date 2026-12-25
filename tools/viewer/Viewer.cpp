@@ -43,7 +43,7 @@ int main(int argc,char** argv)
   {
     if(argc<2 || std::string_view(argv[1])=="--help")
     {
-      std::cout<<"MGIPViewer --list | scene.gltf [--output frame.png] [key=value ...]\n"
+      std::cout<<"MGIPViewer --list | scene.gltf [--output frame.png] [--benchmark-seconds N] [key=value ...]\n"
                  "Drag to orbit, wheel to zoom, D to cycle debug views, Esc to exit\n";
       return argc<2?1:0;
     }
@@ -52,11 +52,20 @@ int main(int argc,char** argv)
     std::string output, linearOutput;
     bool sceneCamera=false;
     bool once=false;
+    int benchmarkSeconds=0;
     for(int i=2;i<argc;++i)
     {
       std::string_view arg=argv[i];
       if(arg=="--scene-camera") {sceneCamera=true;continue;}
       if(arg=="--hdr" && i+1<argc) {linearOutput=argv[++i];continue;}
+      if(arg=="--benchmark-seconds" && i+1<argc) {
+        size_t consumed{};
+        const std::string value=argv[++i];
+        benchmarkSeconds=std::stoi(value,&consumed);
+        if(consumed!=value.size() || benchmarkSeconds<1 || benchmarkSeconds>86400)
+          throw std::runtime_error("Benchmark duration must be between 1 and 86400 seconds");
+        continue;
+      }
       if(arg=="--once") {once=true; continue;}
       if(arg=="--output" && i+1<argc) {output=argv[++i]; continue;}
       auto split=arg.find('=');
@@ -64,6 +73,8 @@ int main(int argc,char** argv)
       settings.set(arg.substr(0,split),arg.substr(split+1));
     }
     settings.validate();
+    if(benchmarkSeconds && (output.empty() || !settings.hybrid()))
+      throw std::runtime_error("--benchmark-seconds requires HybridRT and --output");
     if(!linearOutput.empty() && !linearOutput.ends_with(".pfm") && !linearOutput.ends_with(".exr"))
       throw std::runtime_error("Expected a .pfm or .exr linear HDR path");
     if(!linearOutput.empty() && ((!settings.reference() && !settings.hybrid()) || output.empty() || linearOutput==output))
@@ -144,6 +155,7 @@ int main(int argc,char** argv)
         host.staging.projection=glm::perspectiveRH_NO(glm::radians(52.f),960.f/540.f,size*0.0001f,size*10);
         if(sceneCamera) { host.staging.view=authoredView; host.staging.projection=authoredProjection; }
         host.staging.linearOutput=linearOutput;
+        host.staging.benchmarkSeconds=benchmarkSeconds;
         host.staging.progressive=window && settings.reference();
         host.staging.restartReference=restart;
         restart=false;

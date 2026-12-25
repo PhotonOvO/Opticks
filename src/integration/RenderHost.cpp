@@ -240,7 +240,7 @@ public:
           const int hybridFrames=request.interactiveViewport ? 8 : int(settings[Parameter::rayFrames]);
           const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? hybridFrames : warmup);
           uint32_t tvb2Triangles = 0;
-          bool frontierVisibility = false;
+          bool frontierVisibility = false, computeAtlas = false, asyncVisibility = false;
           bool superseded=false;
           for(int i=0;i<limit;++i)
           {
@@ -248,6 +248,8 @@ public:
             session.renderer->record({&params,&overrides},output);
             tvb2Triangles = output.tvb2Triangles;
             frontierVisibility = output.frontierVisibilityRecorded;
+            computeAtlas = output.computeAtlas;
+            asyncVisibility = output.asyncVisibility;
             if(!output.recorded) throw std::runtime_error(output.diagnostic && *output.diagnostic ? output.diagnostic : "Record failed");
             if(!output.contentValid || !output.submission.isValid() || output.color.isNull()
                || output.outputExtent.width != width || output.outputExtent.height != height)
@@ -263,6 +265,41 @@ public:
             }
           }
           if(superseded) { request=next(); continue; }
+          nlohmann::json benchmark;
+          if(request.benchmarkSeconds){
+            using Clock=std::chrono::steady_clock;
+            session.sceneUpload->waitForIdle();
+            auto start=Clock::now(), previous=start;
+            uint64_t frames=0;
+            double seconds=0, slowest=1e9;
+            nlohmann::json blocks=nlohmann::json::array();
+            do {
+              constexpr unsigned count=120;
+              for(unsigned j=0;j<count;++j){
+                demo::RenderOutput result{};
+                session.renderer->record({&params,&overrides},result);
+                if(!result.recorded || !result.contentValid || !result.submission.isValid()
+                    || result.frontierVisibilityRecorded!=frontierVisibility
+                    || result.asyncVisibility!=asyncVisibility)
+                  throw std::runtime_error("Invalid frame or visibility path change during benchmark");
+              }
+              session.sceneUpload->waitForIdle();
+              const auto now=Clock::now();
+              seconds=std::chrono::duration<double>(now-start).count();
+              const auto fps=count/std::chrono::duration<double>(now-previous).count();
+              previous=now;
+              frames+=count;
+              slowest=std::min(slowest,fps);
+              blocks.push_back(fps);
+              std::fprintf(stderr,"[FrontierBench] frames=%llu elapsed=%.3f fps=%.2f mean=%.2f min=%.2f\n",
+                           static_cast<unsigned long long>(frames),seconds,fps,frames/seconds,slowest);
+              std::fflush(stderr);
+              std::lock_guard guard(mutex);
+              if(stop) return;
+            } while(seconds<request.benchmarkSeconds);
+            benchmark={{"frames",frames},{"seconds",seconds},{"fps",frames/seconds},
+                       {"min_block_fps",slowest},{"fps_per_120_frames",std::move(blocks)}};
+          }
           if(!request.linearOutput.empty() &&
              !session.debugResources->exportResource(DebugResource::outputHdr,request.linearOutput.c_str()))
             throw std::runtime_error("Linear HDR export failed");
@@ -273,9 +310,11 @@ public:
           const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started);
           const auto probeState = probes ? session.giDebug->getFlaxGIDebugSnapshot() : FlaxGIDebugSnapshot{};
           auto stats=nlohmann::json{
+            {"benchmark",std::move(benchmark)},
             {"rt_frames",settings.hybrid()?limit:0},
             {"cycles_lights",bool(settings[Parameter::cyclesLights])},
             {"tvb2_requested",bool(settings[Parameter::tvb2])},
+            {"compute_atlas",computeAtlas},{"async_visibility",asyncVisibility},
             {"tvb2_triangles",tvb2Triangles},{"tvb2_active",frontierVisibility || tvb2Triangles != 0},
             {"probe_multi_bounce_active",probeState.hardwareTraceEncoded && multiBounce},
             {"probe_gi",support.probeGI},{"probe_rays",probeState.raysPerProbe},

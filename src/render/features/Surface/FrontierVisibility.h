@@ -11,8 +11,12 @@ namespace demo
 // owned by the scene. A new visibility pass never maps or reads back counts.
 class FrontierVisibility final
 {
-    struct Params { glm::mat4 vp; uint32_t width,height,capacity,phase; } pc{};
-    static_assert(sizeof(Params)==80);
+    struct Params { glm::mat4 vp; uint32_t width,height,capacity,phase; glm::vec4 lightBias; glm::uvec2 origin; uint32_t pitch,shadow; } pc{};
+    static_assert(sizeof(Params)==112);
+    rhi::Queue* queue{};
+    rhi::SubmissionToken submitted{};
+    std::unique_ptr<rhi::CommandAllocator> allocator;
+    std::unique_ptr<rhi::CommandBuffer> worker;
     rhi::Device& device;
     rhi::ArgumentLayoutHandle resources{}, materials{};
     rhi::ArgumentTableHandle table{};
@@ -28,6 +32,9 @@ public:
     FrontierVisibility& operator=(const FrontierVisibility&)=delete;
     ~FrontierVisibility()
     {
+        if(submitted.isValid() && !queue->isComplete(submitted)) queue->wait(submitted);
+        worker.reset();
+        allocator.reset();
         if(!table.isNull()) device.destroyArgumentTable(table);
         for(auto b:{bins,hits}) if(!b.isNull()) device.destroyBuffer(b);
         for(auto p:{compute,resolve}) if(!p.isNull()) device.destroyPipeline(p);
@@ -39,10 +46,17 @@ public:
         return size.width==e.width && size.height==e.height && materials==m;
     }
     void init(rhi::Extent2D e, rhi::ArgumentLayoutHandle m,
-              std::array<rhi::TextureFormat,3> colors,rhi::TextureFormat depth)
+              std::array<rhi::TextureFormat,3> colors,rhi::TextureFormat depth,bool shadow=false)
     {
         using namespace rhi;
         size=e;
+        if(device.queryCapabilities().extensionAsyncCompute && !std::getenv("MGIP_VB2_SERIAL")){
+            queue=device.getQueue(QueueClass::compute);
+            if(queue){
+                allocator=device.createCommandAllocator(QueueClass::compute);
+                worker=allocator->createCommandBuffer();
+            }
+        }
         materials=m;
         const auto create=[&](uint64_t bytes,const char* name,uint32_t stride=0) {
             return device.createBuffer({.size=bytes,.usage=BufferUsageFlags::storage,
@@ -62,22 +76,33 @@ public:
         compute=device.createComputePipeline({.shaderStage={Stage::compute,library,"frontierVisibility"},
             .bindingSchema=schema.view(),.threadgroupSize={64,1,1}});
         const std::array stages{ShaderEntry{Stage::vertex,library,"frontierFullscreen"},
-                                ShaderEntry{Stage::fragment,library,"frontierResolve"}};
+                                ShaderEntry{Stage::fragment,library,shadow?"frontierShadowDepth":"frontierResolve"}};
         const std::array dynamics{DynamicState::viewport,DynamicState::scissor};
         std::array<BlendAttachmentState,3> blend{};
         for(auto& b:blend)b.colorWriteMask=ColorComponentFlags::all;
         GraphicsPipelineDesc desc{.shaderStages=stages,.depthState={true,true,CompareOp::always},
             .blendStates=blend,.dynamicStates=dynamics,.renderingInfo={colors,depth},.bindingSchema=schema.view()};
+        if(shadow){
+            desc.blendStates={};
+            desc.renderingInfo={{},depth};
+        }
         desc.rasterState.cullMode=CullMode::none;
         desc.rasterState.topology=PrimitiveTopology::triangleList;
         resolve=device.createGraphicsPipeline(desc);
         if(bins.isNull() || hits.isNull() || table.isNull() || compute.isNull() || resolve.isNull())
             throw std::runtime_error("Could not initialize Frontier VB2");
     }
-    void record(rhi::CommandBuffer& cmd,const glm::mat4& vp,uint32_t capacity,
-                rhi::ArgumentTableHandle textures,const std::array<rhi::BufferHandle,5>& inputs)
+    bool record(rhi::CommandBuffer& graphics,const glm::mat4& vp,uint32_t capacity,
+                rhi::ArgumentTableHandle textures,const std::array<rhi::BufferHandle,5>& inputs,
+                std::span<const glm::mat4> cascades={},uint32_t tileSize=0,glm::vec4 lightBias={})
     {
         using namespace rhi;
+        const bool shadow=!cascades.empty();
+        if(worker){
+            if(submitted.isValid() && !queue->isComplete(submitted)) queue->wait(submitted);
+            allocator->reset(submitted);
+            worker->begin(*allocator);
+        }
         std::array<ArgumentWrite,7> writes{};
         for(uint32_t i=0;i<writes.size();++i)
         {
@@ -89,12 +114,11 @@ public:
             if(i>=5)w.accessIntent=ArgumentAccessIntent::readWrite;
         }
         device.updateArgumentTable(table,writes);
-        const BufferBarrier transitions[]={{inputs[2],State::IndirectArgument,State::ShaderRead},
-            {inputs[3],State::IndirectArgument,State::ShaderRead},{bins,State::Undefined,State::ShaderWrite},
-            {hits,State::Undefined,State::ShaderWrite}};
-        cmd.resourceBarrier({},transitions);
-        pc={vp,size.width,size.height,capacity,0};
-        auto dispatch=[&](uint32_t phase,uint32_t x,uint32_t y,const char* name) {
+        auto& producer=worker?*worker:graphics;
+        const BufferBarrier scratch[]={{bins,State::Undefined,State::ShaderWrite},
+                                       {hits,State::Undefined,State::ShaderWrite}};
+        producer.resourceBarrier({},scratch);
+        auto dispatch=[&](CommandBuffer& cmd,uint32_t phase,uint32_t x,uint32_t y,const char* name) {
             pc.phase=phase;
             cmd.beginEvent(name);
             auto* enc=cmd.beginComputePass();
@@ -104,20 +128,56 @@ public:
             enc->setRootConstants(kPrimaryRootConstantsSlot,std::as_bytes(std::span{&pc,1}));
             enc->dispatch({x,y,1});
             cmd.endEncoding();
-            cmd.barrier(StageFlags::compute,StageFlags::compute|StageFlags::fragmentShader,HazardFlags::bufferWrites);
+            cmd.barrier(StageFlags::compute,StageFlags::compute,HazardFlags::bufferWrites);
             cmd.endEvent();
         };
-        uint32_t groups=(size.width*size.height+63)/64;
-        dispatch(0,std::min(groups,65535u),(groups+65534)/65535,"VB2.Clear");
-        dispatch(1,std::min(capacity,65535u),(capacity+65534)/65535,"VB2.TriangleFilter");
-        dispatch(2,(size.width+15)/16,(size.height+15)/16,"VB2.BinRaster");
+        auto filterAndRaster=[&](CommandBuffer& cmd){
+            dispatch(cmd,1,std::min(capacity,65535u),capacity<=8192?16u:(capacity+65534)/65535,"VB2.TriangleFilter");
+            dispatch(cmd,2,(pc.width+15)/16,(pc.height+15)/16,"VB2.BinRaster");
+        };
+        pc={vp,size.width,size.height,capacity,0,lightBias,{},size.width,uint32_t(shadow)};
+        if(shadow) pc.width=pc.height=tileSize;
+        const uint32_t groups=(pc.width*pc.height+63)/64;
+        for(uint32_t i=0;i<(shadow?cascades.size():1u);++i){
+            if(shadow){
+                const auto columns=size.width/tileSize;
+                pc.origin=glm::uvec2(i%columns,i/columns)*tileSize;
+                pc.vp=cascades[i];
+            }
+            dispatch(producer,0,std::min(groups,65535u),(groups+65534)/65535,"VB2.Clear");
+            if(shadow) filterAndRaster(producer);
+        }
+        if(worker){
+            worker->end();
+            CommandBuffer* lists[]={worker.get()};
+            // Packed casters and textures may have just been uploaded on graphics.
+            const SubmitWaitPoint upload{.submission=device.getQueue(QueueClass::graphics)->lastSubmittedToken()};
+            const auto waits=shadow && upload.isValid()?std::span{&upload,1}:std::span<const SubmitWaitPoint>{};
+            submitted=queue->submit({.commandBuffers=lists,.waitPoints=waits,
+                .debugLabel=shadow?"VB2.Atlas":"VB2.Clear"});
+            graphics.computeDependency=submitted;
+        }
+        if(!shadow){
+            const BufferBarrier inputsReady[]={{inputs[2],State::IndirectArgument,State::ShaderRead},
+                                               {inputs[3],State::IndirectArgument,State::ShaderRead}};
+            graphics.resourceBarrier({},inputsReady);
+            filterAndRaster(graphics);
+        }
+        graphics.barrier(StageFlags::compute,StageFlags::fragmentShader,HazardFlags::bufferWrites);
+        return worker!=nullptr;
     }
-    void shade(rhi::RenderEncoder& enc,rhi::ArgumentTableHandle textures) const
+    void shade(rhi::RenderEncoder& enc,rhi::ArgumentTableHandle textures,int layer=-1) const
     {
         enc.setPipeline(resolve);
         enc.setArgumentTable(Stage::fragment,0,textures);
         enc.setArgumentTable(Stage::fragment,1,table);
-        enc.setRootConstants(Stage::fragment,kPrimaryRootConstantsSlot,std::as_bytes(std::span{&pc,1}));
+        auto resolveParams=pc;
+        if(layer>=0){
+            resolveParams.phase=3;
+            const uint32_t columns=size.width/pc.width;
+            resolveParams.origin=glm::uvec2(layer%columns,layer/columns)*pc.width;
+        }
+        enc.setRootConstants(Stage::fragment,kPrimaryRootConstantsSlot,std::as_bytes(std::span{&resolveParams,1}));
         enc.draw({.vertexCount=3});
     }
 };

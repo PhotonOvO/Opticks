@@ -87,6 +87,7 @@ struct GltfMaterialData {
 
     // Emissive
     int emissiveTexture = -1;
+    glm::vec3 specularFactor{1.0f};
     float transmissionFactor{0.0f};
     glm::vec3 emissiveFactor = glm::vec3(0.0f);
 

@@ -249,6 +249,7 @@ void writeMaterial(std::ostream& stream, const SceneMaterial& mat) {
   writePod(stream, mat.roughnessFactor);
   writePod(stream, mat.normalScale);
   writePod(stream, mat.occlusionStrength);
+  writePod(stream, mat.specularFactor);
   writePod(stream, mat.transmissionFactor);
   writePod(stream, mat.emissiveFactor);
   writePod(stream, mat._padding);
@@ -272,7 +273,7 @@ bool readMaterial(std::istream& stream, SceneMaterial& mat) {
       && readPod(stream, mat.roughnessFactor)
       && readPod(stream, mat.normalScale)
       && readPod(stream, mat.occlusionStrength)
-      && readPod(stream, mat.transmissionFactor) && readPod(stream, mat.emissiveFactor)
+      && readPod(stream, mat.specularFactor) && readPod(stream, mat.transmissionFactor) && readPod(stream, mat.emissiveFactor)
       && readPod(stream, mat._padding)
       && readPod(stream, mat.baseColorTexture)
       && readPod(stream, mat.normalTexture)

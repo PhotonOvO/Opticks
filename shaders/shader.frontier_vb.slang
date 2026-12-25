@@ -3,7 +3,7 @@
 #include "shader_io.h"
 #include "material_surface.h"
 
-struct Params { float4x4 vp; uint width,height,capacity,phase; };
+struct Params { float4x4 vp; uint width,height,capacity,phase; float4 lightBias; uint2 origin; uint pitch; uint shadow; };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(0,0)]] Sampler2D textures[LMaterialTextureCapacity];
 [[vk::binding(0,1)]] ByteAddressBuffer vertices;
@@ -18,8 +18,8 @@ static const uint tileSize=16;
 static const uint maxBin=256;
 uint2 grid() { return (uint2(pc.width,pc.height)+tileSize-1)/tileSize; }
 uint binAddress(uint2 xy) { return (xy.y*grid().x+xy.x)*(maxBin+1)*4; }
-uint pixelAddress(uint2 xy) { return (xy.y*pc.width+xy.x)*8; }
-uint cmdAddress(uint ordinal) { return (pc.capacity+ordinal)*24; }
+uint pixelAddress(uint2 xy) { xy+=pc.origin; return (xy.y*pc.pitch+xy.x)*8; }
+uint cmdAddress(uint ordinal) { return pc.shadow!=0 ? ordinal*32+16 : (pc.capacity+ordinal)*24; }
 struct Triangle {
     float4 a,b,c;
     uint3 offsets;
@@ -27,12 +27,33 @@ struct Triangle {
 };
 float3 pos(uint addr) { return asfloat(vertices.Load3(addr)); }
 float2 uv(uint addr) { return asfloat(vertices.Load2(addr+24)); }
+float4 casterVertex(uint addr,float4x4 model) {
+    float3x3 m=(float3x3)model;
+    float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
+    float3 n=mul(cofactor,pos(addr+12));
+    n*=rsqrt(max(dot(n,n),1e-16));
+    float cosine=dot(n,pc.lightBias.xyz);
+    float3 offset=(cosine>=0?-n:n)*pc.lightBias.w*sqrt(saturate(1-cosine*cosine));
+    return mul(pc.vp,mul(model,float4(pos(addr),1))+float4(offset,0));
+}
 Triangle fetch(uint ordinal,uint tri) {
     uint addr=cmdAddress(ordinal);
     Triangle t;
-    t.draw=commands.Load(addr);
-    uint first=commands.Load(addr+12)+3*tri;
-    t.offsets=(indices.Load3(4*first)+commands.Load(addr+16))*48;
+    t.draw=pc.shadow!=0?ordinal:commands.Load(addr);
+    uint range=addr+(pc.shadow!=0?4:12);
+    uint first=commands.Load(range)+3*tri;
+    t.offsets=(indices.Load3(4*first)+commands.Load(range+4))*48;
+    if(pc.shadow!=0){
+        float4x4 model=draws[ordinal].modelMatrix;
+        t.a=casterVertex(t.offsets.x,model);
+        t.b=casterVertex(t.offsets.y,model);
+        t.c=casterVertex(t.offsets.z,model);
+        if(dot(t.a.xyw,cross(t.b.xyw,t.c.xyw))<0){
+            float4 temp=t.b; t.b=t.c; t.c=temp;
+            t.offsets=t.offsets.xzy;
+        }
+        return t;
+    }
     float4x4 m=mul(pc.vp,draws[t.draw].modelMatrix);
     t.a=mul(m,float4(pos(t.offsets.x),1));
     t.b=mul(m,float4(pos(t.offsets.y),1));
@@ -81,7 +102,7 @@ void raster(Triangle t,uint id,uint2 tile,bool alpha) {
         float z=dot(w,float3(t.a.z,t.b.z,t.c.z));
         float q=dot(w,float3(t.a.w,t.b.w,t.c.w));
         if(!(q>0 && z>0 && z<=q)) continue;
-        if(alpha) {
+        if(alpha || (pc.shadow!=0 && draws[t.draw].alphaMode==LAlphaMask)) {
             DrawUniformsStorage d=draws[t.draw];
             float a=sampleMap(d.baseColorTextureIndex,gradient(t,p,w)).a*d.baseColorFactor.a;
             if(!materialAlphaPass(a,d.alphaCutoff)) continue;
@@ -105,6 +126,12 @@ void filterTriangle(uint ordinal,uint tri) {
         if(any(l>h)) return;
         lo=uint2(l)/tileSize;
         hi=uint2(h)/tileSize;
+        // Tiny primitives are common at Bistro street depth. Avoid a bin
+        // append and a second vertex transform when coverage is bounded.
+        if(all(lo==hi) && all(h-l<=2)){
+            raster(t,tri*(pc.capacity*2)+ordinal+1,lo,ordinal>=pc.capacity);
+            return;
+        }
     }
     // Each homogeneous edge is affine in screen coordinates. Maximise it
     // over a tile to reject empty bins even when a vertex is behind the eye.
@@ -126,17 +153,27 @@ void filterTriangle(uint ordinal,uint tri) {
 void frontierVisibility(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
     if(pc.phase==0) {
         uint i=(group.x+group.y*65535)*64+lane;
-        if(i<pc.width*pc.height) visibility[i]=0;
+        if(i<pc.width*pc.height) visibility[pc.shadow!=0?pixelAddress(uint2(i%pc.width,i/pc.width))/8:i]=0;
         if(i<grid().x*grid().y) bins.Store(i*(maxBin+1)*4,0);
     } else if(pc.phase==1) {
-        uint item=group.x+group.y*65535;
+        // Split large draws across independent waves. With meshlet-sized
+        // streams the dispatch already contains enough independent groups.
+        uint batches=pc.capacity<=8192?16:1;
+        uint item=batches==1?group.x+group.y*65535:group.x;
+        uint firstLane=lane+(batches==1?0:group.y*64);
+        if(pc.shadow!=0){
+            if(item>=pc.capacity) return;
+            uint triangles=commands.Load(cmdAddress(item))/3;
+            for(uint k=firstLane;k<triangles;k+=64*batches)filterTriangle(item,k);
+            return;
+        }
         uint opaque=counts.Load(0),cutout=counts.Load(4);
         if(item>=opaque+cutout) return;
         uint ordinal=item<opaque?item:pc.capacity+(item-opaque);
         uint addr=cmdAddress(ordinal);
         if(commands.Load(addr+8)==0) return;
         uint n=commands.Load(addr+4)/3;
-        for(uint j=lane;j<n;j+=64) filterTriangle(ordinal,j);
+        for(uint j=firstLane;j<n;j+=64*batches) filterTriangle(ordinal,j);
     } else {
         uint addr=binAddress(group.xy);
         uint n=min(bins.Load(addr),maxBin);
@@ -149,6 +186,12 @@ void frontierVisibility(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
 [shader("vertex")]
 float4 frontierFullscreen(uint i:SV_VertexID):SV_Position {
     return float4(i==1?3:-1,i==2?3:-1,0,1);
+}
+[shader("fragment")]
+float frontierShadowDepth(float4 pixel:SV_Position):SV_Depth {
+    uint2 p=uint2(pixel.xy);
+    if(pc.phase==3) p+=pc.origin;
+    return asfloat(uint(visibility[p.y*pc.pitch+p.x]>>32));
 }
 struct Output {
     float4 base:SV_Target0;
@@ -184,8 +227,9 @@ Output frontierResolve(float4 pixel:SV_Position) {
             n=normalize(T*xy.x+cross(n,T)*(tangent.w<0?-xy.y:xy.y)+n*sqrt(max(0.,1-dot(xy,xy))));
         }
     }
+    float4 mrSample=sampleMap(d.metallicRoughnessTextureIndex,g);
     float2 mr=materialMetalRough(uint(d.materialWorkflow),float2(d.metallicFactor,d.roughnessFactor),
-                              sampleMap(d.metallicRoughnessTextureIndex,g));
+                              mrSample);
     float ao=lerp(1.,sampleMap(d.occlusionTextureIndex,g).r,d.occlusionStrength);
     float3 du=ddx_fine(n),dv=ddy_fine(n);
     float rough=sqrt(saturate(mr.y*mr.y+min(.5*(dot(du,du)+dot(dv,dv)),.4)));
@@ -194,7 +238,7 @@ Output frontierResolve(float4 pixel:SV_Position) {
     Output o;
     o.base=float4(d.baseColorFactor.rgb*sampleMap(d.baseColorTextureIndex,g).rgb,rough);
     o.packed=float4(n.xy*.5+.5,mr.x,ao);
-    o.emission=float4(d.emissiveFactor.rgb*sampleMap(d.emissiveTextureIndex,g).rgb,d.emissiveFactor.w);
+    o.emission=float4(d.emissiveFactor.rgb*sampleMap(d.emissiveTextureIndex,g).rgb,surfaceAux(uint(d.materialWorkflow),mrSample.rgb,d.emissiveFactor.w));
     o.depth=asfloat(hit.y);
     return o;
 }

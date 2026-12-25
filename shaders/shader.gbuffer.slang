@@ -284,7 +284,7 @@ GBufferOutput fragmentMain(
     GBufferOutput output;
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
-    output.gbuffer2 = float4(emissive, draw.emissiveFactor.w);
+    output.gbuffer2 = float4(emissive, surfaceAux(uint(draw.materialWorkflow),mrSample.rgb,draw.emissiveFactor.w));
     return output;
 }
 
@@ -359,7 +359,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     GBufferOutput output;
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
-    output.gbuffer2 = float4(emissive, draw.emissiveFactor.w);
+    output.gbuffer2 = float4(emissive, surfaceAux(uint(draw.materialWorkflow),mrSample.rgb,draw.emissiveFactor.w));
     return output;
 }
 

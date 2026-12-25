@@ -3,6 +3,7 @@
 #include "RHIEncoder.h"
 #include "RHIHandles.h"
 #include "RHIResidency.h"
+#include "RHIQueue.h"
 #include "RHIStageBarrier.h"
 #include "RHITypes.h"
 
@@ -42,6 +43,9 @@ namespace demo::rhi
 	{
 	public:
 		virtual ~CommandBuffer() = default;
+
+        // FrameScheduler joins the last producer on the dedicated compute timeline.
+        SubmissionToken computeDependency{};
 
 		virtual void begin(CommandAllocator& allocator) = 0;
 		virtual void end() = 0;

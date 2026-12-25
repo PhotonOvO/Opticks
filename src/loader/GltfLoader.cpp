@@ -1495,11 +1495,13 @@ void GltfLoader::processMaterials(const tinygltf::Model& model, GltfModel& outMo
                 if(textureInfo.IsObject()
                    && readTinyGltfInt(textureInfo.Get("index"), textureIndex))
                 {
-                    markTextureUsage(textureIndex, kLinearUsage);
+                    // SG RGB is sRGB. The glossiness in alpha stays linear.
+                    markTextureUsage(textureIndex, kColorUsage);
                 }
                 data.metallicRoughnessTexture = specularGlossinessTexture;
             }
             data.materialWorkflow = 1;
+            data.specularFactor = readVec3Value(specGloss, "specularFactor", glm::vec3(1));
             data.metallicFactor = 0.0f;
             data.roughnessFactor = readFloatExtensionFactor(specGloss, "glossinessFactor", 1.0f);
         }

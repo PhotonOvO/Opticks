@@ -28,6 +28,20 @@
 
 namespace demo
 {
+    // Seven bits per channel in sqrt space. The tagged value remains exactly
+    // representable in both DrawUniforms (int) and RT alphaAndWorkflow (float).
+    static int32_t gpuWorkflow(int32_t workflow,glm::vec3 specular)
+    {
+#ifdef DEMO_FRONTIER_VB2
+        if(workflow==1){
+            auto encode=[](float v){
+                return std::isfinite(v) ? int32_t(std::sqrt(std::clamp(v,0.f,1.f))*127.f+.5f) : 0;
+            };
+            return (1<<21) | encode(specular.r) | (encode(specular.g)<<7) | (encode(specular.b)<<14);
+        }
+#endif
+        return workflow;
+    }
 	namespace
 	{
 		[[nodiscard]] const char* formatDisplayName(rhi::TextureFormat format)
@@ -1135,7 +1149,7 @@ namespace demo
 				                               material->normalScale,
 				                               material->occlusionStrength,
 				                               glm::vec4(material->emissiveFactor, material->transmissionFactor),
-				                               material->materialWorkflow);
+				                               gpuWorkflow(material->materialWorkflow, material->specularFactor));
 
 				if (material->alphaMode == shaderio::LAlphaOpaque)
 				{
@@ -1761,7 +1775,7 @@ namespace demo
 				                               matData.normalScale,
 				                               matData.occlusionStrength,
 				                               glm::vec4(matData.emissiveFactor, matData.transmissionFactor),
-				                               matData.materialWorkflow);
+				                               gpuWorkflow(matData.materialWorkflow, matData.specularFactor));
 
 				if (matData.alphaMode == shaderio::LAlphaOpaque)
 				{

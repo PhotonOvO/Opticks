@@ -1,4 +1,7 @@
 #include "ShadowAtlasPass.h"
+#ifdef DEMO_FRONTIER_VB2
+#include "../Surface/FrontierVisibility.h"
+#endif
 #include "../../pipelines/RTPipeline.h"
 #include "../../raytracing/RTSubstituteCounters.h"
 
@@ -31,7 +34,50 @@ namespace demo
 		return {dependencies.data(), static_cast<uint32_t>(dependencies.size())};
 	}
 
-	void ShadowAtlasPass::execute(const PassContext& context) const
+#ifdef DEMO_FRONTIER_VB2
+    FrontierVisibility* ShadowAtlasPass::prepareAtlas(const PassContext& context) const
+    {
+        if(prepared) return prepared;
+        const auto& view=m_bindings.view;
+        if(!visibilityDevice || !view.csmResources || !context.params->debugOptions.enableShadowAtlas
+           || view.atlasImage.isNull() || view.atlasView.isNull() || m_casters.meshes.empty()) return nullptr;
+        const auto& csm=*view.csmResources;
+        const auto atlasFullExtent=view.atlasExtent;
+        const auto tileSize=view.tileSize;
+        const auto cascadeCount=csm.getCascadeCount();
+        if(!tileSize || !cascadeCount || cascadeCount>kMaxCSMCascadeCount ||
+           cascadeCount>(atlasFullExtent.width/tileSize)*(atlasFullExtent.height/tileSize)) return nullptr;
+        const auto materialTable=context.passBindings->materialArgumentTable;
+        const auto vertexBufferRHI=view.shadowPackedVertexBuffer;
+        const auto indexBufferRHI=view.shadowPackedIndexBuffer;
+        const auto& csmFrameData=csm.getFrameData();
+        const auto* shadowData=csm.getShadowUniformsData();
+        if(!shadowData || vertexBufferRHI.isNull() || indexBufferRHI.isNull()) return nullptr;
+        FrontierVisibility* atlas=nullptr;
+        const uint32_t meshes=static_cast<uint32_t>(m_casters.meshes.size());
+        if(!this->shadowData[0].isNull() && !this->shadowData[1].isNull()
+           && std::all_of(m_casters.meshes.begin(),m_casters.meshes.end(),[&](const auto& mesh){
+                return mesh.indexCount/3u<=UINT32_MAX/2u/meshes;
+           })){
+            if(slots.size()<=context.frameIndex) slots.resize(context.frameIndex+1);
+            auto& slot=slots[context.frameIndex];
+            if(!slot || !slot->fits(atlasFullExtent,materialLayout)){
+                auto next=std::make_shared<FrontierVisibility>(*visibilityDevice);
+                next->init(atlasFullExtent,materialLayout,{},rhi::TextureFormat::d32Sfloat,true);
+                slot=std::move(next);
+            }
+            atlas=slot.get();
+            atlas->record(*context.commandBuffer,glm::mat4(1),meshes,materialTable,
+                {vertexBufferRHI,indexBufferRHI,this->shadowData[0],this->shadowData[0],this->shadowData[1]},
+                {&shadowData->cascadeViewProjection[0],cascadeCount},tileSize,
+                glm::vec4(-csmFrameData.lightDirection,csmFrameData.normalBiasWorld));
+        }
+        prepared=atlas;
+        return atlas;
+    }
+#endif
+
+    void ShadowAtlasPass::execute(const PassContext& context) const
 	{
 		const ShadowAtlasPassView& view = m_bindings.view;
 		const auto setAllocatedTiles = [&](uint32_t tiles)
@@ -115,6 +161,9 @@ namespace demo
 		}
 
 		context.commandBuffer->beginEvent("ShadowAtlas");
+#ifdef DEMO_FRONTIER_VB2
+        auto* atlas=prepareAtlas(context);
+#endif
 		const rhi::DepthTargetDesc depthTarget{
 			.texture = view.atlasImage,
 			.view = view.atlasView,
@@ -130,7 +179,24 @@ namespace demo
 			.depthTarget = &depthTarget,
 		});
 
-		enc->setPipeline(shadowPipeline);
+#ifdef DEMO_FRONTIER_VB2
+        if(atlas){
+            enc->setViewport({0,0,float(atlasExtent.width),float(atlasExtent.height),0,1});
+            // Exclude unused tiles. Their visibility words have not been cleared.
+            for(uint32_t row=0;row*tilesX<cascadeCount;++row){
+                const auto count=std::min(tilesX,cascadeCount-row*tilesX);
+                enc->setScissor({{0,int32_t(row*tileSize)},{count*tileSize,tileSize}});
+                atlas->shade(*enc,materialTable);
+            }
+            context.commandBuffer->endEncoding();
+            computeRecorded=true;
+            setAllocatedTiles(cascadeCount);
+            context.produced();
+            context.commandBuffer->endEvent();
+            return;
+        }
+#endif
+        enc->setPipeline(shadowPipeline);
 		enc->setArgumentTable(rhi::ShaderStage::fragment, shaderio::LSetTextures, materialTable);
 		enc->setArgumentTable(rhi::ShaderStage::allGraphics, shaderio::LSetDraw, drawTable);
 

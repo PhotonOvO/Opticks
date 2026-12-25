@@ -827,6 +827,7 @@ namespace demo
 		[[nodiscard]] rhi::BufferHandle getPreviousPersistentIndirectStreamBufferRHIHandle(
 			uint32_t currentFrameIndex) const;
 		[[nodiscard]] rhi::BufferHandle getShadowCullingIndirectBufferRHIHandle(uint32_t frameIndex) const;
+        std::array<rhi::BufferHandle,2> shadowInputs(uint32_t frameIndex) const;
 		[[nodiscard]] uint32_t getPreviousGPUCullingObjectCount(uint32_t currentFrameIndex,
 		                                                        const SceneUploadResult* gltfModel) const;
 

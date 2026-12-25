@@ -23,7 +23,7 @@ namespace demo
 		const VisibilityFrameData* m_visibility{};
 	public:
 		mutable uint32_t tvb2Triangles{};
-        mutable bool frontierVisibilityRecorded{};
+        mutable bool frontierVisibilityRecorded{}, asyncVisibility{};
         void setFrameInputs(const VisibilityFrameData* visibility) noexcept
 		{
 			m_visibility = visibility;

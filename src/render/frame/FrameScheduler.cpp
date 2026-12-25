@@ -108,6 +108,7 @@ rhi::CommandBuffer& FrameScheduler::beginFrame()
     frame.transientAllocator.reset();
   m_device->collectGarbage();
   const rhi::SubmissionToken baseline = m_queue->lastSubmittedToken();
+  frame.commandBuffer->computeDependency = {};
   frame.commandBuffer->begin(*frame.allocator);
   m_recordingBaseline = baseline;
   m_recording = true;
@@ -134,13 +135,15 @@ rhi::SubmissionToken FrameScheduler::submitFrame(
   m_recordingBaseline = m_queue->lastSubmittedToken();
 
   std::array<rhi::CommandBuffer*, 1> commandBuffers{&commandBuffer};
-  std::array<rhi::SubmitWaitPoint, 1> waitPoints{waitPoint};
+  std::array<rhi::SubmitWaitPoint, 2> waitPoints{};
+  size_t waitCount = 0;
+  if (waitPoint.isValid()) waitPoints[waitCount++] = waitPoint;
+  if (commandBuffer.computeDependency.isValid())
+    waitPoints[waitCount++].submission = commandBuffer.computeDependency;
   std::array<rhi::SubmitSignalPoint, 1> signalPoints{signalPoint};
   const rhi::SubmitBatch batch{
     .commandBuffers = commandBuffers,
-    .waitPoints = waitPoint.isValid()
-      ? std::span<const rhi::SubmitWaitPoint>{waitPoints}
-      : std::span<const rhi::SubmitWaitPoint>{},
+    .waitPoints = std::span{waitPoints}.first(waitCount),
     .signalPoints = signalPoint.isValid()
       ? std::span<const rhi::SubmitSignalPoint>{signalPoints}
       : std::span<const rhi::SubmitSignalPoint>{},

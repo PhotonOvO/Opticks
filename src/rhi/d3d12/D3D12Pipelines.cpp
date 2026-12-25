@@ -369,7 +369,8 @@ static D3D12CompiledShader compileLocal(const ShaderEntry& stage, std::span<cons
   const std::filesystem::path cacheDirectory =
     std::filesystem::path(DEMO_SHADER_AUTOGEN_DIR) / "_dxil_cache";
   std::filesystem::create_directories(cacheDirectory);
-  const bool optimizeVisibility = source.filename() == "shader.frontier_vb.slang";
+  const bool optimizeVisibility = source.filename() == "shader.frontier_vb.slang" ||
+                                  source.filename() == "shader.frontier_hybrid.slang";
   const std::string stem = source.filename().string() + (optimizeVisibility ? ".O2." : ".") +
                            (stage.entryPoint.empty() ? std::string{"main"} : std::string{stage.entryPoint}) +
                            "." + keyText.str();

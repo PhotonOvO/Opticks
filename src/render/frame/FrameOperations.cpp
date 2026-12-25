@@ -1119,12 +1119,23 @@ namespace demo
 			view.cascadeViews[cascadeIndex] = m_peerLighting.getCSMCascadeViewHandle(cascadeIndex);
 			view.cascadeDrawArgumentTables[cascadeIndex] = m_streams.getCSMShadowMDIDrawArgumentTable(frameIndex, cascadeIndex);
 		}
-		m_shadowFeature.bindCascades(view);
+		m_shadowFeature.csmShadowPass->computeSource = m_shadowFeature.shadowAtlasPass.get();
+        m_shadowFeature.bindCascades(view);
 	}
 
 	void FramePreparation::syncShadowAtlasPassBindings(uint32_t frameIndex)
 	{
-		m_shadowFeature.bindAtlas(m_streams.getCSMShadowMDIDrawArgumentTable(frameIndex, 0),
+#ifdef DEMO_FRONTIER_VB2
+        if (auto& pass = m_shadowFeature.shadowAtlasPass)
+        {
+            pass->visibilityDevice = m_surfaceFeature.tvb2Enabled ? &m_submission.getRHIDevice() : nullptr;
+            m_shadowFeature.shadowAtlasTileSize = pass->visibilityDevice
+                ? std::min(1024u,m_shadowFeature.csmShadowResources.getCascadeResolution()) : 512u;
+            pass->materialLayout = m_surfaceFeature.pipelines.gbufferArgumentLayouts[0];
+            if (pass->visibilityDevice) pass->shadowData = m_streams.shadowInputs(frameIndex);
+        }
+#endif
+        m_shadowFeature.bindAtlas(m_streams.getCSMShadowMDIDrawArgumentTable(frameIndex, 0),
 			m_policy.substituteCounters);
 	}
 

@@ -1,4 +1,8 @@
 #include "CSMShadowPass.h"
+#ifdef DEMO_FRONTIER_VB2
+#include "ShadowAtlasPass.h"
+#include "../Surface/FrontierVisibility.h"
+#endif
 #include <stdexcept>
 #include "../../pipelines/RTPipeline.h"
 #include "../../raytracing/RTSubstituteCounters.h"
@@ -293,7 +297,13 @@ namespace demo
 			return;
 		}
 
-		bool recordedPreviousCascade = false;
+#ifdef DEMO_FRONTIER_VB2
+        // The lighting shader samples an array. Resolve each tile of the same
+        // compute result into its array layer before the separate atlas view.
+        auto* atlas = computeSource && cascadeExtent.width<=1024 && dynamicCaster==UINT32_MAX
+            ? computeSource->prepareAtlas(context) : nullptr;
+#endif
+        bool recordedPreviousCascade = false;
 		for (uint32_t cascadeIndex = 0; cascadeIndex < csm.getLayerCount(); ++cascadeIndex)
 		{
 			const bool dynamicLayer = cascadeIndex >= cascadeCount;
@@ -302,7 +312,18 @@ namespace demo
 			{
 				continue;
 			}
-			if (recordedPreviousCascade)
+#ifdef DEMO_FRONTIER_VB2
+            if(atlas && !dynamicLayer){
+                auto* enc=beginCascadeDepthPass(*context.commandBuffer,m_bindings.cascadeViews,
+                    csm.getCascadeImage(),cascadeExtent,cascadeIndex);
+                enc->setViewport({0,0,float(cascadeExtent.width),float(cascadeExtent.height),0,1});
+                enc->setScissor({{0,0},cascadeExtent});
+                atlas->shade(*enc,materialTable,cascadeIndex);
+                context.commandBuffer->endEncoding();
+                continue;
+            }
+#endif
+            if (recordedPreviousCascade)
 			{
 				// The previous cascade consumed this frame's indirect arguments at commandInput;
 				// wait before current compute overwrites them. The Vulkan readBeforeWrite source

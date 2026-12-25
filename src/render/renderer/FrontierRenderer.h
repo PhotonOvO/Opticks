@@ -85,10 +85,14 @@ namespace demo
             m_frame.m_lifeOps.selectGraph(path);
 			m_frame.m_giOps.prepareLightingFrame();
             auto& surface = m_pipeline.m_surfaceFeature.gbufferPass;
-            if (surface) surface->frontierVisibilityRecorded = false;
+            if (surface) surface->frontierVisibilityRecorded = surface->asyncVisibility = false;
+            auto& atlas = m_pipeline.m_shadowFeature.shadowAtlasPass;
+            if (atlas) atlas->computeRecorded = false;
 			output.recorded = m_frame.m_frameOps.render(m_frame.m_lifeOps, *input.params,
 			                                             m_settings ? &options : nullptr, &output);
             output.frontierVisibilityRecorded = output.recorded && surface && surface->frontierVisibilityRecorded;
+            output.computeAtlas = output.recorded && atlas && atlas->computeRecorded;
+            output.asyncVisibility = output.frontierVisibilityRecorded && surface->asyncVisibility;
 			m_display.publishSubmittedOutput(output);
 		}
 

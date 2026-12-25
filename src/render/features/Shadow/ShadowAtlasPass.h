@@ -4,6 +4,8 @@
 #include "../../graph/PassBindings.h"
 
 #include <cstdint>
+#include <memory>
+#include <vector>
 #include <functional>
 #include <utility>
 
@@ -30,7 +32,13 @@ namespace demo
 		explicit ShadowAtlasPass(Bindings bindings);
 		void setCasters(ShadowCasterInputs inputs) noexcept { m_casters = inputs; }
 		void setBindings(Bindings bindings) { m_bindings = std::move(bindings); }
-		void setView(ShadowAtlasPassView view) { m_bindings.view = view; }
+		rhi::Device* visibilityDevice{};
+        rhi::ArgumentLayoutHandle materialLayout{};
+        std::array<rhi::BufferHandle,2> shadowData{};
+        mutable bool computeRecorded{};
+        void setView(ShadowAtlasPassView view) { m_bindings.view = view; prepared=nullptr; }
+        class FrontierVisibility* prepareAtlas(const PassContext&) const;
+        mutable FrontierVisibility* prepared{};
 
 		[[nodiscard]] const char* getName() const override { return "ShadowAtlas"; }
 		[[nodiscard]] bool staticDependencies() const noexcept override { return true; }
@@ -40,5 +48,6 @@ namespace demo
 	private:
 		ShadowCasterInputs m_casters{};
 		Bindings m_bindings{};
+        mutable std::vector<std::shared_ptr<class FrontierVisibility>> slots;
 	};
 } // namespace demo

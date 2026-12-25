@@ -37,7 +37,7 @@ float3 introSurfaceResponse(IntroHit h, float3 F0, float3 V, float3 L, float alp
 }
 
 float introAlpha(IntroHit h) { return max(h.roughness*h.roughness,0.002f); }
-float3 introF0(IntroHit h) { return lerp(float3(0.04f),h.albedo,h.metallic); }
+float3 introF0(IntroHit h) { return h.specularF0.x>=0 ? h.specularF0 : lerp(float3(0.04f),h.albedo,h.metallic); }
 
 float introSpecProbability(IntroHit h,float3 V,float3 F0,out float total)
 {

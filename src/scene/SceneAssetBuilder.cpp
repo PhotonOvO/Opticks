@@ -274,6 +274,7 @@ void SceneAssetBuilder::buildMaterials(SceneAsset& asset, const GltfModel& model
     mat.alphaMode          = gltfMat.alphaMode;
     mat.alphaCutoff        = gltfMat.alphaCutoff;
     mat.materialWorkflow   = gltfMat.materialWorkflow;
+    mat.specularFactor     = gltfMat.specularFactor;
     mat.doubleSided        = gltfMat.doubleSided;
     mat.name               = gltfMat.name;
     mat.extensionsJson     = gltfMat.extensionsJson;

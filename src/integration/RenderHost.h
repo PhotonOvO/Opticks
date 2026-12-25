@@ -23,6 +23,7 @@ struct Frame {
   int revision{};
   RenderSettings settings;
   std::string linearOutput;
+  int benchmarkSeconds{};
   bool interactiveViewport{};
   bool progressive{};
   bool restartReference{};

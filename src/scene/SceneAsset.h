@@ -107,6 +107,7 @@ struct SceneMaterial {
   float     roughnessFactor = 1.0f;
   float     normalScale = 1.0f;
   float     occlusionStrength = 1.0f;
+  glm::vec3 specularFactor{1.0f};
   float transmissionFactor{0.0f};
   glm::vec3 emissiveFactor = glm::vec3(0.0f);
   int32_t   _padding = 0;

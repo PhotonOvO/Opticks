@@ -342,6 +342,7 @@ using namespace frame_detail;
 			.memoryUsage = rhi::MemoryUsage::cpuToGpu,
 			.allowGpuAddress = true,
 			.debugName = "shadowCullingDrawDataBuffer",
+            .structuredElementStride = sizeof(shaderio::DrawUniforms),
 		});
 		frameUserData.shadowCullingMeshCapacity = requiredCapacity;
 		frameUserData.shadowCullingScratchObjects.resize(requiredCapacity);
@@ -1218,7 +1219,13 @@ using namespace frame_detail;
 		return m_frames.m_perFrame.frameUserData[previousFrameIndex].persistentIndirectStreamBufferRHI;
 	}
 
-	rhi::BufferHandle CullingStreams::getShadowCullingIndirectBufferRHIHandle(uint32_t frameIndex) const
+	std::array<rhi::BufferHandle,2> CullingStreams::shadowInputs(uint32_t frameIndex) const
+    {
+        const auto& frame = m_frames.m_perFrame.frameUserData.at(frameIndex);
+        return {frame.shadowCullingObjectBuffer, frame.shadowCullingDrawDataBuffer};
+    }
+
+    rhi::BufferHandle CullingStreams::getShadowCullingIndirectBufferRHIHandle(uint32_t frameIndex) const
 	{
 		if (frameIndex >= m_frames.m_perFrame.frameUserData.size()) return {};
 		return m_frames.m_perFrame.frameUserData[frameIndex].shadowCullingIndirectBufferRHI;
