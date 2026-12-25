@@ -131,7 +131,7 @@ namespace demo
 				if (!patch.baseColor || i >= m_triangleCounts.size() || i >= m_emitterByInstance.size())
 					return false;
 				needsEmitters = true;
-				row.shading.emissive = glm::vec4(*patch.emissive, 0.0f);
+				row.shading.emissive = glm::vec4(*patch.emissive, row.shading.emissive.w);
 				row.material.emissiveFactor = glm::vec4(*patch.emissive, 1.0f);
 			}
 			if (patch.baseColor)

@@ -1042,6 +1042,7 @@ namespace demo
 			record.roughnessFactor = materialPlan.roughnessFactor;
 			record.normalScale = materialPlan.normalScale;
 			record.occlusionStrength = materialPlan.occlusionStrength;
+			record.transmissionFactor = materialPlan.transmissionFactor;
 			record.emissiveFactor = materialPlan.emissiveFactor;
 			record.alphaMode = materialPlan.alphaMode;
 			record.alphaCutoff = materialPlan.alphaCutoff;
@@ -1133,7 +1134,7 @@ namespace demo
 				                               material->roughnessFactor,
 				                               material->normalScale,
 				                               material->occlusionStrength,
-				                               glm::vec4(material->emissiveFactor, 0.0f),
+				                               glm::vec4(material->emissiveFactor, material->transmissionFactor),
 				                               material->materialWorkflow);
 
 				if (material->alphaMode == shaderio::LAlphaOpaque)
@@ -1703,6 +1704,7 @@ namespace demo
 			record.roughnessFactor = matData.roughnessFactor;
 			record.normalScale = matData.normalScale;
 			record.occlusionStrength = matData.occlusionStrength;
+			record.transmissionFactor = matData.transmissionFactor;
 			record.emissiveFactor = matData.emissiveFactor;
 			record.alphaMode = matData.alphaMode;
 			record.alphaCutoff = matData.alphaCutoff;
@@ -1758,7 +1760,7 @@ namespace demo
 				                               matData.roughnessFactor,
 				                               matData.normalScale,
 				                               matData.occlusionStrength,
-				                               glm::vec4(matData.emissiveFactor, 0.0f),
+				                               glm::vec4(matData.emissiveFactor, matData.transmissionFactor),
 				                               matData.materialWorkflow);
 
 				if (matData.alphaMode == shaderio::LAlphaOpaque)
@@ -2305,6 +2307,7 @@ namespace demo
 		result.roughnessFactor = material->roughnessFactor;
 		result.normalScale = material->normalScale;
 		result.occlusionStrength = material->occlusionStrength;
+		result.transmissionFactor = material->transmissionFactor;
 		result.emissiveFactor = material->emissiveFactor;
 
 		uint32_t gltfTextureBaseIndex = SceneTransfers::getGltfTextureBaseIndex();

@@ -79,12 +79,16 @@ namespace demo
                 options.upscalingMode=0;
             }
             const auto path = m_pipeline.requestedPath();
+            m_pipeline.m_surfaceFeature.tvb2Enabled = product && product->tvb2;
             m_pipeline.m_policy.externalRayLighting = path == RenderPath::hybridRT;
             if (path != RenderPath::hybridRT) hybrid.deactivate();
             m_frame.m_lifeOps.selectGraph(path);
 			m_frame.m_giOps.prepareLightingFrame();
+            auto& surface = m_pipeline.m_surfaceFeature.gbufferPass;
+            if (surface) surface->frontierVisibilityRecorded = false;
 			output.recorded = m_frame.m_frameOps.render(m_frame.m_lifeOps, *input.params,
 			                                             m_settings ? &options : nullptr, &output);
+            output.frontierVisibilityRecorded = output.recorded && surface && surface->frontierVisibilityRecorded;
 			m_display.publishSubmittedOutput(output);
 		}
 

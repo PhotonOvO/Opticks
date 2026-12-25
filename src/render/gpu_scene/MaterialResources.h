@@ -60,6 +60,7 @@ namespace demo
 			float roughnessFactor{1.0f};
 			float normalScale{1.0f};
 			float occlusionStrength{1.0f};
+			float transmissionFactor{0.0f};
 			glm::vec3 emissiveFactor{0.0f};
 
 			// Alpha properties

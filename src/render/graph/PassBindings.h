@@ -161,6 +161,14 @@ namespace demo
 		rhi::PipelineHandle alphaTestPipeline{};
 		rhi::PipelineHandle opaqueMDIPipeline{};
 		rhi::PipelineHandle alphaTestMDIPipeline{};
+#ifdef DEMO_FRONTIER_VB2
+        rhi::Device* visibilityDevice{};
+        uint32_t maxTrianglesPerCommand{};
+        rhi::ArgumentLayoutHandle materialLayout{};
+        std::array<rhi::TextureFormat,3> colors{};
+        rhi::TextureFormat depth{};
+        rhi::BufferHandle drawData{};
+#endif
 	};
 
 	// Explicit per-frame binding view consumed by ForwardPass for

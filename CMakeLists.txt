@@ -431,9 +431,11 @@ if(NOT WIN32 OR NOT DEMO_RUNTIME_REGRESSION_TESTS OR NOT DEMO_ENABLE_D3D12)
   list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_query.slang")
 endif()
 if(WIN32 AND DEMO_ENABLE_D3D12 AND USE_SLANG)
+  add_compile_definitions(DEMO_FRONTIER_VB2=1)
   set_property(SOURCE src/render/frame/FrameOperations.cpp src/render/pipelines/ReferenceResources.cpp
     src/render/pipelines/ReferenceRecording.cpp APPEND PROPERTY COMPILE_DEFINITIONS DEMO_FRONTIER_DXIL_PT=1)
 else()
+  list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_vb.slang")
   list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_pt.slang")
 endif()
 file(GLOB SHADER_GLSL_FILES CONFIGURE_DEPENDS

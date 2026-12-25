@@ -376,6 +376,7 @@ void writeMaterial(std::ostream& stream, const GltfMaterialData& material)
   writePod(stream, material.occlusionTexture);
   writePod(stream, material.occlusionStrength);
   writePod(stream, material.emissiveTexture);
+  writePod(stream, material.transmissionFactor);
   writePod(stream, material.emissiveFactor);
   writePod(stream, material.doubleSided);
   writeString(stream, material.name);
@@ -398,7 +399,7 @@ bool readMaterial(std::istream& stream, GltfMaterialData& material)
          && readPod(stream, material.occlusionTexture)
          && readPod(stream, material.occlusionStrength)
          && readPod(stream, material.emissiveTexture)
-         && readPod(stream, material.emissiveFactor)
+         && readPod(stream, material.transmissionFactor) && readPod(stream, material.emissiveFactor)
          && readPod(stream, material.doubleSided)
          && readString(stream, material.name)
          && readPod(stream, material.alphaMode)

@@ -146,6 +146,7 @@ struct IntroHit
     float3 shadingNormal;
     float3 albedo;
     float3 emissive;
+    float transmission;
     float roughness;
     float metallic;
 };
@@ -221,6 +222,7 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
 {
     IntroHit h;
     h.hit = false;
+    h.transmission = 0;
     h.t = 1e9;
     h.instance = 0u;
     h.primitive = 0u;
@@ -281,6 +283,7 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
     h.shadingNormal = shadeN;
 
     h.albedo = saturate(inst.baseColor.rgb);
+    h.transmission = saturate(inst.emissive.w);
     h.metallic = saturate(inst.material.x);
     h.roughness = clamp(inst.material.y, 0.045, 1.0);
     h.emissive = max(inst.emissive.rgb, float3(0.0, 0.0, 0.0)) * max(inst.material.z, 0.0);
@@ -457,6 +460,21 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
             break;
         }
 
+        // Thin dielectric sheet. A straight-through event has a delta PDF,
+        // so an emitter hit on the next segment needs no NEE MIS discount.
+        if (!furnaceActive && h.transmission > 0)
+        {
+            float pass = h.transmission * (1-h.metallic) * .96 *
+                         (1-pow(1-saturate(abs(dot(h.shadingNormal,rayDir))),5));
+            if (introRngNext(rng) < pass)
+            {
+                radiance += throughput*h.emissive;
+                throughput *= h.albedo;
+                rayOrigin = introOffsetRay(h.position,rayDir);
+                previousPdf = 0;
+                continue;
+            }
+        }
         const float3 V = -rayDir;
         const float3 N = h.shadingNormal;
         const float NdotV = max(dot(N, V), 1e-4f);

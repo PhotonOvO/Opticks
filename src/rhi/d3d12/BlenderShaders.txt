@@ -30,6 +30,9 @@ shader.forward.slang vertex vertexMain
 shader.forward.slang vertex vertexMdiMain
 shader.frontier_hybrid.slang compute frontierHybridMain
 shader.frontier_pt.slang compute CS_ReferencePathTrace
+shader.frontier_vb.slang compute frontierVisibility
+shader.frontier_vb.slang vertex frontierFullscreen
+shader.frontier_vb.slang fragment frontierResolve
 shader.gbuffer.slang fragment fragmentMain
 shader.gbuffer.slang fragment fragmentMdiMain
 shader.gbuffer.slang vertex vertexMain

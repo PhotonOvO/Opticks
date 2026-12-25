@@ -11,7 +11,7 @@ namespace demo::host {
 enum class Parameter {
   pipeline, scale, frustum, occlusion, clustered, atlas, shadow, pointLights, power,
   gtao, radius, intensity, ssr, thickness, taa, bloom, bloomPower, exposure,
-  saturation, contrast, tonemap, rtgi, reflections, rtao, direct, debugView, stats, frontierMode, samples, bounces, seed, block, aov, sky, skyYaw, restir, compact, raySamples, rayBounces, rayDistance, rayBias, rayView, previewSun, probeGI, probeCascade, probeBrightness, probeMultiBounce, tvb2, count
+  saturation, contrast, tonemap, rtgi, reflections, rtao, direct, debugView, stats, frontierMode, samples, bounces, seed, block, aov, sky, skyYaw, restir, compact, raySamples, rayBounces, rayDistance, rayBias, rayView, previewSun, probeGI, probeCascade, probeBrightness, probeMultiBounce, tvb2, cyclesLights, rayFrames, count
 };
 enum class Kind { toggle, scalar, choice };
 

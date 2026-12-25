@@ -31,6 +31,7 @@ namespace demo
 
 		void init(rhi::Device* rhiDevice, upload::StaticBufferUploadPolicy staticUploadPolicy = {});
 		void deinit();
+		[[nodiscard]] uint32_t maxTriangleCount() const { return m_maxTriangleCount; }
 
 		MeshHandle uploadMesh(const GltfMeshData& meshData, rhi::CommandBuffer& cmd,
 		                      BatchUploadContext* batchUpload = nullptr);
@@ -96,6 +97,7 @@ namespace demo
 		HandlePool<MeshHandle, MeshRecord> m_pool;
 		SharedBufferArena m_sharedVertexBuffer{};
 		SharedBufferArena m_sharedIndexBuffer{};
+		uint32_t m_maxTriangleCount{};
 		struct DeferredBuffer
 		{
 			rhi::BufferHandle buffer;

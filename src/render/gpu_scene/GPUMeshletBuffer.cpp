@@ -17,6 +17,7 @@ namespace demo
 	{
 		releaseBuffers();
 		m_meshletCount = 0;
+		m_maxTriangles = 0;
 		m_meshletIndexCount = 0;
 		m_meshletCapacity = 0;
 		m_meshletIndexCapacity = 0;
@@ -26,6 +27,7 @@ namespace demo
 	{
 		releaseBuffers();
 		m_meshletCount = 0;
+		m_maxTriangles = 0;
 		m_meshletIndexCount = 0;
 		m_meshletCapacity = 0;
 		m_meshletIndexCapacity = 0;
@@ -85,6 +87,9 @@ namespace demo
 		const uint32_t cullObjectStart =
 			rewriteAllMetadata ? 0u : std::min(previousMeshletCount, cullObjectCount);
 		const uint32_t cullObjectUploadCount = cullObjectCount - cullObjectStart;
+		if (rewriteAllMetadata) m_maxTriangles = 0;
+		for (uint32_t i = cullObjectStart; i < cullObjectCount; ++i)
+		    m_maxTriangles = std::max(m_maxTriangles, meshletCullObjects[i].indexCount / 3u);
 		uploadRecord.cullMetadata = UploadRange{
 			.firstElement = cullObjectStart,
 			.elementCount = cullObjectUploadCount,

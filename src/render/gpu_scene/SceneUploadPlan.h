@@ -66,6 +66,7 @@ struct MaterialCreatePlan {
   float roughnessFactor{1.0f};
   float normalScale{1.0f};
   float occlusionStrength{1.0f};
+  float transmissionFactor{0.0f};
   glm::vec3 emissiveFactor{0.0f};
   int32_t baseColorTexture{-1};
   int32_t normalTexture{-1};

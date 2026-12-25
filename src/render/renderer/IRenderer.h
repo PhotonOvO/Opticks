@@ -37,6 +37,7 @@ namespace demo
 		bool usedRasterFallback{};
         // CPU submission count, before clip and coverage rejection. Zero on hardware raster.
         uint32_t tvb2Triangles{};
+        bool frontierVisibilityRecorded{};
 		// Borrowed final color before presentation/UI. Query metadata only until
 		// the next record, resize or shutdown. No transfer of resource ownership.
 		rhi::TextureHandle color{};

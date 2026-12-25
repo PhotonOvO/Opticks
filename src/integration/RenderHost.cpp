@@ -195,6 +195,16 @@ public:
           params.renderUi=false;
           params.cameraUniforms=&camera;
           params.sceneLights=asset.lights;
+          // Blender imports KHR punctual lights without the glTF range window.
+          // Use a request-local copy so toggling this never modifies the asset.
+          decltype(asset.lights) unboundedLights;
+          if(settings[Parameter::cyclesLights])
+          {
+            unboundedLights=asset.lights;
+            for(auto& light : unboundedLights)
+              light.range=std::numeric_limits<float>::max();
+            params.sceneLights=unboundedLights;
+          }
           params.sceneLightSceneNodes=asset.nodes;
           const bool previewSun=asset.lights.empty() && settings[Parameter::previewSun];
           if(previewSun)
@@ -227,14 +237,17 @@ public:
           if(probes && warmup>1 && !request.interactiveViewport)
             warmup=multiBounce ? 30 : 16;
           const uint32_t target = settings.reference()?uint32_t(request.settings[Parameter::samples]):0;
-          const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? 8 : warmup);
+          const int hybridFrames=request.interactiveViewport ? 8 : int(settings[Parameter::rayFrames]);
+          const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? hybridFrames : warmup);
           uint32_t tvb2Triangles = 0;
+          bool frontierVisibility = false;
           bool superseded=false;
           for(int i=0;i<limit;++i)
           {
             demo::RenderOutput output{};
             session.renderer->record({&params,&overrides},output);
             tvb2Triangles = output.tvb2Triangles;
+            frontierVisibility = output.frontierVisibilityRecorded;
             if(!output.recorded) throw std::runtime_error(output.diagnostic && *output.diagnostic ? output.diagnostic : "Record failed");
             if(!output.contentValid || !output.submission.isValid() || output.color.isNull()
                || output.outputExtent.width != width || output.outputExtent.height != height)
@@ -260,7 +273,10 @@ public:
           const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started);
           const auto probeState = probes ? session.giDebug->getFlaxGIDebugSnapshot() : FlaxGIDebugSnapshot{};
           auto stats=nlohmann::json{
-            {"tvb2_triangles",tvb2Triangles},{"tvb2_active",tvb2Triangles != 0},
+            {"rt_frames",settings.hybrid()?limit:0},
+            {"cycles_lights",bool(settings[Parameter::cyclesLights])},
+            {"tvb2_requested",bool(settings[Parameter::tvb2])},
+            {"tvb2_triangles",tvb2Triangles},{"tvb2_active",frontierVisibility || tvb2Triangles != 0},
             {"probe_multi_bounce_active",probeState.hardwareTraceEncoded && multiBounce},
             {"probe_gi",support.probeGI},{"probe_rays",probeState.raysPerProbe},
             {"probe_cascades",probeState.cascadeCount},{"probe_dispatch",probeState.hardwareTraceEncoded},

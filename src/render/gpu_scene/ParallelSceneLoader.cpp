@@ -108,6 +108,7 @@ ParallelSceneLoader::BuildResult ParallelSceneLoader::build(const SceneAssetView
           .roughnessFactor = material.roughnessFactor,
           .normalScale = material.normalScale,
           .occlusionStrength = material.occlusionStrength,
+          .transmissionFactor = material.transmissionFactor,
           .emissiveFactor = material.emissiveFactor,
           .baseColorTexture = material.baseColorTexture,
           .normalTexture = material.normalTexture,

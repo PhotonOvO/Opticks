@@ -420,6 +420,7 @@ SceneUploadPlanBuildResult SceneUploadPlanner::build(const SceneAssetView& asset
         .roughnessFactor = material.roughnessFactor,
         .normalScale = material.normalScale,
         .occlusionStrength = material.occlusionStrength,
+        .transmissionFactor = material.transmissionFactor,
         .emissiveFactor = material.emissiveFactor,
         .baseColorTexture = material.baseColorTexture,
         .normalTexture = material.normalTexture,

@@ -291,6 +291,7 @@ namespace demo
 		MeshRecord record;
 		record.vertexCount = static_cast<uint32_t>(meshData.positions.size() / 3);
 		record.indexCount = static_cast<uint32_t>(meshData.indices.size());
+		m_maxTriangleCount = std::max(m_maxTriangleCount, record.indexCount / 3u);
 		record.transform = meshData.transform;
 		record.materialIndex = meshData.materialIndex;
 		record.localBoundsMin = glm::vec3(std::numeric_limits<float>::max());
@@ -365,6 +366,7 @@ namespace demo
 		MeshRecord record;
 		record.vertexCount = meshData.vertexCount;
 		record.indexCount = static_cast<uint32_t>(meshData.indices.size());
+		m_maxTriangleCount = std::max(m_maxTriangleCount, record.indexCount / 3u);
 		record.transform = meshData.transform;
 		record.materialIndex = meshData.materialIndex;
 		record.localBoundsMin = glm::vec3(std::numeric_limits<float>::max());
@@ -542,6 +544,7 @@ namespace demo
 		}
 		m_sharedVertexBuffer = {};
 		m_sharedIndexBuffer = {};
+		m_maxTriangleCount = 0;
 	}
 
 	void MeshPool::deferStagingBuffer(rhi::BufferHandle buffer, uint64_t bytes)

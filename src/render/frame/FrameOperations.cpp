@@ -1084,6 +1084,15 @@ namespace demo
 			.alphaTestPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestPipelineHandle(),
 			.opaqueMDIPipeline = m_surfaceFeature.pipelines.getGBufferOpaqueMDIPipelineHandle(),
 			.alphaTestMDIPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestMDIPipelineHandle(),
+#ifdef DEMO_FRONTIER_VB2
+            .visibilityDevice = m_surfaceFeature.tvb2Enabled ? &m_submission.getRHIDevice() : nullptr,
+            .maxTrianglesPerCommand = m_peerScene.isMeshletRenderingActive()
+                ? m_geometryFeature.meshletBuffer.maxTriangleCount() : meshPool.maxTriangleCount(),
+            .materialLayout = m_surfaceFeature.pipelines.gbufferArgumentLayouts[0],
+            .colors = m_sceneTargets.getGBufferFormats(),
+            .depth = m_sceneTargets.getSceneDepthFormat(),
+            .drawData = m_streams.getGBufferMDIDrawData(frameIndex),
+#endif
 		});
 	}
 

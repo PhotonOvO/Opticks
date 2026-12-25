@@ -26,6 +26,7 @@ namespace demo
 		std::optional<bool> rayTracedAO;
 		std::optional<bool> directLighting;
         FrontierHybridSettings hybrid{};
+        bool tvb2{};
 
         static constexpr RendererType product = RendererType::frontier;
         const char* validate(const RendererSupport& support) const noexcept

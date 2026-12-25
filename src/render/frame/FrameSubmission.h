@@ -93,6 +93,7 @@ namespace demo
 			float roughnessFactor = 1.0f;
 			float normalScale = 1.0f;
 			float occlusionStrength = 1.0f;
+			float transmissionFactor{0.0f};
 			glm::vec3 emissiveFactor{0.0f};
 			int32_t alphaMode = 0; // 0=OPAQUE, 1=MASK, 2=BLEND
 			float alphaCutoff = 0.5f;
@@ -862,6 +863,7 @@ namespace demo
 
 		rhi::ArgumentTableHandle getMDIDrawArgumentTable(uint32_t frameIndex) const;
 		rhi::ArgumentTableHandle getGBufferMDIDrawArgumentTable(uint32_t frameIndex) const;
+        rhi::BufferHandle getGBufferMDIDrawData(uint32_t frameIndex) const;
 		// Per-draw uniform buffer (indexed by draw/instance id) used by RTGI hit shading.
 		rhi::ArgumentTableHandle getDepthMDIDrawArgumentTable(uint32_t frameIndex) const;
 		rhi::ArgumentTableHandle getCSMShadowMDIDrawArgumentTable(uint32_t frameIndex, uint32_t cascadeIndex) const;

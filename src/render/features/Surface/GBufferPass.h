@@ -23,6 +23,7 @@ namespace demo
 		const VisibilityFrameData* m_visibility{};
 	public:
 		mutable uint32_t tvb2Triangles{};
+        mutable bool frontierVisibilityRecorded{};
         void setFrameInputs(const VisibilityFrameData* visibility) noexcept
 		{
 			m_visibility = visibility;
@@ -57,6 +58,9 @@ namespace demo
 		mutable DrawStreamWriter m_directStream;
 		mutable std::vector<const MeshRecord*> m_directMeshes;
 		Bindings m_bindings{};
+#ifdef DEMO_FRONTIER_VB2
+        mutable std::vector<std::shared_ptr<class FrontierVisibility>> m_visibilitySlots;
+#endif
 #ifdef DEMO_HAS_TVB2
         mutable std::vector<std::unique_ptr<TVB2Surface>> m_tvbSlots;
         TVB2Surface* prepareTVB2(const PassContext&) const;

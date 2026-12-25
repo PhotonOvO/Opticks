@@ -65,6 +65,7 @@ namespace demo
 		// consumers (RenderEncoder-based passes) must fetch it each frame.
 		[[nodiscard]] rhi::BufferHandle getMeshletIndexBufferRHIHandle() const { return m_meshletIndexBuffer; }
 		[[nodiscard]] uint32_t getMeshletCount() const { return m_meshletCount; }
+		[[nodiscard]] uint32_t maxTriangleCount() const { return m_maxTriangles; }
 		[[nodiscard]] uint32_t getMeshletIndexCount() const { return m_meshletIndexCount; }
 
 	private:
@@ -81,6 +82,7 @@ namespace demo
 		rhi::GpuPtr m_meshletDataAddress{};
 		rhi::GpuPtr m_meshletCullObjectAddress{};
 		uint32_t m_meshletCount{0};
+		uint32_t m_maxTriangles{};
 		uint32_t m_meshletIndexCount{0};
 		uint32_t m_meshletCapacity{0};
 		uint32_t m_meshletIndexCapacity{0};

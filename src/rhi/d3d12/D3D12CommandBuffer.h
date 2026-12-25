@@ -152,9 +152,11 @@ private:
   std::array<PipelineHandle, 64> m_pipelines{};
   uint32_t m_pipelineCount{0};
   std::vector<BufferHandle> m_buffers;
-  std::array<TextureHandle, 256> m_textures{};
+  // A single submission may upload the full 512-entry material table
+  // alongside the scene, history and denoiser targets.
+  std::array<TextureHandle, 1024> m_textures{};
   uint32_t m_textureCount{0};
-  std::array<TextureViewHandle, 128> m_textureViews{};
+  std::array<TextureViewHandle, 1024> m_textureViews{};
   uint32_t m_textureViewCount{0};
   std::array<QueryPoolHandle, 16> m_queryPools{};
   uint32_t m_queryPoolCount{0};

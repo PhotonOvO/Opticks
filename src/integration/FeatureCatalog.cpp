@@ -66,7 +66,9 @@ constexpr FeatureParameter entries[]{
   {P::probeCascade,"probe_cascade","Probe cascade","Debug",K::choice,0,0,4,"HMobile","probe_gi",probeCascades},
   {P::probeBrightness,"probe_brightness","Probe brightness","Debug",K::scalar,2,0.05f,32,"HMobile","probe_gi"},
   {P::probeMultiBounce,"probe_multi_bounce","DDGI multi-bounce","Ray Tracing",K::toggle,1,0,1,"HMobile","probe_gi"},
-  {P::tvb2,"tvb2","TVB2 opaque visibility (experimental)","Renderer",K::toggle,0,0,1,"HMobile"},
+  {P::tvb2,"tvb2","Compute visibility (Frontier / HMobile)","Renderer",K::toggle,0,0,1},
+  {P::cyclesLights,"cycles_lights","Cycles inverse-square lights","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::rayFrames,"rt_frames","Hybrid still frames","Renderer",K::scalar,8,1,128,"Frontier"},
 };
 static_assert(std::size(entries)==size_t(P::count));
 static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
@@ -155,6 +157,10 @@ void RenderSettings::validate() const
   for(auto& p:entries)
     if(*p.pipeline && std::string_view(p.pipeline)!=rendererName(type()) && (*this)[p.id]!=p.initial)
       throw std::runtime_error(std::string(p.key)+" is only available on "+p.pipeline);
+  if((*this)[P::cyclesLights] && !(reference() || hybrid()))
+    throw std::runtime_error("cycles_lights requires Frontier PathTracing or HybridRT");
+  if((*this)[P::tvb2] && (reference() || type()==RendererType::mobile))
+    throw std::runtime_error("tvb2 requires Frontier DiagnosticRaster, HybridRT or HMobile");
   if((reference() || hybrid()) && (*this)[P::debugView]) throw std::runtime_error("Raster debug views require DiagnosticRaster");
   if((*this)[P::reflections] && !(*this)[P::rtgi]) throw std::runtime_error("Reflections require RTGI");
 }
@@ -214,6 +220,7 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
     case RendererType::mobile: out.pipeline=MobileSettings{bool(v[P::occlusion]),features.gtao,features.ssr,std::nullopt}; break;
     case RendererType::frontier: {
       FrontierSettings product{bool(v[P::clustered]),bool(v[P::atlas])};
+      product.tvb2=bool(v[P::tvb2]);
       product.hybrid={hybrid(),bool(v[P::restir]),bool(v[P::compact]),uint32_t(v[P::raySamples]),
         uint32_t(v[P::rayBounces]),v[P::rayDistance],v[P::rayBias],uint32_t(v[P::rayView])};
       out.pipeline=product;

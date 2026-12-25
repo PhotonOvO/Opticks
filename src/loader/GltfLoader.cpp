@@ -1463,6 +1463,12 @@ void GltfLoader::processMaterials(const tinygltf::Model& model, GltfModel& outMo
             data.emissiveTexture = resolveTextureSourceIndex(model, mat.emissiveTexture.index);
         }
 
+        const auto transmission = mat.extensions.find("KHR_materials_transmission");
+        if(transmission != mat.extensions.end() && transmission->second.IsObject())
+        {
+            const float value = readFloatExtensionFactor(transmission->second, "transmissionFactor", 0.0f);
+            data.transmissionFactor = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+        }
         const auto specGlossIt = mat.extensions.find("KHR_materials_pbrSpecularGlossiness");
         if(specGlossIt != mat.extensions.end() && specGlossIt->second.IsObject())
         {

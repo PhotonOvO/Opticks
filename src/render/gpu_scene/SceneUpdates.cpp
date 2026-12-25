@@ -529,7 +529,7 @@ namespace demo
 				? mesh->occlusionStrength : drawMaterialTextures.occlusionStrength;
 			drawData.emissiveFactor = drawMaterialHandle.isNull()
 				? mesh->emissiveFactor
-				: glm::vec4(drawMaterialTextures.emissiveFactor, 0.0f);
+				: glm::vec4(drawMaterialTextures.emissiveFactor, drawMaterialTextures.transmissionFactor);
 			drawData.materialWorkflow = mesh->materialWorkflow;
 			drawData.alphaMode = drawMaterialHandle.isNull()
 				                     ? materialSource->alphaMode
@@ -557,7 +557,7 @@ namespace demo
 					drawData.emissiveFactor = glm::vec4(
 						(*m_materialPreview->emissiveColor)[0],
 						(*m_materialPreview->emissiveColor)[1],
-						(*m_materialPreview->emissiveColor)[2], 0.0f);
+						(*m_materialPreview->emissiveColor)[2], drawData.emissiveFactor.w);
 				if (m_materialPreview->alphaCutoff)
 					drawData.alphaCutoff = *m_materialPreview->alphaCutoff;
 				if (m_materialPreview->normalScale)

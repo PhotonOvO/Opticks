@@ -76,7 +76,8 @@ using namespace frame_detail;
 		[[nodiscard]] rhi::TextureFormat findPortableGBufferEmissiveFormat(rhi::Device& device)
 		{
 			for (rhi::TextureFormat fmt : {
-					 rhi::TextureFormat::r11g11b10Ufloat,
+					 device.getBackendInfo().type == rhi::BackendType::d3d12
+                         ? rhi::TextureFormat::rgba16Sfloat : rhi::TextureFormat::r11g11b10Ufloat,
 					 rhi::TextureFormat::rgba16Sfloat,
 				 })
 			{
@@ -610,7 +611,7 @@ using namespace frame_detail;
 			.color = {
 				rhi::TextureFormat::rgba8Unorm, // GBuffer0: BaseColor.rgb + roughness
 				gbufferNormalFormat, // GBuffer1: oct normal.xy (16-bit on desktop) + metallic + AO
-				emissiveFormat, // GBuffer2: emissive.rgb (alpha is unused)
+				emissiveFormat, // GBuffer2: emissive.rgb, thin transmission on D3D12
 			},
 			.depth = depthFormat,
 			.linearSampler = m_state.m_device.sceneLinearSamplerHandle,

@@ -369,7 +369,8 @@ static D3D12CompiledShader compileLocal(const ShaderEntry& stage, std::span<cons
   const std::filesystem::path cacheDirectory =
     std::filesystem::path(DEMO_SHADER_AUTOGEN_DIR) / "_dxil_cache";
   std::filesystem::create_directories(cacheDirectory);
-  const std::string stem = source.filename().string() + "." +
+  const bool optimizeVisibility = source.filename() == "shader.frontier_vb.slang";
+  const std::string stem = source.filename().string() + (optimizeVisibility ? ".O2." : ".") +
                            (stage.entryPoint.empty() ? std::string{"main"} : std::string{stage.entryPoint}) +
                            "." + keyText.str();
   const std::filesystem::path dxilPath = cacheDirectory / (stem + ".dxil");
@@ -390,7 +391,8 @@ static D3D12CompiledShader compileLocal(const ShaderEntry& stage, std::span<cons
     const std::string entry = stage.entryPoint.empty() ? std::string{"main"} : std::string{stage.entryPoint};
     const std::string common =
       quote(std::filesystem::path(DEMO_SLANGC_PATH)) + " " + quote(source) +
-      " -lang slang -matrix-layout-column-major -O0 -g1 -entry " + entry +
+      " -lang slang -matrix-layout-column-major " +
+      (optimizeVisibility ? "-O2" : "-O0") + " -g1 -entry " + entry +
       " -stage " + slangStageName(stage.stage) +
       " -I " + quote(std::filesystem::path(DEMO_SHADER_SOURCE_DIR).parent_path()) +
 #ifdef MGIP_NRD_SHADERS

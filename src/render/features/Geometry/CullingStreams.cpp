@@ -443,6 +443,7 @@ using namespace frame_detail;
 			.memoryUsage = rhi::MemoryUsage::cpuToGpu,
 			.allowGpuAddress = true,
 			.debugName = "gbufferMdiDrawDataBuffer",
+            .structuredElementStride = sizeof(shaderio::DrawUniforms),
 		});
 		frameUserData.gbufferMdiDrawCapacity = requiredCapacity;
 		frameUserData.gbufferMdiDrawDataBufferRHI = frameUserData.gbufferMdiDrawDataBuffer;
@@ -1259,6 +1260,11 @@ using namespace frame_detail;
 		return {};
 	}
 
+
+    rhi::BufferHandle CullingStreams::getGBufferMDIDrawData(uint32_t frameIndex) const
+    {
+        return m_frames.m_perFrame.frameUserData.at(frameIndex).gbufferMdiDrawDataBufferRHI;
+    }
 
 	rhi::ArgumentTableHandle CullingStreams::getGBufferMDIDrawArgumentTable(uint32_t frameIndex) const
 	{

@@ -29,7 +29,7 @@ namespace demo
 			const RasterTypes::MaterialTextureIndices mat =
 				m_assets.getMaterialTextureIndices(drawRecord.materialHandle, upload);
 			out.baseColorFactor = m_assets.getMaterialBaseColorFactor(drawRecord.materialHandle);
-			out.emissiveFactor = glm::vec4(mat.emissiveFactor, 0.0f);
+			out.emissiveFactor = glm::vec4(mat.emissiveFactor, mat.transmissionFactor);
 			out.metallicFactor = mat.metallicFactor;
 			out.roughnessFactor = mat.roughnessFactor;
 			out.normalScale = mat.normalScale;

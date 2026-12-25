@@ -1,4 +1,7 @@
 #include "GBufferPass.h"
+#ifdef DEMO_FRONTIER_VB2
+#include "FrontierVisibility.h"
+#endif
 #include "../../graph/RenderScope.h"
 
 #include "../../resources/ArgumentTables.h"
@@ -170,6 +173,32 @@ namespace demo
 		}
 
         bool resolveOpaque = false;
+#ifdef DEMO_FRONTIER_VB2
+        FrontierVisibility* frontier = nullptr;
+        // A visibility word holds a 32-bit reverse depth and a nonzero 32-bit
+        // triangle ID. Fall back to MDI before an ID could wrap to a different draw.
+        const bool fitsId = currentIndirectObjectCount != 0 &&
+            view.maxTrianglesPerCommand <= UINT32_MAX / 2u / currentIndirectObjectCount;
+        if (view.visibilityDevice && fitsId && currentRawCullingProduced && context.cameraAllocValid)
+        {
+            if (next || visibility.indirectCommandStride != 24)
+                throw std::runtime_error("Unsupported Frontier VB2 draw layout");
+            if (m_visibilitySlots.size() <= context.frameIndex)
+                m_visibilitySlots.resize(context.frameIndex + 1);
+            auto& slot = m_visibilitySlots[context.frameIndex];
+            if (!slot || !slot->fits(extent, view.materialLayout))
+            {
+                auto fresh = std::make_shared<FrontierVisibility>(*view.visibilityDevice);
+                fresh->init(extent, view.materialLayout, view.colors, view.depth);
+                slot = std::move(fresh);
+            }
+            frontier = slot.get();
+            frontier->record(*context.commandBuffer, context.params->cameraUniforms->viewProjection,
+                currentIndirectObjectCount, bindings.materialArgumentTable, {view.vertexBuffer, view.indexBuffer,
+                currentRawIndirectBuffer, currentRawCountBuffer, view.drawData});
+            resolveOpaque = true;
+        }
+#endif
 #ifdef DEMO_HAS_TVB2
         auto* tvb = !next && useCurrentRawStream && context.cameraAllocValid
                   ? prepareTVB2(context) : nullptr;
@@ -224,6 +253,9 @@ namespace demo
 						.indexFormat = rhi::IndexFormat::uint32,
 						.topology = rhi::PrimitiveTopology::triangleList,
 					});
+#ifdef DEMO_FRONTIER_VB2
+                    if (!frontier)
+#endif
 					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
 						.draw = alphaDraw,
 						.indexBuffer = indexBuffer,
@@ -264,6 +296,17 @@ namespace demo
 				0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f
 			});
 			enc->setScissor(rhi::Rect2D{{0, 0}, extent});
+#ifdef DEMO_FRONTIER_VB2
+            if (frontier)
+            {
+                if (!alphaTest)
+                {
+                    frontier->shade(encoder, bindings.materialArgumentTable);
+                    frontierVisibilityRecorded = true;
+                }
+                return;
+            }
+#endif
 #ifdef DEMO_HAS_TVB2
             if (tvb && !alphaTest)
             {
@@ -305,6 +348,16 @@ namespace demo
             if (countFragments) enc.endFragmentInvocations();
         });
         scope.end();
+#ifdef DEMO_FRONTIER_VB2
+        if (frontier)
+        {
+            using State = rhi::ResourceState;
+            const rhi::BufferBarrier restore[] = {
+                {currentRawIndirectBuffer, State::ShaderRead, State::IndirectArgument},
+                {currentRawCountBuffer, State::ShaderRead, State::IndirectArgument}};
+            context.commandBuffer->resourceBarrier({}, restore);
+        }
+#endif
 		// All MRTs and reverse-Z depth were cleared even for an empty draw list.
 		context.produced();
 

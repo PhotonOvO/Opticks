@@ -52,7 +52,9 @@ IntroHit primaryHit(uint2 p){
     h.albedo=saturate(a.rgb);
     h.roughness=clamp(a.a,.045,1.0);
     h.metallic=saturate(b.z);
-    h.emissive=emissionBuffer[p].xyz;
+    float4 emission=emissionBuffer[p];
+    h.emissive=emission.xyz;
+    h.transmission=saturate(emission.w);
     return h;
 }
 void factors(IntroHit h,float3 V,out float3 d,out float3 s){
@@ -104,6 +106,7 @@ LightSample evaluateLight(IntroHit h,float3 V,uint index,uint seed){
     float alpha=introAlpha(h);
     if(index==0)alpha=max(alpha,introConst.params3.z);
     introLobes(h,introF0(h),V,a.L,alpha,a.diff,a.spec);
+    a.diff*=1-h.transmission;
     a.diff*=radiance;
     a.spec*=radiance;
     a.target=luminanceRt(a.diff+a.spec);
@@ -146,11 +149,12 @@ void normalizeR(inout Reservoir r,float sum,float target){
 Reservoir generateR(uint2 p,IntroHit h,float3 V,inout IntroRng rng){
     Reservoir dst=(Reservoir)0;
     float sum=0,selected=0;
-    uint n=lights();
+    uint start=lights()>1u?1u:0u;
+    uint n=lights()-start;
     uint samples=(flags()&1u)?min(n*2u,8u):1u;
     for(uint i=0;i<samples;++i){
         Reservoir r;
-        r.light=min(uint(introRngNext(rng)*n),n-1);r.seed=rng.state; introRngNext(rng);
+        r.light=start+min(uint(introRngNext(rng)*n),n-1);r.seed=rng.state; introRngNext(rng);
         r.w=float(n);r.m=1;
         mergeR(dst,sum,selected,r,h,V,rng);
         countEvent(0);
@@ -161,7 +165,7 @@ Reservoir generateR(uint2 p,IntroHit h,float3 V,inout IntroRng rng){
         if(all(q>=0) && all(q<int2(sizePx()))){
             uint o=offsetOf(uint2(q));
             Reservoir old=unpackR(history.Load4(o));
-            if(old.w>0 && compatible(h,history.Load4(o+16))){
+            if(old.m>0 && compatible(h,history.Load4(o+16))){
                 mergeR(dst,sum,selected,old,h,V,rng);
                 valid=true;
             }
@@ -185,7 +189,7 @@ Reservoir spatialR(uint2 p,IntroHit h,float3 V,inout IntroRng rng){
         uint o=offsetOf(uint2(q));
         if(compatible(h,candidates.Load4(o+16))){
             Reservoir neighbor=unpackR(candidates.Load4(o));
-            if(neighbor.w>0) mergeR(dst,sum,sel,neighbor,h,V,rng);
+            mergeR(dst,sum,sel,neighbor,h,V,rng);
         }
     }
     normalizeR(dst,sum,sel);
@@ -198,7 +202,8 @@ float3 traceLobe(IntroHit primary,float3 V,bool spec,inout IntroRng rng,out floa
     firstDistance=introConst.params1.x;
     IntroHit h=primary;
     float previousPdf=0;
-    const uint n=lights();
+    const uint start=lights()>1u?1u:0u;
+    const uint n=lights()-start;
     for(uint depth=0;depth<uint(introConst.params2.w);++depth){
         float3 N=h.shadingNormal;
         float3 F0=introF0(h);
@@ -211,27 +216,50 @@ float3 traceLobe(IntroHit primary,float3 V,bool spec,inout IntroRng rng,out floa
         bool chooseSpec=spec;
         if(depth==0) probability=spec?1.0f:0.0f;
         else chooseSpec=introRngNext(rng)<probability;
-        float3 L=introLobeDirection(h,V,chooseSpec,introRngNext2(rng));
+        // A thin pane transmits along the incoming ray. Keep its GGX
+        // reflection in the specular channel and split the diffuse lobe.
+        bool transmit=!chooseSpec && h.transmission>0 && introRngNext(rng)<h.transmission;
+        float3 L=transmit?-V:introLobeDirection(h,V,chooseSpec,introRngNext2(rng));
+        if(transmit){
+            weight*=h.albedo*(1-h.metallic)*(1-introSchlickFresnel(F0,saturate(dot(N,V)))) /
+                    max(1-probability,1e-5);
+            previousPdf=0;
+        }else{
         if(dot(L,N)<=0 || dot(L,h.geoNormal)<=0)break;
         float3 diff,gloss;
         introLobes(h,F0,V,L,alpha,diff,gloss);
         previousPdf=continuationPdf(V,L,N,alpha,probability);
         if(previousPdf<=0)break;
+        if(depth>0 && h.transmission>0){
+            diff*=1-h.transmission;
+            previousPdf=continuationPdf(V,L,N,alpha,probability/(1-(1-probability)*h.transmission))*
+                        (1-(1-probability)*h.transmission);
+        }
         weight*=(depth==0 ? (spec?gloss:diff) : diff+gloss)/previousPdf;
+        }
         if(!any(weight>0))break;
         countEvent(spec?7u:5u);
-        IntroHit hit=introTraceClosest(originOf(h),L,depth+1);
+        float3 origin=transmit?introOffsetRay(h.position,L):originOf(h);
+        IntroHit hit=introTraceClosest(origin,L,depth+1);
         if(!hit.hit){result+=weight*introEnvironmentRadiance(L);break;}
         countEvent(spec?8u:6u);
+        if(transmit) result+=weight*hit.emissive;
         if(depth==0){
             firstDistance=hit.t;
             if(spec)areaDirect=weight*hit.emissive;
-        }else if(any(hit.emissive>0)){
+        }else if(!transmit && any(hit.emissive>0)){
             float lightPdf=hitLightPdf(hit,L,uint(introConst.params3.y),1.0f/float(n));
             result+=weight*hit.emissive*powerWeight(previousPdf,lightPdf);
         }
         V=-L; h=hit;
-        uint id=min(uint(introRngNext(rng)*n),n-1u);
+        // Sample the directional light separately so a sunlit hit does
+        // not depend on drawing one particular index among hundreds.
+        if(start && any(introConst.sunColor.xyz>0)){
+            LightSample sun=evaluateLight(h,V,0,rng.state);
+            introRngNext(rng);
+            if(visibility(h,sun))result+=weight*(sun.diff+sun.spec);
+        }
+        uint id=start+min(uint(introRngNext(rng)*n),n-1u);
         LightSample a=evaluateLight(h,V,id,rng.state);
         introRngNext(rng);
         if(visibility(h,a)){
@@ -323,9 +351,15 @@ void frontierHybridMain(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uin
             LightSample a=evaluateLight(h,V,r.light,r.seed);
             float vis=r.w>0 && visibility(h,a)?1:0;
             if(r.light>uint(introConst.params2.x)+uint(introConst.params2.y))a.spec=0;
-            directDiff[p]=float4(a.diff*(r.w*vis),vis);
-            directSpec[p]=float4(a.spec*(r.w*vis),r.w>0?r.light+1:0);
-            if(vis==0)r.w=0;
+            float3 sunDiff=0,sunSpec=0;
+            if(lights()>1u && any(introConst.sunColor.xyz>0)){
+                LightSample sun=evaluateLight(h,V,0,rng.state);
+                if(visibility(h,sun)){sunDiff=sun.diff;sunSpec=sun.spec;}
+            }
+            directDiff[p]=float4(a.diff*(r.w*vis)+sunDiff,vis);
+            directSpec[p]=float4(a.spec*(r.w*vis)+sunSpec,r.w>0?r.light+1:0);
+            // Keep the unshadowed proposal. Visibility is re-tested every frame.
+            // Dropping occluded samples here biases reuse toward bright paths.
             history.Store4(o,packR(r));
             history.Store4(o+16,uint4(asuint(h.position),packGuide(h)));
             return;

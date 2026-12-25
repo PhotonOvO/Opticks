@@ -12,7 +12,7 @@ public:
   // Bumped for projection identity, primitive, visibility, variant,
   // animation, source semantic-hash, texture source-image, and camera/light
   // source-identity fields.
-  static constexpr uint32_t kCurrentVersion = 12;
+  static constexpr uint32_t kCurrentVersion = 13;
 
   [[nodiscard]] static std::filesystem::path buildAssetPath(const std::filesystem::path& sourcePath);
 
