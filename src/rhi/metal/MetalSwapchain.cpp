@@ -1,4 +1,5 @@
 #include "MetalSwapchain.h"
+#include "MetalPresentationObserver.h"
 
 #include "MetalCommon.h"
 #include "MetalCommandBuffer.h"
@@ -376,7 +377,8 @@ PresentResult MetalSwapchain::present()
   image.presentSubmission = m_queue->lastSubmittedToken();
   require(image.presentSubmission.isValid(),
           "MetalSwapchain::present requires a submitted frame");
-  reinterpret_cast<MTL::Drawable*>(m_currentDrawable)->present();
+  if(!presentObserver || !presentObserver(m_currentDrawable))
+    reinterpret_cast<MTL::Drawable*>(m_currentDrawable)->present();
   image.pendingDrawable = m_currentDrawable;
   m_currentDrawable = nullptr;
   m_hasAcquiredImage = false;

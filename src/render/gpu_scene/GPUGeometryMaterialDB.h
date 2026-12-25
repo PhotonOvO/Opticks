@@ -69,6 +69,7 @@ namespace demo
 	// (shared arena), and publishes instance-ordered shading + material + bindless texture tables.
 	class GPUGeometryMaterialDB
 	{
+		friend struct RTSceneFeature;
 	public:
 		static constexpr uint32_t kMaxBindlessMaterialTextures = 512u;
 

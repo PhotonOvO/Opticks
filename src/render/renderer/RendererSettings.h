@@ -1,4 +1,5 @@
 #pragma once
+#include "HMobilePerformance.h"
 
 #include "RendererSupport.h"
 #include "../pipelines/FrontierSettings.h"
@@ -90,6 +91,9 @@ namespace demo
 		std::optional<bool> probeGI;
 		std::optional<bool> probeMultiBounce;
 		std::optional<bool> tvb2;
+		std::optional<HMobileTier> sustainedTier{};
+		bool metalFX{};
+		bool dynamicResolution{};
 	};
 
 	// Common and raster overrides replace the preceding snapshot. Hybrid feature edits
@@ -140,6 +144,25 @@ namespace demo
 				if (support.type != Product::product) return "Settings belong to another renderer";
 				if constexpr (requires { config.validate(support); })
 					if (auto error = config.validate(support)) return error;
+				if constexpr (std::is_same_v<Product,HMobileSettings>)
+				{
+					if ((config.metalFX || config.dynamicResolution) && !config.sustainedTier)
+						return "HMobile scaling requires a sustained tier";
+					if (config.metalFX && (!support.temporalUpscaling || settings.common.taa == false))
+						return "MetalFX temporal reconstruction unavailable or disabled";
+					if (config.dynamicResolution && !config.metalFX)
+						return "Dynamic resolution requires MetalFX";
+					if (config.dynamicResolution && scale && (*scale < 0.55f || *scale > 0.80f))
+						return "Dynamic allocation scale must be in [0.55, 0.80]";
+#ifdef HMOBILE_APPLE_TILE
+					if (config.tvb2.value_or(false) || config.rtgi.value_or(false) ||
+					    config.reflections.value_or(false) || config.rayTracedAO.value_or(false) ||
+					    config.directLighting.value_or(false))
+						return "Tile lighting requires hardware raster and probe-only RT";
+#else
+					if (config.dynamicResolution) return "Dynamic resolution requires HMOBILE_APPLE_TILE";
+#endif
+				}
 				if constexpr (requires { config.rtgi; }) return validateRayOptions(&config);
 			}
 			return nullptr;

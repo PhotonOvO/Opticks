@@ -39,7 +39,12 @@ namespace demo
 			PassResourceDependency::texture(kPassVelocityHandle, ResourceAccess::write, rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
 			                                rhi::ResourceState::ColorAttachment).required(),
 		};
+#ifdef HMOBILE_APPLE_TILE
+		static const std::array tileDependencies{dependencies[0], dependencies[6]};
+		return {tileDependencies.data(), static_cast<uint32_t>(tileDependencies.size())};
+#else
 		return {dependencies.data(), static_cast<uint32_t>(dependencies.size())};
+#endif
 	}
 
 	void VelocityPass::maybeReadbackVelocity(const PassContext& context, rhi::TextureHandle velTex, rhi::Extent2D ext) const
@@ -131,7 +136,7 @@ namespace demo
 			return;
 		}
 
-		const rhi::Extent2D extent = bindings.sceneExtent;
+		const auto extent = context.params->debugOptions.activeExtent(bindings.sceneExtent);
 		if (extent.width == 0u || extent.height == 0u)
 		{
 			return;

@@ -24,6 +24,7 @@ namespace demo
 	//   - Explicit rhi::ResidencySet owning TLAS + all active BLASes + instance buffer
 	class AccelerationStructureManager
 	{
+		friend struct RTSceneFeature;
 	public:
 		AccelerationStructureManager() = default;
 		~AccelerationStructureManager() = default;

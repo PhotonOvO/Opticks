@@ -24,6 +24,8 @@ namespace demo
             flaxDDGIPass->setFrameInputs(&schedule, &intro);
         }
         bool hasProbes() const { return bool(flaxDDGIPass); }
+        bool hardwareTraceEncoded() const { return flaxDDGIPass && flaxDDGIPass->hardwareTraceEncoded(); }
+        void clearTraceMarker() { if (flaxDDGIPass) flaxDDGIPass->clearTraceMarker(); }
         bool hasCacheUpdate() const { return bool(sharcUpdatePass); }
         bool hasCacheResolve() const { return bool(sharcResolvePass); }
         bool hasGlobalSdf() const { return bool(globalSDFPass); }

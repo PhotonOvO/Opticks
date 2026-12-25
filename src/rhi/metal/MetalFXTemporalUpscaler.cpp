@@ -79,6 +79,12 @@ void MetalFXTemporalUpscaler::resize(uint32_t inputWidth, uint32_t inputHeight,
   desc->setInputHeight(inputHeight);
   desc->setOutputWidth(outputWidth);
   desc->setOutputHeight(outputHeight);
+#ifdef HMOBILE_APPLE_TILE
+  // Keep the allocation fixed and vary the populated upper-left rectangle.
+  desc->setInputContentPropertiesEnabled(true);
+  desc->setInputContentMinScale(1.0f);
+  desc->setInputContentMaxScale(2.0f);
+#endif
   desc->setColorTextureFormat(MTL::PixelFormatRGBA16Float);
   desc->setDepthTextureFormat(depthFormat);
   desc->setMotionTextureFormat(MTL::PixelFormatRG16Float);
@@ -115,6 +121,17 @@ void MetalFXTemporalUpscaler::resize(uint32_t inputWidth, uint32_t inputHeight,
   m_outputHeight = outputHeight;
   m_depthReversed = depthReversed;
   m_depthFormat = depthFormat;
+}
+
+bool MetalFXTemporalUpscaler::setContentExtent(uint32_t width, uint32_t height)
+{
+  if (!m_scaler || !width || !height || width > m_inputWidth || height > m_inputHeight)
+    return false;
+  m_scaler->setInputContentWidth(width);
+  m_scaler->setInputContentHeight(height);
+  m_scaler->setMotionVectorScaleX(-float(width));
+  m_scaler->setMotionVectorScaleY(float(height));
+  return true;
 }
 
 void MetalFXTemporalUpscaler::encode(MTL4::CommandBuffer* commandBuffer,

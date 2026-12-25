@@ -48,6 +48,11 @@ namespace demo
 		bool contentValid{};
 		uint64_t frameNumber{};
 		rhi::SubmissionToken submission{};
+		uint64_t rtRevision{};
+		uint32_t tlasBuilds{}, tlasRefits{};
+		uint64_t rtInstanceBytes{};
+		bool metalFXWritten{};
+		bool probeTraceEncoded{};
 	};
 
 	class IRenderer

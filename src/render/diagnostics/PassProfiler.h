@@ -50,6 +50,7 @@ namespace demo
 			std::vector<double> latestCpuPassDurationsMs;
 			std::vector<double> latestPassDurationsMs;
 			bool latestValid{false};
+			double latestSpanMs{};
 			PassProfileIdentity latestIdentity{};
 			std::vector<uint8_t> latestAvailable;
 			std::vector<PassGpuProfileFrame> frames;

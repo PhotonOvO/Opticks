@@ -1337,10 +1337,28 @@ float3 mobileIndirect(float3 world, float3 N, float3 V, float3 base, float metal
 }
 #endif
 
+#ifdef HMOBILE_APPLE_TILE
+struct AppleTileInputs
+{
+    float4 base : SV_Target0;
+    float4 material : SV_Target1;
+    float4 emissive : SV_Target2;
+    float4 depthBytes : SV_Target3;
+};
+struct AppleTileOutput { float4 hdr : SV_Target3; };
+float4 shadeAppleTile(VSOutput input, AppleTileInputs tile)
+#else
 [shader("fragment")]
 float4 fragmentHdrMain(VSOutput input) : SV_Target
+#endif
 {
-#ifdef MGIP_TILE_DEFERRED
+#ifdef HMOBILE_APPLE_TILE
+    float4 baseColorSample = tile.base;
+    float4 packedSample = tile.material;
+    float4 emissiveSample = tile.emissive;
+    uint4 b = uint4(tile.depthBytes);
+    float depthSample = asfloat(b.x | (b.y << 8) | (b.z << 16) | (b.w << 24));
+#elif defined(MGIP_TILE_DEFERRED)
     float4 baseColorSample=tileBase.SubpassLoad();
     float4 packedSample=tileMaterial.SubpassLoad();
     float4 emissiveSample=tileEmissive.SubpassLoad();
@@ -1480,6 +1498,16 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 
     return float4(stableHdrColor, shadowSignal);
 }
+
+#ifdef HMOBILE_APPLE_TILE
+[shader("fragment")]
+AppleTileOutput fragmentHdrMain(VSOutput input, AppleTileInputs tile)
+{
+    AppleTileOutput result;
+    result.hdr = shadeAppleTile(input, tile);
+    return result;
+}
+#endif
 
 [shader("fragment")]
 float4 fragmentSkyboxMain(VSOutput input) : SV_Target
@@ -1743,7 +1771,11 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
 [shader("fragment")]
 float4 fragmentVelocityMain(VSOutput input) : SV_Target
 {
+#ifdef HMOBILE_APPLE_TILE
+    float depthSample = combinedTextureLoad(getBindlessTexture(kGBufferDepthIndex), int3(int2(input.position.xy), 0)).r;
+#else
     float depthSample = getBindlessTexture(kGBufferDepthIndex).Sample(input.uv).r;
+#endif
     if(depthSample <= 0.0001)
     {
         return float4(0.0, 0.0, 0.0, 1.0);

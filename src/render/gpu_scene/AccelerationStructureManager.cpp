@@ -404,7 +404,7 @@ namespace demo
 			const uint64_t capacity = alignUp(std::max<uint64_t>(instanceBytes, 4096u), 256u);
 			m_instanceBuffer = device.createBuffer(rhi::BufferDesc{
 				.size = capacity,
-				.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress,
+				.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress | rhi::BufferUsageFlags::transferDst,
 				.memoryUsage = rhi::MemoryUsage::cpuToGpu,
 				.allowGpuAddress = true,
 				.debugName = "ASManager.Instances",

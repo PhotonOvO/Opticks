@@ -114,7 +114,7 @@ namespace demo
 			context.commandBuffer->endEvent();
 			return;
 		}
-		const rhi::Extent2D extent = {frameTargets->surface.sceneDepthExtent.width, frameTargets->surface.sceneDepthExtent.height};
+		const auto extent = context.params->debugOptions.activeExtent(frameTargets->surface.sceneDepthExtent);
 
 		std::array<rhi::RenderTargetDesc, kPackedGBufferTargetCount + 1> colorTargets{};
 		for (uint32_t i = 0; i < kPackedGBufferTargetCount; ++i)
@@ -243,17 +243,27 @@ namespace demo
             for(unsigned i=0;i<kPackedGBufferTargetCount;++i)
                 colorTargets[i].storeOp=rhi::StoreOp::dontCare;
             colorTargets[3].view=frameTargets->surface.sceneColorHdrView;
+#ifdef HMOBILE_APPLE_TILE
+            colorTargets[3].clearColor={0,0,0,0};
+#else
             colorTargets[3].clearColor={0,0,0,1};
+#endif
         }
         rhi::RenderPassDesc passDesc{
 			.renderArea = {{0, 0}, extent},
 			.colorTargets = std::span(colorTargets).first(kPackedGBufferTargetCount + (next ? 1 : 0)),
 			.depthTarget = &depthTarget,
 		};
+#ifndef HMOBILE_APPLE_TILE
 		if(next) {
             passDesc.enableLocalRead=true;
             passDesc.inputAttachments=inputs;
         }
+#else
+        // Native Metal framebuffer fetch uses color attributes on the same
+        // render encoder. No Vulkan input attachments or subpass transition.
+        (void)inputs;
+#endif
         rhi::CapabilityReport support{};
         support.tileLocalRead = m_bindings.localReadSupported;
         RenderScope scope(*context.commandBuffer, passDesc,support);
@@ -299,7 +309,9 @@ namespace demo
 		scope.phase([&](rhi::RenderEncoder& encoder) { drawPhase(encoder, true); });
 		if(next) scope.phase([&](rhi::RenderEncoder& enc){
             if (countFragments) enc.endFragmentInvocations();
+#ifndef HMOBILE_APPLE_TILE
             enc.nextLocalPhase(context.phaseTimingPool, context.phaseTimingBase + context.passIndex);
+#endif
             if (countFragments) enc.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex + 1);
             next->recordLocal(context, enc);
             if (countFragments) enc.endFragmentInvocations();

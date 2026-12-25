@@ -159,6 +159,9 @@ namespace demo
 				upscaleDesc.output = frameTargets->temporal.sceneColorHistoryWriteImage;
 				upscaleDesc.inputWidth = renderExtent.width;
 				upscaleDesc.inputHeight = renderExtent.height;
+				const auto active = options.activeExtent(renderExtent);
+				upscaleDesc.contentWidth = active.width;
+				upscaleDesc.contentHeight = active.height;
 				upscaleDesc.outputWidth = displayExtent.width;
 				upscaleDesc.outputHeight = displayExtent.height;
 				// Reversed-Z Metal projection has clip.w = -view.z, so adding jitterNdc to
@@ -167,8 +170,8 @@ namespace demo
 				//   X: -jitterNdc.x * W/2  (no Y flip)  -> negate
 				//   Y: +jitterNdc.y * H/2  (NDC->fb Y flip cancels the -) -> keep sign
 				// currentJitterUv = jitterNdc * 0.5.
-				upscaleDesc.jitterX = -taa.currentJitterUvX * static_cast<float>(renderExtent.width);
-				upscaleDesc.jitterY = taa.currentJitterUvY * static_cast<float>(renderExtent.height);
+				upscaleDesc.jitterX = -taa.currentJitterUvX * static_cast<float>(active.width);
+				upscaleDesc.jitterY = taa.currentJitterUvY * static_cast<float>(active.height);
 				upscaleDesc.depthReversed = true;
 				upscaleDesc.resetHistory = !taa.metalFxHistoryValid;
 				context.commandBuffer->beginEvent("MetalFXTemporalUpscale");

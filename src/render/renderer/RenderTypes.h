@@ -111,6 +111,13 @@ namespace demo
 		bool taaPreventFlicker{true};   // Lottes 亮度差抗闪烁（高光 firefly 残余闪烁需要，可在 ImGui 关闭对比）
 		bool taaCatmullRom{true};       // Catmull-Rom 5-tap 历史采样
 		float renderScale{1.0f};
+		float contentRatio{1.f};
+		[[nodiscard]] rhi::Extent2D activeExtent(rhi::Extent2D allocation) const
+		{
+			if (!(contentRatio > 0.f && contentRatio < 1.f)) return allocation;
+			return {uint32_t(allocation.width * contentRatio + 0.5f),
+			        uint32_t(allocation.height * contentRatio + 0.5f)};
+		}
 		float exposureTargetLuminance{0.18f};
 		float minAutoExposure{0.25f};
 		float maxAutoExposure{4.0f};
@@ -562,6 +569,7 @@ namespace demo
 		std::vector<double> cpuPassDurationsMs;
 		std::vector<double> gpuPassDurationsMs;
 		bool gpuValid{false};
+		double gpuSpanMs{}; // First to last available pass timestamp, excluding presentation.
 	};
 
 	struct GPUCullOverlayObject

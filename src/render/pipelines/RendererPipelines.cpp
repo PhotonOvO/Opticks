@@ -385,7 +385,11 @@ namespace demo
 
 	void buildGBufferPipelines(rhi::Device& device, const RasterPipelineInputs& inputs, PipelineResources& outPipelines)
 	{
+#ifdef HMOBILE_APPLE_TILE
+		constexpr uint32_t kGBufferColorTargetCount = 4u;
+#else
 		constexpr uint32_t kGBufferColorTargetCount = 3u;
+#endif
 		const auto mdiDrawIndexRootBindings = mdiRootBindings(inputs.backend);
 		const uint32_t* gbufferSpirvCode = shader_gbuffer_slang;
 		const size_t gbufferSpirvSize = std::size(shader_gbuffer_slang) * sizeof(uint32_t);
@@ -435,6 +439,9 @@ namespace demo
 		// No blending for GBuffer
 		const std::array<rhi::BlendAttachmentState, kGBufferColorTargetCount> gbufferBlendStates{
 			{
+#ifdef HMOBILE_APPLE_TILE
+				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
+#endif
 				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
 				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
 				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
@@ -446,6 +453,9 @@ namespace demo
 			inputs.colorFormats[0],
 			inputs.colorFormats[1],
 			inputs.colorFormats[2],
+#ifdef HMOBILE_APPLE_TILE
+			inputs.hdr,
+#endif
 		};
 
 		// Specialization constant for alpha test (uint32_t = 4 bytes)

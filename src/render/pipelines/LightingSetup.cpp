@@ -545,7 +545,7 @@ namespace demo
 #endif
 		const auto viewOr = [](rhi::TextureViewHandle h, rhi::TextureViewHandle fb) { return h.isNull() ? fb : h; };
 
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
         // Local attachments are discarded. They cannot back sampled slots in later passes.
         const auto fallbackColor = m_lightingFeature.iblResources.getDFGLUTView();
         if (fallbackColor.isNull()) throw std::runtime_error("Missing resident lighting placeholder");
@@ -556,7 +556,11 @@ namespace demo
 		std::array<rhi::TextureViewHandle, kLightPassTextureCount> texViews{};
 		for (uint32_t i = 0; i < kPackedGBufferTargetCount; ++i)
 		{
+#ifdef HMOBILE_APPLE_TILE
+			texViews[i] = fallbackColor;
+#else
 			texViews[i] = m_data.m_frameTargets.surface.gbufferViews[i];
+#endif
 		}
 		texViews[kLightPassDepthTextureIndex] = m_data.m_frameTargets.surface.sceneDepthView;
 		texViews[kLightPassSceneColorHdrIndex] = m_data.m_frameTargets.surface.sceneColorHdrView;

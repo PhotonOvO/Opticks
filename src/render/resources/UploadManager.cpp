@@ -214,12 +214,13 @@ rhi::SubmissionToken UploadManager::executeOn(
 
 rhi::SubmissionToken UploadManager::stageAndExecuteTransfer(
   std::span<const std::byte> data,
-  const std::function<void(rhi::CommandBuffer&, const StagingSlice&)>& record)
+  const std::function<void(rhi::CommandBuffer&, const StagingSlice&)>& record,
+  bool graphicsOnly)
 {
   require(!data.empty(), "UploadManager staging requires data");
   require(static_cast<bool>(record),
           "UploadManager staging requires a recording callback");
-  Channel& channel = m_transfer.queue != nullptr ? m_transfer : m_graphics;
+  Channel& channel = !graphicsOnly && m_transfer.queue != nullptr ? m_transfer : m_graphics;
   Slot& slot = prepareSlot(channel);
   ensureStagingCapacity(slot, data.size());
   std::memcpy(slot.stagingMapped, data.data(), data.size());

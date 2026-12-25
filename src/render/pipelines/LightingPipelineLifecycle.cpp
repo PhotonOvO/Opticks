@@ -110,6 +110,19 @@ namespace demo
             if (tileLighting)
                 desc.local={rhi::LocalPhase::lighting,m_targets.getSceneDepthFormat(),colorFormat,m_targets.getEmissiveFormat()};
 #endif
+#ifdef HMOBILE_APPLE_TILE
+			const auto gbuffer = m_targets.getGBufferFormats();
+			const std::array tileFormats{gbuffer[0], gbuffer[1], gbuffer[2], colorFormat};
+			std::array<rhi::BlendAttachmentState,4> tileBlend{};
+			if (std::strcmp(fragmentEntry, "fragmentHdrMain") == 0)
+			{
+				for (auto& state : tileBlend) state.colorWriteMask = rhi::ColorComponentFlags::none;
+				tileBlend[3].colorWriteMask = rhi::ColorComponentFlags::all;
+				desc.blendStates = tileBlend;
+				desc.renderingInfo.colorFormats = tileFormats;
+				desc.renderingInfo.depthFormat = m_targets.getSceneDepthFormat();
+			}
+#endif
             desc.rasterState.topology = rhi::PrimitiveTopology::triangleList;
 			desc.rasterState.cullMode = rhi::CullMode::none;
 			desc.rasterState.frontFace = rhi::FrontFace::counterClockwise;

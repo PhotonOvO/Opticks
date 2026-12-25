@@ -132,6 +132,8 @@ public:
     return {output.atlas.parity, output.isValid()};
   }
   [[nodiscard]] FlaxGIDebugSnapshot getDebugSnapshot() const { return m_debugSnapshot; }
+  [[nodiscard]] bool hardwareTraceEncoded() const noexcept { return m_debugSnapshot.hardwareTraceEncoded; }
+  void clearTraceMarker() noexcept { m_debugSnapshot.hardwareTraceEncoded = false; }
   [[nodiscard]] FlaxGIDebugViewSet getDebugViewSet() const;
 
 private:

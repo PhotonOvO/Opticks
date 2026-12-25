@@ -135,6 +135,12 @@ namespace demo
 
 	void PipelineLifecycle::updateIndirectLightingDescriptors(uint32_t frameIndex)
 	{
+#ifdef HMOBILE_APPLE_TILE
+		// No screen-space passes or RT surface-history capture in this graph.
+		// The memoryless MRTs cannot be placed in sampled argument tables.
+		(void)frameIndex;
+		return;
+#endif
 		if (m_data.m_frameTargets.surface.sceneDepthView.isNull() || m_data.m_frameTargets.surface.gbufferViews[1].isNull())
 		{
 			if (m_screenSpaceFeature.targets.selected.any())

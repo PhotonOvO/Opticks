@@ -31,6 +31,11 @@ namespace demo
 	RendererCreateResult RendererFactory::create(RendererType type, rhi::BackendType backend, ScreenFeatures features)
 	{
 		const auto expected = rendererFor(backend);
+#ifdef HMOBILE_APPLE_TILE
+		if (type == RendererType::automatic) type = RendererType::hmobile;
+		if (type != RendererType::hmobile)
+			return {nullptr, "This tile-specialized iOS build requires HMobile"};
+#endif
 		if (type == RendererType::automatic) type = expected;
 		if (!supportsBackend(type, backend))
 			return {nullptr, std::string(rendererName(type)) + " cannot use backend " + rhi::toString(backend)};

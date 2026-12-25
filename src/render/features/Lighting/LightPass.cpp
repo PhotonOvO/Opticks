@@ -102,7 +102,7 @@ namespace demo
 	}
     void LightPass::recordLighting(const PassContext& context,rhi::RenderEncoder* enc) const
     {
-        const auto extent=context.params->frameTargets->surface.sceneDepthExtent;
+        const auto extent=context.params->debugOptions.activeExtent(context.params->frameTargets->surface.sceneDepthExtent);
         enc->setViewport(rhi::Viewport{
 			0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f
 		});

@@ -1,5 +1,8 @@
 #pragma once
 #include "../frame/FrameSetup.h"
+#ifdef HMOBILE_APPLE_TILE
+#include "../features/TileDeferred/TileDeferredFeature.h"
+#endif
 
 namespace demo
 {
@@ -7,8 +10,7 @@ namespace demo
 	{
 		explicit HMobilePipeline(ScreenFeatures features)
 		{
-			// Keep the mobile working set small. The three scrolling grids share
-			// the 128-probe budget, including on a camera cut.
+			// All scrolling grids share one update budget, including on camera cuts.
 			auto& gi = m_radianceCacheFeature.ddgiConfig;
 			gi.enabled = false;
 			gi.enableGlobalSurfaceAtlas = false;
@@ -20,6 +22,9 @@ namespace demo
 			gi.raysPerProbe = 64;
 			gi.probeHistoryWeight = 0.75f;
 			gi.probeClassificationFrequency = 1;
+#ifdef HMOBILE_APPLE_TILE
+			features.gtao = features.ssr = false;
+#endif
 			connectScreenFeatures(features, m_screenSpaceFeature, m_postProcessFeature);
 		}
 
@@ -66,6 +71,18 @@ namespace demo
 		}
 
 	private:
+#ifdef HMOBILE_APPLE_TILE
+		TileDeferredFeature tile;
+		void tiled(PassExecutor& graph)
+		{
+			tile.schedule(graph, m_surfaceFeature.localSurface(), m_lightingFeature.localRead());
+			m_surfaceFeature.scheduleVelocity(graph);
+			m_surfaceFeature.scheduleForward(graph);
+			m_reconstructionFeature.scheduleTemporal(graph);
+			m_postProcessFeature.scheduleBloom(graph);
+			m_postProcessFeature.scheduleComposite(graph);
+		}
+#endif
 		void raster(PassExecutor& graph)
 		{
 			m_surfaceFeature.scheduleDepth(graph);
@@ -74,6 +91,9 @@ namespace demo
 			m_lightingFeature.scheduleClusters(graph);
 			m_radianceCacheFeature.scheduleProbes(graph);
 			m_shadowFeature.schedule(graph);
+#ifdef HMOBILE_APPLE_TILE
+			return tiled(graph);
+#endif
 			m_surfaceFeature.scheduleGBuffer(graph);
 			m_screenSpaceFeature.scheduleGtao(graph);
 			m_screenSpaceFeature.scheduleSsr(graph);
@@ -94,6 +114,9 @@ namespace demo
 			m_lightingFeature.scheduleClusters(graph);
 			m_radianceCacheFeature.scheduleProbes(graph);
 			m_shadowFeature.schedule(graph);
+#ifdef HMOBILE_APPLE_TILE
+			return tiled(graph);
+#endif
 			m_surfaceFeature.scheduleGBuffer(graph);
 			m_screenSpaceFeature.scheduleGtao(graph);
 			m_screenSpaceFeature.scheduleSsr(graph);

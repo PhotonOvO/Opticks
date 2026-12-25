@@ -1835,6 +1835,14 @@ void FlaxDDGIPass::execute(const PassContext& context) const
   const bool updateIrradianceRequested = shouldExecuteFlaxGIStage(
     FlaxGIDebugStage::updateIrradiance, stopAfterStage);
 
+#ifdef HMOBILE_APPLE_TILE
+  // A preceding graphics submission may have copied new shading records and
+  // refitted the TLAS. Metal 4 needs queue visibility at the consuming encoder.
+  if (hardware)
+    cmd.barrier(rhi::StageFlags::transfer | rhi::StageFlags::accelerationStructureBuild,
+                rhi::StageFlags::compute,
+                rhi::HazardFlags::bufferWrites | rhi::HazardFlags::accelerationStructure);
+#endif
   rhi::ComputeEncoder* updateEncoder = cmd.beginComputePass();
   uint32_t updateOrdinal = 0u;
   for(uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex)

@@ -196,7 +196,20 @@ struct GBufferOutput
     float4 gbuffer0 : SV_Target0;
     float4 gbuffer1 : SV_Target1;
     float4 gbuffer2 : SV_Target2;
+#ifdef HMOBILE_APPLE_TILE
+    float4 tileDepth : SV_Target3;
+#endif
 };
+
+#ifdef HMOBILE_APPLE_TILE
+// The fourth attachment becomes HDR during lighting. Three exact 8-bit
+// chunks survive the FP16 round trip without losing reverse-Z precision.
+float4 encodeTileDepth(float depth)
+{
+    uint bits = asuint(depth);
+    return float4(bits & 255u, (bits >> 8) & 255u, (bits >> 16) & 255u, bits >> 24);
+}
+#endif
 
 [shader("fragment")]
 GBufferOutput fragmentMain(
@@ -285,6 +298,9 @@ GBufferOutput fragmentMain(
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, 0.0);
+#ifdef HMOBILE_APPLE_TILE
+    output.tileDepth = encodeTileDepth(input.position.z);
+#endif
     return output;
 }
 
@@ -360,6 +376,9 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, 0.0);
+#ifdef HMOBILE_APPLE_TILE
+    output.tileDepth = encodeTileDepth(input.position.z);
+#endif
     return output;
 }
 

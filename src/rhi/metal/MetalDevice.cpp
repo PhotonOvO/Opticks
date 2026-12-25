@@ -1483,6 +1483,15 @@ TextureHandle MetalDevice::encodeTemporalUpscale(
   m_temporalUpscaler.resize(desc.inputWidth, desc.inputHeight,
                             desc.outputWidth, desc.outputHeight, desc.depthReversed,
                             depth->nativeTexture->pixelFormat());
+  if (!m_temporalUpscaler.setContentExtent(desc.contentWidth ? desc.contentWidth : desc.inputWidth,
+                                           desc.contentHeight ? desc.contentHeight : desc.inputHeight))
+  {
+#ifdef HMOBILE_APPLE_TILE
+    throw std::runtime_error("MetalFX failed to create scaler or rejected the active render extent");
+#else
+    return {};
+#endif
+  }
 
   // Prefer an external output (e.g. the TAA history texture the post chain already
   // reads); otherwise the backend owns and registers a display-res output.

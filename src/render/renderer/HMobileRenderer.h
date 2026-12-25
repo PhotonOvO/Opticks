@@ -67,13 +67,43 @@ namespace demo
 				if (common.renderScale) options.renderScale = *common.renderScale;
 				if (common.taa) options.enableTAA = *common.taa;
 				if (common.bloom) options.enableBloom = *common.bloom;
+				const auto* config = std::get_if<HMobileSettings>(&m_settings->pipeline);
+				if (config && config->sustainedTier)
+				{
+					options.renderScale = common.renderScale.value_or(0.67f);
+					options.enableTAA = common.taa.value_or(true);
+					options.enablePostProcessing = true;
+					options.upscalingMode = config->metalFX ? 3 : (options.enableTAA ? 1 : 2);
+					options.contentRatio = config->dynamicResolution
+						? hmobileContentRatio(*config->sustainedTier, options.renderScale) : 1.f;
+					options.enableGPUOcclusionCulling = false;
+					options.enableGPUMeshletOcclusionCulling = false;
+					options.frameGeneration = false;
+					options.enableGPUFrustumCulling = true;
+					options.enableAO = options.enableSSR = false;
+					options.enableBloom = common.bloom.value_or(false);
+					options.taaCatmullRom = false;
+				}
 			}
 			m_frame.m_lifeOps.selectGraph(m_frame.m_rays ? RenderPath::hybridRT : RenderPath::raster);
 			m_frame.m_giOps.prepareLightingFrame();
 			auto& surface = m_pipeline.m_surfaceFeature.gbufferPass;
 			if (surface) surface->tvb2Triangles = 0;
+			m_pipeline.m_radianceCacheFeature.clearTraceMarker();
 			output.recorded = m_frame.m_frameOps.render(m_frame.m_lifeOps, *input.params,
 			                                             m_settings ? &options : nullptr, &output);
+			if (output.recorded && m_settings)
+				output.renderExtent = options.activeExtent(output.renderExtent);
+			if (output.recorded && m_frame.m_rays)
+			{
+				output.metalFXWritten = m_pipeline.m_reconstructionFeature.history.frame.metalFxWritten;
+				output.probeTraceEncoded = m_pipeline.m_radianceCacheFeature.hardwareTraceEncoded();
+				const auto& stats = m_frame.m_rays->scene.lastUpdate;
+				output.rtRevision = stats.revision;
+				output.tlasBuilds = stats.tlasBuilds;
+				output.tlasRefits = stats.tlasUpdates;
+				output.rtInstanceBytes = stats.instanceUploadBytes;
+			}
 			if (surface && output.recorded) output.tvb2Triangles = surface->tvb2Triangles;
 			m_display.publishSubmittedOutput(output);
 		}
@@ -96,6 +126,13 @@ namespace demo
 			// The full-resolution ray passes suppress probe updates. Use the
 			// probe path only when none of those explicit overrides is active.
 			if (config->probeMultiBounce) gi.hardwareProbeMultiBounce = *config->probeMultiBounce;
+			if (config->sustainedTier)
+			{
+				const auto budget = hmobileBudget(*config->sustainedTier);
+				gi.maxUpdatedProbesPerFrame = budget.probes;
+				gi.probeHistoryWeight = budget.history;
+				gi.hardwareProbeMultiBounce = budget.multiBounce && config->probeMultiBounce.value_or(true);
+			}
 			if (config->probeGI) m_probeGI = *config->probeGI;
 			gi.enabled = gi.flaxGIHardwareRayTracing = m_probeGI && m_frame.m_rays
 				&& !gi.rtgiEnabled && !gi.rtaoEnabled && !gi.hybridRTDirectLightingEnabled;

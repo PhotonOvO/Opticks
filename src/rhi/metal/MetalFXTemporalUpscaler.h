@@ -27,6 +27,7 @@ public:
   void shutdown();
 
   [[nodiscard]] bool supported() const noexcept { return m_supported; }
+  [[nodiscard]] bool setContentExtent(uint32_t width, uint32_t height);
 
   // (Re)create the scaler and the display-resolution output texture. No-op when
   // the dimensions and depth format are unchanged. Zero dimensions are ignored (pre-layout).

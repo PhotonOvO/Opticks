@@ -40,7 +40,8 @@ public:
   rhi::SubmissionToken executeTransfer(const std::function<void(rhi::CommandBuffer&)>& record);
   rhi::SubmissionToken stageAndExecuteTransfer(
     std::span<const std::byte> data,
-    const std::function<void(rhi::CommandBuffer&, const StagingSlice&)>& record);
+    const std::function<void(rhi::CommandBuffer&, const StagingSlice&)>& record,
+    bool graphicsOnly = false);
   void flush(bool waitForCompletion);
 
   [[nodiscard]] rhi::QueueClass transferExecutionQueueClass() const noexcept;

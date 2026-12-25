@@ -290,7 +290,10 @@ namespace demo
 			| rhi::TextureUsageFlags::sampled
 			| rhi::TextureUsageFlags::transferSrc
 			| rhi::TextureUsageFlags::transferDst;
-#ifdef MGIP_TILE_DEFERRED
+#ifdef HMOBILE_APPLE_TILE
+        constexpr auto gbufferTargetUsage = rhi::TextureUsageFlags::colorAttachment;
+        const uint32_t activeColors = numColor;
+#elif defined(MGIP_TILE_DEFERRED)
         constexpr auto gbufferTargetUsage = rhi::TextureUsageFlags::colorAttachment
             | rhi::TextureUsageFlags::inputAttachment;
         const uint32_t activeColors = numColor;
@@ -312,7 +315,7 @@ namespace demo
 				                m_createInfo.sampleCount,
 				                1,
 				                imageName.c_str());
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
             imageInfo.memoryUsage = rhi::MemoryUsage::transientAttachment;
 #endif
 			m_resources.colorImages[c].image = createImage(imageInfo);
@@ -548,6 +551,7 @@ namespace demo
 			}
 		}
 
+#ifndef HMOBILE_APPLE_TILE
 		// GBuffer render passes clear every attachment before first use. Only establish
 		// the initial state here; avoiding transfer-destination/storage usage keeps these
 		// private render targets eligible for Metal bandwidth compression.
@@ -565,6 +569,7 @@ namespace demo
 			cmdBuffer.resourceBarrier(std::span{&barrier, 1}, {});
 		}
 
+#endif
 		// Initialize output texture layout
 		const rhi::TextureSubresourceRange outputRange{
 			.aspect = rhi::TextureAspect::color, .levelCount = 1, .layerCount = 1

@@ -29,6 +29,9 @@ if(POLICY CMP0184 AND CMAKE_HOST_WIN32)
 endif()
 
 project(Opticks VERSION 1.0 LANGUAGES C CXX)
+if(DEMO_PLATFORM_IOS)
+  option(HMOBILE_APPLE_TILE "Specialize this iOS build for HMobile probe-only tile lighting" OFF)
+endif()
 
 option(BUILD_TESTING "Build test targets" OFF)
 include(CTest)
@@ -531,6 +534,9 @@ if(USE_SLANG)
       "${SHADER_OUTPUT_DIR}/MetalShaderCatalog.h")
     set(DEMO_METAL_ICB_VARIANT_CATALOG
       "${SHADER_OUTPUT_DIR}/MetalShaderICBVariantCatalog.h")
+    if(DEMO_PLATFORM_IOS AND HMOBILE_APPLE_TILE)
+      set(hmobile_tile_flag "-DHMOBILE_APPLE_TILE=1")
+    endif()
     compile_slang_metal(
       "${SHADER_SLANG_FILES}"
       "${SHADER_OUTPUT_DIR}"
@@ -540,7 +546,7 @@ if(USE_SLANG)
         "${DEMO_METAL_ICB_VARIANT_CATALOG}"
       METAL_TOOLCHAIN "${DEMO_METAL_TOOLCHAIN_IDENTIFIER}"
       METAL_SDK "${DEMO_METAL_SDK}"
-      EXTRA_FLAGS "-I${CMAKE_CURRENT_LIST_DIR}"
+      EXTRA_FLAGS "-I${CMAKE_CURRENT_LIST_DIR}" ${hmobile_tile_flag}
       ICB_VARIANT_SHADERS
         "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.depth_prepass.slang"
         "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.gbuffer.slang"
@@ -1315,6 +1321,9 @@ endif()
 if(DEMO_PLATFORM_IOS)
   target_compile_definitions(opticks_gltf_source PUBLIC DEMO_PLATFORM_IOS=1)
   target_compile_definitions(opticks_rendering PUBLIC DEMO_PLATFORM_IOS=1)
+  if(HMOBILE_APPLE_TILE)
+    target_compile_definitions(opticks_rendering PUBLIC HMOBILE_APPLE_TILE=1)
+  endif()
 endif()
 if(APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_ENABLE_VULKAN)
   target_compile_definitions(opticks_rendering PUBLIC DEMO_DEFAULT_RHI_METAL=1)
@@ -1417,6 +1426,53 @@ if(ANDROID)
   target_link_libraries(opticks_renderer PUBLIC android nativewindow log native_app_glue)
 else()
   target_link_libraries(opticks_renderer PUBLIC SDL3::SDL3)
+endif()
+
+if(DEMO_PLATFORM_IOS AND DEMO_ENABLE_METAL4)
+  set(HMOBILE_SCENE_DIR "" CACHE PATH "Dedicated directory containing only the benchmark scene and dependencies")
+  set(HMOBILE_SCENE "Sponza.gltf" CACHE STRING "Scene filename relative to HMOBILE_SCENE_DIR")
+  set(HMOBILE_SCALE "0.67" CACHE STRING "Fixed internal resolution scale for the soak run")
+  option(HMOBILE_METALFX "Use MetalFX temporal reconstruction in HMobileSoak" OFF)
+  option(HMOBILE_DYNAMIC "Adapt active resolution inside fixed-size attachments" OFF)
+  set(HMOBILE_MOTION_NODE "-1" CACHE STRING "Animate one non-emissive scene node, -1 disables motion")
+  if(HMOBILE_SCENE_DIR)
+    if(NOT DEMO_RTGI_KERNEL_AVAILABLE)
+      message(FATAL_ERROR "HMobileSoak requires DXC and Metal Shader Converter for hardware DDGI")
+    endif()
+    if(NOT HMOBILE_MOTION_NODE MATCHES "^(-1|0|[1-9][0-9]*)$")
+      message(FATAL_ERROR "HMOBILE_MOTION_NODE must be -1 or a non-negative index")
+    endif()
+    if(HMOBILE_DYNAMIC AND NOT (HMOBILE_APPLE_TILE AND HMOBILE_METALFX))
+      message(FATAL_ERROR "HMOBILE_DYNAMIC requires HMOBILE_APPLE_TILE and HMOBILE_METALFX")
+    endif()
+    cmake_path(IS_PREFIX HMOBILE_SCENE_DIR "${CMAKE_BINARY_DIR}" NORMALIZE scene_contains_build)
+    if(scene_contains_build OR NOT IS_DIRECTORY "${HMOBILE_SCENE_DIR}")
+      message(FATAL_ERROR "Use a separate asset directory outside the build tree")
+    endif()
+    if(NOT EXISTS "${HMOBILE_SCENE_DIR}/${HMOBILE_SCENE}" OR
+       NOT HMOBILE_SCALE MATCHES "^(0[.][0-9]+|1[.]0+)$" OR HMOBILE_SCALE LESS 0.55)
+      message(FATAL_ERROR "Check HMOBILE_SCENE_DIR, HMOBILE_SCENE and HMOBILE_SCALE (0.55 to 1.0)")
+    endif()
+    enable_language(OBJCXX)
+    add_executable(HMobileSoak MACOSX_BUNDLE platforms/ios/HMobileSoak.cpp platforms/ios/Probe.mm)
+    target_compile_definitions(HMobileSoak PRIVATE
+      HMOBILE_MOTION_NODE=${HMOBILE_MOTION_NODE}
+      HMOBILE_METALFX=$<BOOL:${HMOBILE_METALFX}> HMOBILE_DYNAMIC=$<BOOL:${HMOBILE_DYNAMIC}>)
+    target_link_libraries(HMobileSoak PRIVATE opticks_renderer "-framework UIKit" "-framework Metal" "-framework Foundation")
+    target_compile_definitions(HMobileSoak PRIVATE HMOBILE_SCENE="${HMOBILE_SCENE}" HMOBILE_SCALE=${HMOBILE_SCALE}f)
+    set_target_properties(HMobileSoak PROPERTIES
+      OBJCXX_STANDARD 20
+      MACOSX_BUNDLE_GUI_IDENTIFIER "org.opticks.HMobileSoak"
+      XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.opticks.HMobileSoak"
+      XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1"
+      XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES
+      XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE YES
+      XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchScreen_Generation YES
+      XCODE_ATTRIBUTE_INFOPLIST_KEY_UISupportedInterfaceOrientations "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight")
+    add_custom_command(TARGET HMobileSoak POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_directory "${HMOBILE_SCENE_DIR}"
+        "$<TARGET_BUNDLE_DIR:HMobileSoak>/Scene" VERBATIM)
+  endif()
 endif()
 
 if(WIN32)
@@ -1572,6 +1628,8 @@ if(BUILD_TESTING AND NOT ANDROID)
     set_tests_properties(metal4_readback PROPERTIES TIMEOUT 90 LABELS "metal4;gpu")
   endif()
 
+  add_executable(hmobile_sustained_tests tests/render/hmobile_sustained.cpp)
+  add_test(NAME hmobile_sustained COMMAND hmobile_sustained_tests)
   add_executable(runtime_gltf_source_tests tests/render/runtime_gltf_source.cpp)
   target_link_libraries(runtime_gltf_source_tests PRIVATE opticks_gltf_source)
   add_executable(runtime_scene_update_tests tests/render/runtime_scene_update.cpp)

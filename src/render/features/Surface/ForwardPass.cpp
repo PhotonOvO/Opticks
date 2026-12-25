@@ -55,7 +55,7 @@ namespace demo
 		}
 
 		const rhi::TextureViewHandle outputImageView = frameTargets->surface.sceneColorHdrView;
-		const rhi::Extent2D renderExtent = frameTargets->surface.sceneDepthExtent;
+		const auto renderExtent = context.params->debugOptions.activeExtent(frameTargets->surface.sceneDepthExtent);
 		if (outputImageView.isNull() || renderExtent.width == 0 || renderExtent.height == 0)
 		{
 			context.commandBuffer->endEvent();

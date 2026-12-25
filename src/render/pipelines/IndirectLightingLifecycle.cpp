@@ -67,9 +67,16 @@ namespace demo
 		const float rtgiScale = furnace
 			? 1.0f
 			: std::clamp(rtgiScaleSetting, 0.5f, 1.0f);
-		const auto change = m_targets.resize(m_submission.getRHIDevice(), sceneExtent, rtgiScale, upload, m_useHybridGraph);
+#ifdef HMOBILE_APPLE_TILE
+		// Probe tracing owns separate resources. Do not allocate full-resolution
+		// reflection, direct-light, denoising and surface-history targets.
+		constexpr bool fullScreenRays = false;
+#else
+		const bool fullScreenRays = m_useHybridGraph;
+#endif
+		const auto change = m_targets.resize(m_submission.getRHIDevice(), sceneExtent, rtgiScale, upload, fullScreenRays);
 		if (change == PersistentRenderTargets::Change::none) return false;
-		if (m_useHybridGraph)
+		if (fullScreenRays)
 		{
 			m_reconstructionFeature.history.resetDenoise();
 			const auto traceExtent = m_policy.targets.rtgiTraceExtent;

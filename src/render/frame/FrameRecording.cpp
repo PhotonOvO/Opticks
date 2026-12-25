@@ -506,7 +506,7 @@ namespace demo
 					     gpuParams.debugOptions.renderScale);
 				}
 			}
-			const rhi::Extent2D temporalExtent = m_sceneTargets.getSceneExtent();
+			const auto temporalExtent = gpuParams.debugOptions.activeExtent(m_sceneTargets.getSceneExtent());
 			if (m_policy.introSchedule.mode != IntroMode::Reference
 				&& gpuParams.debugOptions.enablePostProcessing
 				&& (gpuParams.debugOptions.enableTAA || m_reconstructionFeature.history.frame.metalFxTemporalActive)

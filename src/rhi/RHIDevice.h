@@ -201,6 +201,8 @@ namespace demo::rhi
 			float jitterY{0.0f};
 			bool depthReversed{true};
 			bool resetHistory{false};
+			uint32_t contentWidth{};
+			uint32_t contentHeight{};
 		};
 		virtual bool supportsTemporalUpscaling() const { return false; }
 		virtual TextureHandle encodeTemporalUpscale(CommandBuffer&, const TemporalUpscaleDesc&)

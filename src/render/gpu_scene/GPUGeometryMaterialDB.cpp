@@ -444,7 +444,7 @@ namespace demo
 			const uint32_t capacity = std::max<uint32_t>(m_instanceCount, 64u);
 			m_instanceShadingBuffer = device.createBuffer(rhi::BufferDesc{
 				.size = sizeof(RTInstanceShading) * static_cast<uint64_t>(capacity),
-				.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress,
+				.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress | rhi::BufferUsageFlags::transferDst,
 				.memoryUsage = rhi::MemoryUsage::cpuToGpu,
 				.allowGpuAddress = true,
 				.debugName = "GPUGeometryMaterialDB.InstanceShading",
