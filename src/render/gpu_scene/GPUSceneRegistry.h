@@ -28,7 +28,7 @@ namespace demo
 		uint32_t materialIndex{UINT32_MAX};
 		glm::mat4 transform{1.0f};
 		glm::vec4 boundsSphere{0.0f};
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 		glm::vec3 cullExtent{0.0f};
 #endif
 		uint32_t flags{0};

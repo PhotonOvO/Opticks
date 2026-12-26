@@ -32,6 +32,7 @@ namespace demo
 			{
 				lightPass->setBindings(LightPass::Bindings{
 					.lightPipeline = lightHdrPipeline,
+					.productionPipeline = productionPipeline,
 				});
 			}
 			if (skyboxPass != nullptr)
@@ -73,6 +74,8 @@ namespace demo
 		rhi::SamplerHandle iblLutSamplerHandle{};
 		std::array<rhi::ArgumentLayoutHandle, 2> lightPipelineArgumentLayouts{};
 		PipelineHandle lightHdrPipeline{};
+		PipelineHandle productionPipeline{};
+		static constexpr uint32_t productionVariant = 0x6110u;
 		PipelineHandle skyboxPipeline{};
 		PipelineHandle clusteredLightCullingPipeline{};
 		std::vector<shaderio::LightData> pointLights;
@@ -132,6 +135,9 @@ namespace demo
 		void buildLighting(const auto& create, rhi::TextureFormat hdr)
 		{
 			lightHdrPipeline = create("fragmentHdrMain", hdr, false, 0x6101u);
+#ifdef HMOBILE_APPLE_TILE
+			productionPipeline = create("fragmentHdrMain", hdr, false, productionVariant);
+#endif
 			skyboxPipeline = create("fragmentSkyboxMain", hdr, true, 0x6102u);
 		}
 
@@ -143,6 +149,7 @@ namespace demo
 			if (device && !clusteredLightCullingPipeline.isNull())
 				device->destroyPipeline(clusteredLightCullingPipeline);
 			clusteredLightCullingPipeline = {};
+			productionPipeline = {};
 			lightHdrPipeline = {};
 			skyboxPipeline = {};
 		}

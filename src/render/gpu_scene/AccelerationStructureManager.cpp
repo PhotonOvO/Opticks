@@ -173,6 +173,7 @@ namespace demo
 
 		for (const auto& rec : drawRecords)
 		{
+			if (rec.skinned) continue;
 			const MeshRecord* mesh = meshLookup(rec.meshHandle);
 			if (mesh == nullptr || mesh->indexCount < 3u || mesh->vertexCount == 0u)
 			{

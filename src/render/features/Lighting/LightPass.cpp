@@ -109,7 +109,13 @@ namespace demo
 		enc->setScissor(rhi::Rect2D{{0, 0}, extent});
 
 
-        const PipelineHandle lightPipeline = m_bindings.lightPipeline;
+        PipelineHandle lightPipeline = m_bindings.lightPipeline;
+#ifdef HMOBILE_APPLE_TILE
+        const auto& options = context.params->debugOptions;
+        if (options.productionLighting && !options.iblDebugMode && !options.showLightCoarseCullingHeatmap &&
+            !options.showClusteredLightingHeatmap && !options.ddgiDebugVisualize && !m_bindings.productionPipeline.isNull())
+            lightPipeline = m_bindings.productionPipeline;
+#endif
 		if (lightPipeline.isNull()) return;
 
 		enc->setPipeline(lightPipeline);

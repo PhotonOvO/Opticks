@@ -491,7 +491,7 @@ function(compile_slang_metal SHADER_FILES OUTPUT_DIR)
           "${_shader}"
         COMMAND /usr/bin/xcrun --sdk "${METAL_SHADER_METAL_SDK}" --toolchain
           "${METAL_SHADER_METAL_TOOLCHAIN}" metal
-          -std=metal4.0
+          ${DEMO_METAL_TARGET_FLAGS} -std=metal4.0
           "-fmodules-cache-path=${OUTPUT_DIR}/metal-module-cache"
           -c "${_icb_metal_source}"
           -o "${_icb_air_file}"
@@ -521,7 +521,7 @@ function(compile_slang_metal SHADER_FILES OUTPUT_DIR)
         "${_shader}"
       COMMAND /usr/bin/xcrun --sdk "${METAL_SHADER_METAL_SDK}" --toolchain
         "${METAL_SHADER_METAL_TOOLCHAIN}" metal
-        -std=metal4.0
+        ${DEMO_METAL_TARGET_FLAGS} -std=metal4.0
         "-fmodules-cache-path=${OUTPUT_DIR}/metal-module-cache"
         -c "${_metal_source}"
         -o "${_air_file}"
@@ -637,7 +637,7 @@ function(compile_slang_metal_embedded SOURCE_FILE OUTPUT_DIR)
         "${SOURCE_FILE}"
       COMMAND /usr/bin/xcrun --sdk "${EMBEDDED_METAL_METAL_SDK}" --toolchain
         "${EMBEDDED_METAL_METAL_TOOLCHAIN}" metal
-        -std=metal4.0
+        ${DEMO_METAL_TARGET_FLAGS} -std=metal4.0
         "-fmodules-cache-path=${OUTPUT_DIR}/metal-module-cache"
         -c "${_metal_source}"
         -o "${_air_file}")
@@ -850,7 +850,7 @@ function(compile_slang_metal_rt_kernel)
       set(_source "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/rt_kernel_compile.c")
       add_custom_command(OUTPUT "${_kernel_tool}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/host"
-        COMMAND xcrun --sdk macosx clang -O2 "-I${MGIP_METALIRCONVERTER_INCLUDE_DIR}"
+        COMMAND "${CMAKE_COMMAND}" -E env --unset=IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -O2 "-I${MGIP_METALIRCONVERTER_INCLUDE_DIR}"
           "${_source}" "${MGIP_METALIRCONVERTER_LIB}" "-Wl,-rpath,${_msc_dir}" -o "${_kernel_tool}"
         DEPENDS "${_source}" "${MGIP_METALIRCONVERTER_LIB}" VERBATIM)
       add_custom_target(mgip_rt_kernel_compile DEPENDS "${_kernel_tool}")

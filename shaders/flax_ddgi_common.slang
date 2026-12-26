@@ -79,9 +79,36 @@ bool flaxPointOnEmissiveSource(
         && axisYDistance <= source.shapeAxisYAndHalfHeight.w + tolerance;
 }
 
+float4 flaxOriginAndSpacing(FlaxDDGIData ddgi, uint cascade)
+{
+#ifdef FLAX_TILE_LIGHTING_GRID
+    return lighting.light.ddgiFlaxOriginAndSpacing[cascade];
+#else
+    return ddgi.probesOriginAndSpacing[cascade];
+#endif
+}
+
+int4 flaxScrollOffsets(FlaxDDGIData ddgi, uint cascade)
+{
+#ifdef FLAX_TILE_LIGHTING_GRID
+    return lighting.light.ddgiFlaxScrollOffsets[cascade];
+#else
+    return ddgi.probesScrollOffsets[cascade];
+#endif
+}
+
+float4 flaxBlendOrigin(FlaxDDGIData ddgi, uint cascade)
+{
+#ifdef FLAX_TILE_LIGHTING_GRID
+    return lighting.light.ddgiFlaxBlendOrigin[cascade];
+#else
+    return ddgi.blendOrigin[cascade];
+#endif
+}
+
 float flaxProbeDistanceLimit(FlaxDDGIData ddgi, uint cascadeIndex)
 {
-    float spacing = max(ddgi.probesOriginAndSpacing[cascadeIndex].w, 0.0001f);
+    float spacing = max(flaxOriginAndSpacing(ddgi, cascadeIndex).w, 0.0001f);
     float cellDiagonal = length(float3(spacing, spacing, spacing));
     return max(min(ddgi.rayMaxDistance,
                    cellDiagonal * kFlaxDDGIDistanceHorizonScale), 0.0001f);
@@ -89,7 +116,7 @@ float flaxProbeDistanceLimit(FlaxDDGIData ddgi, uint cascadeIndex)
 
 float flaxProbeRayStartOffset(FlaxDDGIData ddgi, uint cascadeIndex)
 {
-    float spacing = max(ddgi.probesOriginAndSpacing[cascadeIndex].w, 0.0001f);
+    float spacing = max(flaxOriginAndSpacing(ddgi, cascadeIndex).w, 0.0001f);
     float voxelSize = max(ddgi.sdfBoundsMinAndVoxel.w, 0.0001f);
     // A sub-voxel offset avoids sampling the exact relocation boundary, while
     // the spacing cap prevents coarse SDFs from skipping a nearby thin wall.
@@ -139,7 +166,7 @@ float flaxDistanceHistoryWeight(
     if (probeState == kDDGIProbeStateActivated || !historyValid)
         return 0.0f;
 
-    float spacing = max(ddgi.probesOriginAndSpacing[cascadeIndex].w, 0.0001f);
+    float spacing = max(flaxOriginAndSpacing(ddgi, cascadeIndex).w, 0.0001f);
     float voxelSize = max(ddgi.sdfBoundsMinAndVoxel.w, 0.0001f);
     float historyRejectionThreshold = max(spacing * 0.25f, voxelSize * 2.0f);
     float disagreement = abs(currentMeanDistance - historyMeanDistance);
@@ -199,7 +226,10 @@ float3 flaxOctahedralDecode(float2 encoded)
 
 float2 flaxOctahedralEncode(float3 direction)
 {
+#ifndef FLAX_TILE_LIGHTING_GRID
     direction = normalize(direction);
+#endif
+    // Octahedral projection divides by L1, so a preceding L2 scale cancels.
     float l1 = abs(direction.x) + abs(direction.y) + abs(direction.z);
     float2 encoded = direction.xy / max(l1, 0.0001f);
     if (direction.z < 0.0f)
@@ -340,7 +370,7 @@ uint2 getProbeTexelCoords(FlaxDDGIData ddgi, uint cascadeIndex, uint probeIndex)
 
 uint getScrollingProbeIndex(FlaxDDGIData ddgi, uint cascadeIndex, uint3 probeCoords)
 {
-    int3 offset = int3(ddgi.probesCounts.xyz) + ddgi.probesScrollOffsets[cascadeIndex].xyz;
+    int3 offset = int3(ddgi.probesCounts.xyz) + flaxScrollOffsets(ddgi, cascadeIndex).xyz;
     uint3 scrolled = (probeCoords + uint3(offset)) % ddgi.probesCounts.xyz;
     return getProbeIndex(ddgi, scrolled);
 }
@@ -356,15 +386,15 @@ uint3 getLogicalProbeCoordsFromDataTexel(
         texelCoord.x % ddgi.probesCounts.x,
         texelCoord.x / ddgi.probesCounts.x,
         texelCoord.y % ddgi.probesCounts.z);
-    int3 logicalCoords = (scrolledCoords - ddgi.probesScrollOffsets[cascadeIndex].xyz) % counts;
+    int3 logicalCoords = (scrolledCoords - flaxScrollOffsets(ddgi, cascadeIndex).xyz) % counts;
     logicalCoords = (logicalCoords + counts) % counts;
     return uint3(logicalCoords);
 }
 
 float3 getProbeWorldPosition(FlaxDDGIData ddgi, uint cascadeIndex, uint3 probeCoords)
 {
-    float3 origin = ddgi.probesOriginAndSpacing[cascadeIndex].xyz;
-    float spacing = ddgi.probesOriginAndSpacing[cascadeIndex].w;
+    float3 origin = flaxOriginAndSpacing(ddgi, cascadeIndex).xyz;
+    float spacing = flaxOriginAndSpacing(ddgi, cascadeIndex).w;
     float3 gridOffset = spacing * float3(ddgi.probesCounts.xyz - 1) * 0.5f;
     return origin + float3(probeCoords) * spacing - gridOffset;
 }
@@ -393,9 +423,9 @@ uint decodeProbeState(float4 probeData)
     return kDDGIProbeStateActive;
 }
 
-float3 decodeProbePosition(FlaxDDGIData ddgi, float4 probeData, uint cascadeIndex, uint probeIndex, uint3 probeCoords)
+float3 decodeProbePosition(FlaxDDGIData ddgi, float4 probeData, uint cascadeIndex, uint3 probeCoords)
 {
-    float3 pos = probeData.xyz * ddgi.probesOriginAndSpacing[cascadeIndex].w;
+    float3 pos = probeData.xyz * flaxOriginAndSpacing(ddgi, cascadeIndex).w;
     return pos + getProbeWorldPosition(ddgi, cascadeIndex, probeCoords);
 }
 
@@ -420,10 +450,9 @@ bool fallbackCoordsValid(FlaxDDGIData ddgi, float3 data)
 
 // --- Texture UV helpers ---
 
-float2 getProbeUV(FlaxDDGIData ddgi, uint cascadeIndex, uint probeIndex,
+float2 probeUVFromTexel(FlaxDDGIData ddgi, uint2 coords,
                    float2 octahedralCoords, uint resolution)
 {
-    uint2 coords = getProbeTexelCoords(ddgi, cascadeIndex, probeIndex);
     float probeTexelSize = float(resolution + 2);
     float2 textureSize = float2(
         ddgi.probesCounts.x * ddgi.probesCounts.y * probeTexelSize,
@@ -432,6 +461,22 @@ float2 getProbeUV(FlaxDDGIData ddgi, uint cascadeIndex, uint probeIndex,
     uv += octahedralCoords * float2(resolution * 0.5f);
     return uv / textureSize;
 }
+
+float2 getProbeUV(FlaxDDGIData ddgi, uint cascadeIndex, uint probeIndex,
+                   float2 octahedralCoords, uint resolution)
+{
+    return probeUVFromTexel(ddgi, getProbeTexelCoords(ddgi, cascadeIndex, probeIndex),
+                            octahedralCoords, resolution);
+}
+
+#ifdef HMOBILE_APPLE_TILE
+// FlaxDDGIResources publishes scroll offsets in [0, counts). Each endpoint
+// therefore needs at most one wrap, even when the logical cell is clamped.
+uint3 wrapProbeCorner(uint3 p, uint3 counts)
+{
+    return p - uint3(p >= counts) * counts;
+}
+#endif
 
 // --- Cascade sampling (FGI-060) ---
 
@@ -458,7 +503,7 @@ float3 sampleFlaxDDGIIrradianceCascade(
     uint3 probeCountsEnd = ddgi.probesCounts.xyz - 1;
 
     // Get base probe coordinates from biased position
-    float3 probesOrigin = ddgi.probesOriginAndSpacing[cascadeIndex].xyz;
+    float3 probesOrigin = flaxOriginAndSpacing(ddgi, cascadeIndex).xyz;
     float3 probesExtent = probesSpacing * float3(ddgi.probesCounts.xyz - 1) * 0.5f;
 
     uint3 baseProbeCoords = uint3(clamp(
@@ -475,24 +520,67 @@ float3 sampleFlaxDDGIIrradianceCascade(
     float validTrilinearWeight = 0.0f;
     float inactiveTrilinearWeight = 0.0f;
     float2 surfaceNormalOct = flaxOctahedralEncode(worldNormal);
+#ifdef HMOBILE_APPLE_TILE
+    // The eight corners share two physical addresses per axis. Avoid
+    // flattening and dividing a linear probe index in the inner loop.
+    uint3 scroll = uint3(flaxScrollOffsets(ddgi, cascadeIndex).xyz);
+    uint3 lo = wrapProbeCorner(baseProbeCoords + scroll, ddgi.probesCounts.xyz);
+    uint3 hi = wrapProbeCorner(min(baseProbeCoords + 1u, probeCountsEnd) + scroll, ddgi.probesCounts.xyz);
+    uint3 atlasStride = uint3(1u, ddgi.probesCounts.x, 1u);
+    lo *= atlasStride;
+    hi *= atlasStride;
+#endif
 
+#ifdef FLAX_TILE_LIGHTING_GRID
+    // The distance atlas already stores normalized moments. Work in cell
+    // coordinates and scale the distance once, leaving the variance normalized.
+    float3 cellPosition = (biasedWorldPosition - baseProbeWorldPos) / probesSpacing;
+    float invLimit = rcp(flaxProbeDistanceLimit(ddgi, cascadeIndex));
+    float cellToAtlas = probesSpacing * invLimit;
+    float varianceFloor = 1.0e-6f * max(1.0f, invLimit * invLimit);
+    float2 invAtlas = rcp(float2(ddgi.probesCounts.x * ddgi.probesCounts.y,
+                                ddgi.probesCounts.z * ddgi.probesCounts.w));
+    float2 irrOffset = 0.5f + surfaceNormalOct * (0.5f * kDDGIProbeIrradianceResolution /
+                                                (kDDGIProbeIrradianceResolution + 2));
+    // Split the cell along its main diagonal. Adjacent tetrahedra agree on
+    // their shared face. Equal coordinates give the skipped corner zero weight.
+    float largest = max(max(biasAlpha.x, biasAlpha.y), biasAlpha.z);
+    float smallest = min(min(biasAlpha.x, biasAlpha.y), biasAlpha.z);
+    float middle = max(min(biasAlpha.x, biasAlpha.y), min(max(biasAlpha.x, biasAlpha.y), biasAlpha.z));
+    float4 weights = float4(1.0 - largest, largest - middle, middle - smallest, smallest);
+    for (uint i = 0; i < 4; i++)
+    {
+        float threshold = i == 1u ? largest : middle;
+        uint3 offset = i == 0u ? uint3(0) : (i == 3u ? uint3(1) : uint3(biasAlpha >= threshold));
+        float weight = weights[i];
+#else
     for (uint i = 0; i < 8; i++)
     {
         uint3 offset = uint3(i, i >> 1, i >> 2) & 1;
-        uint3 probeCoords = clamp(baseProbeCoords + offset, uint3(0,0,0), probeCountsEnd);
-        uint probeIndex = getScrollingProbeIndex(ddgi, cascadeIndex, probeCoords);
-
-        // Compute trilinear weight
         float3 w = float3(1,1,1) - abs(float3(offset) - biasAlpha);
         float weight = w.x * w.y * w.z;
+#endif
+        uint3 probeCoords = clamp(baseProbeCoords + offset, uint3(0,0,0), probeCountsEnd);
+#ifdef HMOBILE_APPLE_TILE
+        uint3 address = uint3(offset.x != 0u ? hi.x : lo.x,
+                              offset.y != 0u ? hi.y : lo.y,
+                              offset.z != 0u ? hi.z : lo.z);
+        uint2 texelCoord = uint2(address.x + address.y, address.z + cascadeIndex * ddgi.probesCounts.z);
+#else
+        uint probeIndex = getScrollingProbeIndex(ddgi, cascadeIndex, probeCoords);
+        uint2 texelCoord = getProbeTexelCoords(ddgi, cascadeIndex, probeIndex);
+#endif
 
         // Load probe data
-        uint2 texelCoord = getProbeTexelCoords(ddgi, cascadeIndex, probeIndex);
         float4 probeData = combinedTextureLoad(probesData, int3(texelCoord, 0));
         uint state = decodeProbeState(probeData);
 
-        float2 irrUV = getProbeUV(ddgi, cascadeIndex, probeIndex, surfaceNormalOct,
+#ifdef FLAX_TILE_LIGHTING_GRID
+        float2 irrUV = (float2(texelCoord) + irrOffset) * invAtlas;
+#else
+        float2 irrUV = probeUVFromTexel(ddgi, texelCoord, surfaceNormalOct,
                                   kDDGIProbeIrradianceResolution);
+#endif
         float4 encodedIrradiance = probesIrradiance.SampleLevel(irrUV, 0);
 
         // Activated/inactive probes have no directional payload. Defer fallback
@@ -508,14 +596,33 @@ float3 sampleFlaxDDGIIrradianceCascade(
         // The update pass stores a cosine-weighted radiance average. Its
         // hemispherical irradiance integral is pi times that average; using
         // 2*pi doubles all valid probe energy.
-        float3 irrSample = pow(max(encodedIrradiance.rgb, float3(0,0,0)),
-                               ddgi.irradianceGamma) * kFlaxDDGIPi;
+        float3 encoded = max(encodedIrradiance.rgb, float3(0,0,0));
+        float3 irrSample;
+#ifdef HMOBILE_APPLE_TILE
+        // Default probe encoding. Keep the general decoder for custom gamma.
+        if (ddgi.irradianceGamma == 5.0f)
+        {
+            float3 squared = encoded * encoded;
+            irrSample = squared * squared * encoded * kFlaxDDGIPi;
+        }
+        else
+#endif
+            irrSample = pow(encoded, ddgi.irradianceGamma) * kFlaxDDGIPi;
 
         // Decode real probe position and compute visibility
-        float3 probeWorldPos = decodeProbePosition(ddgi, probeData, cascadeIndex, probeIndex, probeCoords);
+#ifdef FLAX_TILE_LIGHTING_GRID
+        // Preserve clamping at the last probe and the original 0.1 mm guard.
+        float3 pointToProbe = float3(probeCoords - baseProbeCoords) + probeData.xyz - cellPosition;
+        float distSq = dot(pointToProbe, pointToProbe);
+        float distToProbe = sqrt(distSq) * cellToAtlas;
+        float minDist = 0.0001f / probesSpacing;
+        float3 pointToProbeDir = pointToProbe * rsqrt(max(distSq, minDist * minDist));
+#else
+        float3 probeWorldPos = decodeProbePosition(ddgi, probeData, cascadeIndex, probeCoords);
         float3 pointToProbe = probeWorldPos - biasedWorldPosition;
         float distToProbe = length(pointToProbe);
         float3 pointToProbeDir = pointToProbe / max(distToProbe, 0.0001f);
+#endif
         float3 probeToPointDir = -pointToProbeDir;
         float2 probeToPointOct = flaxOctahedralEncode(probeToPointDir);
 
@@ -528,7 +635,15 @@ float3 sampleFlaxDDGIIrradianceCascade(
         // The distance atlas stores normalized raw moments (E[d], E[d^2]),
         // not variance. Raw moments can be blended temporally without losing
         // the between-frame mean-shift term.
-        float2 probeUV = getProbeUV(ddgi, cascadeIndex, probeIndex,
+#ifdef FLAX_TILE_LIGHTING_GRID
+        float2 distanceOffset = 0.5f + probeToPointOct * (0.5f * kDDGIProbeDistanceResolution /
+                                                         (kDDGIProbeDistanceResolution + 2));
+        float2 probeUV = (float2(texelCoord) + distanceOffset) * invAtlas;
+        float2 distanceMoments = probesDistance.SampleLevel(probeUV, 0).xy;
+        float meanDistance = saturate(distanceMoments.x);
+        float secondMoment = max(distanceMoments.y, 0.0f);
+#else
+        float2 probeUV = probeUVFromTexel(ddgi, texelCoord,
                                      probeToPointOct, kDDGIProbeDistanceResolution);
         float2 distanceMoments = probesDistance.SampleLevel(probeUV, 0).xy;
         float distanceLimit = flaxProbeDistanceLimit(ddgi, cascadeIndex);
@@ -537,6 +652,7 @@ float3 sampleFlaxDDGIIrradianceCascade(
                            * distanceLimit * distanceLimit;
         float varianceFloor = max(distanceLimit * distanceLimit * 1.0e-6f,
                                   1.0e-6f);
+#endif
         float variance = max(secondMoment - meanDistance * meanDistance,
                              varianceFloor);
         float visibilityDelta = max(distToProbe - meanDistance, 0.0f);
@@ -620,10 +736,10 @@ float3 sampleFlaxDDGIIrradiance(
     // last frame's data when tracing a given level.
     for (uint c = uint(max(feedbackCascade, 0)); c < ddgi.probesCounts.w; c++)
     {
-        float spacing = ddgi.probesOriginAndSpacing[c].w;
+        float spacing = flaxOriginAndSpacing(ddgi, c).w;
         // Coverage and cross-cascade blending follow the continuous camera
         // origin. Probe lookup below remains anchored to the snapped grid.
-        float3 blendOrigin = ddgi.blendOrigin[c].xyz;
+        float3 blendOrigin = flaxBlendOrigin(ddgi, c).xyz;
         float3 extent = spacing * float3(ddgi.probesCounts.xyz - 1) * 0.5f;
         float3 edgeDistances = extent - abs(biasedPos - blendOrigin);
         if (any(edgeDistances < float3(0,0,0)))

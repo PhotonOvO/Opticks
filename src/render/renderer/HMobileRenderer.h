@@ -76,7 +76,7 @@ namespace demo
 					options.upscalingMode = config->metalFX ? 3 : (options.enableTAA ? 1 : 2);
 					options.contentRatio = config->dynamicResolution
 						? hmobileContentRatio(*config->sustainedTier, options.renderScale) : 1.f;
-					options.enableGPUOcclusionCulling = false;
+					options.enableGPUOcclusionCulling = config->opaqueHiZ;
 					options.enableGPUMeshletOcclusionCulling = false;
 					options.frameGeneration = false;
 					options.enableGPUFrustumCulling = true;
@@ -129,7 +129,8 @@ namespace demo
 			if (config->sustainedTier)
 			{
 				const auto budget = hmobileBudget(*config->sustainedTier);
-				gi.maxUpdatedProbesPerFrame = budget.probes;
+				gi.maxUpdatedProbesPerFrame = std::clamp(
+					config->probeUpdateCap.value_or(budget.probes), 1u, budget.probes);
 				gi.probeHistoryWeight = budget.history;
 				gi.hardwareProbeMultiBounce = budget.multiBounce && config->probeMultiBounce.value_or(true);
 			}

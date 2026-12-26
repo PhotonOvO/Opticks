@@ -48,7 +48,7 @@ bool isInsideFrustum(float3 center, float radius, float3 extent)
         float4 plane = gpuCullingUniforms.frustumPlanes[planeIndex];
         float distanceToPlane = dot(plane.xyz, center) + plane.w;
         float support = conservativeRadius;
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
         if(any(extent > 0.0))
             support = min(support, dot(abs(plane.xyz), extent) * 1.05 + 0.05);
 #endif
@@ -499,7 +499,7 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
                                         && gpuCullingUniforms.cullingControls.y > 0.5;
 
     float3 extent = float3(0.0);
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
     if(!useMeshletCulling)
         extent = asfloat(uint3(objectData._lodPadding0, objectData._lodPadding1, objectData._lodPadding2));
 #endif

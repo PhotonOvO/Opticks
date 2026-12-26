@@ -140,6 +140,11 @@ UploadManager::Slot& UploadManager::prepareSlot(Channel& channel)
   Slot& slot = channel.slots[channel.nextSlot];
   if(slot.submission.isValid())
     channel.queue->wait(slot.submission);
+  if(!slot.commandBuffer)
+  {
+    slot.commandBuffer = slot.allocator->createCommandBuffer();
+    require(slot.commandBuffer != nullptr, "Upload command buffer recreation failed");
+  }
   return slot;
 }
 
@@ -256,10 +261,17 @@ void UploadManager::flushChannel(Channel& channel, bool waitForCompletion)
 {
   if(channel.queue == nullptr || !waitForCompletion)
     return;
-  for(const Slot& slot : channel.slots)
+  for(Slot& slot : channel.slots)
   {
-    if(slot.submission.isValid())
-      channel.queue->wait(slot.submission);
+    if(!slot.submission.isValid()) continue;
+    channel.queue->wait(slot.submission);
+#ifdef HMOBILE_APPLE_TILE
+    // A drained upload slot can otherwise retain the BLAS build residency
+    // and staging data indefinitely when no further scene uploads occur.
+    slot.allocator->reset(slot.submission);
+    slot.submission = {};
+    slot.commandBuffer.reset();
+#endif
   }
 }
 

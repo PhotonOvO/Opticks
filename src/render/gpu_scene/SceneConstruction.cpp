@@ -108,7 +108,10 @@ namespace demo
 		}
 		const bool rtBuilt = m_rays->scene.rebuild(m_submission.getRHIDevice(), executeUpload, upload.drawRecords,
 			meshLookup, materialLookup, m_peerScene.getMeshPool().getSharedVertexBufferRHIHandle(),
-			m_peerScene.getMeshPool().getSharedIndexBufferRHIHandle(), views);
+			m_peerScene.getMeshPool().getSharedIndexBufferRHIHandle(), views, &m_peerScene.getMeshPool());
+#ifdef HMOBILE_APPLE_TILE
+		m_submission.m_runtime.uploadManager.flush(true);
+#endif
 		LOGI("[SceneRT] %s rebuilt=%d tlasID=%llu draws=%zu", logTag, rtBuilt ? 1 : 0,
 		     static_cast<unsigned long long>(m_rays->scene.asManager.getTlasGpuId(m_submission.getRHIDevice())),
 		     upload.drawRecords.size());

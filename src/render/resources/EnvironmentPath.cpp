@@ -34,6 +34,10 @@ std::filesystem::path demo::defaultEnvironmentPath()
     if (dladdr(&anchor, &info) && info.dli_fname)
     {
         auto local = std::filesystem::path(info.dli_fname).parent_path() / relative;
+#ifdef DEMO_PLATFORM_IOS
+        auto bundled = std::filesystem::path(info.dli_fname).parent_path() / "Environment/lilienstein_4k.ktx2";
+        if (std::filesystem::is_regular_file(bundled)) return bundled;
+#endif
         if (std::filesystem::is_regular_file(local)) return local;
     }
 #endif

@@ -69,6 +69,10 @@ Sampler2D inTexture[LMaterialTextureCapacity];
 
 [[vk::binding(LBindCamera, LSetScene)]]
 ConstantBuffer<CameraUniforms> camera;
+#if defined(DEMO_METAL) && defined(MGIP_GPU_SKINNING)
+// Keep the shared Metal geometry buffer slots aligned with the opaque pipelines.
+#include "skin_vertex.h"
+#endif
 
 [[vk::binding(LBindDrawModel, LSetDraw)]]
 ConstantBuffer<DrawUniforms> draw;
@@ -111,6 +115,9 @@ VertexOutputMdi vertexMdiMain(VertexInput input)
 #else
 VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INSTANCE_SEMANTIC)
 {
+#endif
+#if defined(DEMO_METAL) && defined(MGIP_GPU_SKINNING)
+    skinVertex(input.position, input.normal, input.tangent);
 #endif
     VertexOutputMdi output;
     const DrawUniformsStorage mdiDraw = drawData[drawIndex];

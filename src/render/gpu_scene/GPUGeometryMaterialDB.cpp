@@ -1,4 +1,5 @@
 #include "GPUGeometryMaterialDB.h"
+#include "MeshPool.h"
 #include <cmath>
 #include <bit>
 
@@ -50,8 +51,19 @@ namespace demo
 		}
 	} // namespace
 
+	rhi::BufferHandle GPUGeometryMaterialDB::getVertexArena() const noexcept
+	{
+		return m_sharedPool ? m_sharedPool->getSharedVertexBufferRHIHandle() : m_vertexArena;
+	}
+
+	rhi::BufferHandle GPUGeometryMaterialDB::getIndexArena() const noexcept
+	{
+		return m_sharedPool ? m_sharedPool->getSharedIndexBufferRHIHandle() : m_indexArena;
+	}
+
 	void GPUGeometryMaterialDB::destroyArenaBuffers(rhi::Device& device)
 	{
+		m_sharedPool = nullptr;
 		if (!m_vertexArena.isNull())
 		{
 			device.destroyBuffer(m_vertexArena);
@@ -220,7 +232,7 @@ namespace demo
 		const std::function<MaterialResolve(const SceneUploadResult::SceneDrawRecord&, const MeshRecord&)>& materialLookup,
 		rhi::BufferHandle sharedVertexArray,
 		rhi::BufferHandle sharedIndexArray,
-		std::span<const rhi::TextureViewHandle> bindlessTextureViews)
+		std::span<const rhi::TextureViewHandle> bindlessTextureViews, const MeshPool* pool)
 	{
 		m_cpuInstanceShading.clear();
 		m_cpuMaterials.clear();
@@ -232,6 +244,35 @@ namespace demo
 		m_bindlessTextureViews.assign(bindlessTextureViews.begin(),
 		                              bindlessTextureViews.begin() + static_cast<std::ptrdiff_t>(clampedTexCount));
 
+		m_sharedPool = nullptr;
+#ifdef HMOBILE_APPLE_TILE
+		// Never mix arena-relative and packed geometry offsets in one shading table.
+		if (pool && !sharedVertexArray.isNull() && !sharedIndexArray.isNull()
+		    && pool->getSharedVertexBufferRHIHandle() == sharedVertexArray
+		    && pool->getSharedIndexBufferRHIHandle() == sharedIndexArray)
+		{
+			m_sharedPool = pool;
+			for (const auto& rec : drawRecords)
+			{
+				if (rec.skinned) continue;
+				const MeshRecord* mesh = meshLookup(rec.meshHandle);
+				if (!mesh || mesh->indexCount < 3u || !mesh->vertexCount) continue;
+				if (mesh->vertexBuffer != sharedVertexArray || mesh->indexBuffer != sharedIndexArray
+				    || mesh->vertexBufferOffset > UINT32_MAX || mesh->indexBufferOffset > UINT32_MAX)
+				{
+					m_sharedPool = nullptr;
+					break;
+				}
+			}
+			if (m_sharedPool && (!m_vertexArena.isNull() || !m_indexArena.isNull()))
+			{
+				destroyArenaBuffers(device);
+				m_sharedPool = pool;
+			}
+		}
+#else
+		(void)pool;
+#endif
 		struct PackedMeshSlice
 		{
 			rhi::BufferHandle srcVertex{};
@@ -262,6 +303,7 @@ namespace demo
         m_areaVectors.clear(); m_linearTransforms.clear(); m_areas.clear();
 		for (const auto& rec : drawRecords)
 		{
+			if (rec.skinned) continue;
 			const MeshRecord* mesh = meshLookup(rec.meshHandle);
 			if (mesh == nullptr || mesh->indexCount < 3u || mesh->vertexCount == 0u)
 			{
@@ -285,13 +327,13 @@ namespace demo
 				slice.srcVertex = srcVb;
 				slice.srcVertexOffset = mesh->vertexBufferOffset;
 				slice.vertexBytes = static_cast<uint64_t>(mesh->vertexCount) * static_cast<uint64_t>(mesh->vertexStride);
-				slice.dstVertexOffset = alignUp(totalVertexBytes, 16u);
+				slice.dstVertexOffset = m_sharedPool ? slice.srcVertexOffset : alignUp(totalVertexBytes, 16u);
 				totalVertexBytes = slice.dstVertexOffset + slice.vertexBytes;
 
 				slice.srcIndex = srcIb;
 				slice.srcIndexOffset = mesh->indexBufferOffset;
 				slice.indexBytes = static_cast<uint64_t>(mesh->indexCount) * sizeof(uint32_t);
-				slice.dstIndexOffset = alignUp(totalIndexBytes, 16u);
+				slice.dstIndexOffset = m_sharedPool ? slice.srcIndexOffset : alignUp(totalIndexBytes, 16u);
 				totalIndexBytes = slice.dstIndexOffset + slice.indexBytes;
 				slice.vertexStride = mesh->vertexStride;
 				packedMeshes.push_back(slice);
@@ -346,11 +388,11 @@ namespace demo
 			m_cpuInstanceShading.push_back(shading);
 			if (std::getenv("MGIP_EMISSIVE_MESH_TRACE") != nullptr)
 			{
-				LOGI("[EmissiveInstanceState] instance=%zu triangles=%u emission=(%.6f,%.6f,%.6f) world_translation=(%.6f,%.6f,%.6f) arena_vertex_offset=%u arena_index_offset=%u position_pack=mesh_copy",
+				LOGI("[EmissiveInstanceState] instance=%zu triangles=%u emission=(%.6f,%.6f,%.6f) world_translation=(%.6f,%.6f,%.6f) arena_vertex_offset=%u arena_index_offset=%u position_pack=%s",
 				     m_cpuInstanceShading.size() - 1u, mesh->indexCount / 3u,
 				     emissiveRadiance.x, emissiveRadiance.y, emissiveRadiance.z,
 				     rec.worldTransform[3].x, rec.worldTransform[3].y, rec.worldTransform[3].z,
-				     shading.geometry.x, shading.geometry.y);
+				     shading.geometry.x, shading.geometry.y, m_sharedPool ? "shared" : "mesh_copy");
 			}
 			if (fits32BitOffsets)
 			{
@@ -380,7 +422,7 @@ namespace demo
 			return false;
 		}
 
-		if (m_vertexArena.isNull() || m_vertexArenaCapacity < totalVertexBytes)
+		if (!m_sharedPool && (m_vertexArena.isNull() || m_vertexArenaCapacity < totalVertexBytes))
 		{
 			if (!m_vertexArena.isNull())
 			{
@@ -397,7 +439,7 @@ namespace demo
 			});
 			m_vertexArenaCapacity = capacity;
 		}
-		if (m_indexArena.isNull() || m_indexArenaCapacity < totalIndexBytes)
+		if (!m_sharedPool && (m_indexArena.isNull() || m_indexArenaCapacity < totalIndexBytes))
 		{
 			if (!m_indexArena.isNull())
 			{
@@ -416,7 +458,7 @@ namespace demo
 		}
 
 		// GPU-pack all unique meshes' vertices and indices into contiguous RT arenas.
-		if (executeUpload)
+		if (!m_sharedPool && executeUpload)
 		{
 			executeUpload([&](rhi::CommandBuffer& cmd)
 			{

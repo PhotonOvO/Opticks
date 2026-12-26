@@ -1210,6 +1210,7 @@ namespace demo
 				.boundsSphere = boundsSphere,
 				.alphaMode = alphaMode,
 				.alphaCutoff = alphaCutoff,
+				.skinned = asset.meshes[meshIndex].skinned,
 			});
 			result.drawMeshHandles.push_back(meshHandle);
 			if (bucket == SceneDrawBucket::Transparent)
@@ -1878,6 +1879,7 @@ namespace demo
 		destroyUploadBufferRecord(m_deviceState.m_runtime.devicePtr(), result.shadowPackedVertexBuffer);
 		destroyUploadBufferRecord(m_deviceState.m_runtime.devicePtr(), result.shadowPackedIndexBuffer);
 		result.shadowPackedMeshes.clear();
+		result.shadowUsesMeshPool = false;
 
 		if (result.shadowCasterIndices.empty())
 		{
@@ -2005,6 +2007,7 @@ namespace demo
 		destroyUploadBufferRecord(m_deviceState.m_runtime.devicePtr(), result.shadowPackedVertexBuffer);
 		destroyUploadBufferRecord(m_deviceState.m_runtime.devicePtr(), result.shadowPackedIndexBuffer);
 		result.shadowPackedMeshes.clear();
+		result.shadowUsesMeshPool = false;
 
 		if (result.shadowCasterDrawIndices.empty() && result.shadowCasterIndices.empty())
 		{
@@ -2035,6 +2038,19 @@ namespace demo
 				return;
 			}
 
+#if defined(HMOBILE_APPLE_TILE)
+			// The source indices are mesh-local. Keep the arena base vertex for indirect draws.
+			const MeshRecord* record = m_uploads.m_resourceBinding.mesh != nullptr && meshIndex < result.meshes.size()
+				? m_uploads.m_resourceBinding.mesh->tryGet(result.meshes[meshIndex]) : nullptr;
+			if (record == nullptr)
+			{
+				return;
+			}
+			const uint32_t firstIndex = record->firstIndex;
+			const int32_t vertexOffset = record->vertexOffset;
+			result.shadowUsesMeshPool = true;
+#else
+			const int32_t vertexOffset = 0;
 			const uint32_t vertexBase = static_cast<uint32_t>(packedVertexData.size() / 48u);
 			const uint32_t firstIndex = static_cast<uint32_t>(packedIndexData.size());
 			packedVertexData.insert(packedVertexData.end(),
@@ -2049,13 +2065,14 @@ namespace demo
 				packedIndexData.push_back(vertexBase + sourceIndices[index]);
 			}
 
+#endif
 			result.shadowPackedMeshes.push_back(ShadowPackedMesh{
 				.dynamicShadowCaster = mesh.dynamicShadowCaster || mesh.skinned,
 				.meshIndex = meshIndex,
 				.drawRecordIndex = drawRecordIndex,
 				.indexCount = mesh.indexCount,
 				.firstIndex = firstIndex,
-				.vertexOffset = 0,
+				.vertexOffset = vertexOffset,
 				.boundsSphere = boundsSphere,
 				.drawData = drawData,
 			});
@@ -2132,6 +2149,10 @@ namespace demo
 			return;
 		}
 		partitionShadowPackedMeshes(result.shadowPackedMeshes);
+		if (result.shadowUsesMeshPool)
+		{
+			return;
+		}
 
 		const std::span<const std::byte> packedVertexBytes(reinterpret_cast<const std::byte*>(packedVertexData.data()),
 		                                                   packedVertexData.size());

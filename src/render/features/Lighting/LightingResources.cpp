@@ -9,6 +9,13 @@
 
 namespace demo
 {
+    static_assert(sizeof(shaderio::LightData) == 64 &&
+                  offsetof(shaderio::LightData, intensity) == 12 &&
+                  offsetof(shaderio::LightData, range) == 28 &&
+                  offsetof(shaderio::LightData, spotInnerAngle) == 44 &&
+                  offsetof(shaderio::LightData, lightType) == 48 &&
+                  offsetof(shaderio::LightData, spotOuterAngle) == 52,
+                  "Local light upload must match local_light_buffer.h");
 	namespace
 	{
 		constexpr uint64_t kCoarseBoundsElementSize = sizeof(uint16_t) * 4u;

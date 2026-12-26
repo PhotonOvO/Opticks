@@ -72,6 +72,12 @@ void MetalSurface::updateDrawableSize()
 {
   require(m_layer != nullptr && m_window != nullptr,
           "MetalSurface::updateDrawableSize requires initialization");
+  if(m_fixedExtent.width && m_fixedExtent.height)
+  {
+    m_extent = m_fixedExtent;
+    m_layer->setDrawableSize(CGSizeMake(m_extent.width, m_extent.height));
+    return;
+  }
   int pixelWidth = 0;
   int pixelHeight = 0;
   require(SDL_GetWindowSizeInPixels(m_window, &pixelWidth, &pixelHeight),

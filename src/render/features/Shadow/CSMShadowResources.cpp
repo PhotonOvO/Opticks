@@ -371,7 +371,7 @@ namespace demo
 			&& glm::dot(m_previousLightDirection, m_previousLightDirection) > kLightBasisVectorEpsilon
 			&& glm::dot(m_previousLightUp, m_previousLightUp) > kLightBasisVectorEpsilon;
 
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 		if (previousBasisValid && normalizedDirection == m_previousLightDirection)
 			return m_previousLightUp;
 #endif
@@ -648,7 +648,7 @@ namespace demo
 		const std::array<glm::vec3, 8> casterCorners =
 			useCasterBounds ? computeAabbCorners(casterBoundsMin, casterBoundsMax) : std::array<glm::vec3, 8>{};
 
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 		const FrameData previous = m_frameData;
 #endif
 		m_frameData = FrameData{};
@@ -779,7 +779,7 @@ namespace demo
 			};
 
 			updateLightSpaceBounds();
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 			// A sun map remains valid while all receiver corners (including the
 			// blend overlap and PCF footprint) fit. Recenter only on a miss.
 			// Shadow content, version and texture invalidation stay in CSMShadowCache.

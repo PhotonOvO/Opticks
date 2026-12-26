@@ -108,7 +108,7 @@ def mobile_mips(data, limit=512):
     return result
 
 
-def prepare(source, dest, mobile):
+def prepare(source, dest, mobile, mobile_max_size=512):
     if dest.resolve().is_relative_to(source.resolve()):
         raise ValueError("Use a separate output directory")
     scene = json.loads((source / "bistro.gltf").read_bytes())
@@ -133,7 +133,7 @@ def prepare(source, dest, mobile):
                 raise ValueError("Image outside scene")
             name = f"ml{idx:03}{suffix}"
             if mobile:
-                (dest / name).write_bytes(mobile_mips(src.read_bytes()))
+                (dest / name).write_bytes(mobile_mips(src.read_bytes(), mobile_max_size))
             else:
                 shutil.copyfile(src, dest / name)
             images.append({"uri": name, "mimeType": "image/ktx2"})
@@ -148,5 +148,8 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("dest", type=Path)
     parser.add_argument("--mobile", action="store_true")
+    parser.add_argument("--mobile-max-size", type=int, choices=(256, 512), default=512)
     args = parser.parse_args()
-    prepare(args.source, args.dest, args.mobile)
+    if not args.mobile and args.mobile_max_size != 512:
+        parser.error("--mobile-max-size requires --mobile")
+    prepare(args.source, args.dest, args.mobile, args.mobile_max_size)

@@ -547,16 +547,20 @@ namespace demo
 			gbufferMdiGraphicsDesc.bindingSchema = gbufferMdiBindingSchema.view();
 			gbufferMdiGraphicsDesc.supportsGpuGeneratedCommands = true;
 
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
+			gbufferMdiShaderStages[1].entryPoint = "fragmentOpaqueMain";
+#endif
+#ifndef HMOBILE_APPLE_TILE
+			// The Metal opaque entry has no alpha-test function constant.
 			gbufferMdiShaderStages[1].specializationData = specDataFalse;
 			gbufferMdiShaderStages[1].specializationConstants = std::span{&specConstantAlphaTest, 1};
-			#ifdef MGIP_TILE_DEFERRED
-            gbufferMdiShaderStages[1].entryPoint = "fragmentOpaqueMain";
 #endif
-            gbufferMdiGraphicsDesc.specializationVariant = 15;
+			gbufferMdiGraphicsDesc.specializationVariant = 15;
 			outPipelines.gbufferOpaqueMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
 
 			gbufferMdiShaderStages[1].entryPoint = "fragmentMdiMain";
-            gbufferMdiShaderStages[1].specializationData = specDataTrue;
+			gbufferMdiShaderStages[1].specializationConstants = std::span{&specConstantAlphaTest, 1};
+			gbufferMdiShaderStages[1].specializationData = specDataTrue;
 			gbufferMdiGraphicsDesc.specializationVariant = 16;
 			outPipelines.gbufferAlphaTestMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
 		}

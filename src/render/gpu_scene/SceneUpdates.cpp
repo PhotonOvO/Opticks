@@ -824,14 +824,14 @@ namespace demo
 			shadowPackedSource != nullptr ? shadowPackedSource->shadowPackedVertexBuffer.buffer : rhi::BufferHandle{};
 		m_data.m_sceneView.shadowPackedIndexBuffer =
 			shadowPackedSource != nullptr ? shadowPackedSource->shadowPackedIndexBuffer.buffer : rhi::BufferHandle{};
-		m_shadowFeature.shadowPackedVertexBufferRHI =
-			shadowPackedSource != nullptr
-				? shadowPackedSource->shadowPackedVertexBuffer.buffer
-				: rhi::BufferHandle{};
-		m_shadowFeature.shadowPackedIndexBufferRHI =
-			shadowPackedSource != nullptr
-				? shadowPackedSource->shadowPackedIndexBuffer.buffer
-				: rhi::BufferHandle{};
+		if (shadowPackedSource != nullptr && shadowPackedSource->shadowUsesMeshPool)
+		{
+			// Resolve after arena growth. The upload result never owns these buffers.
+			m_data.m_sceneView.shadowPackedVertexBuffer = m_geometryFeature.sceneMeshPool.getSharedVertexBufferRHIHandle();
+			m_data.m_sceneView.shadowPackedIndexBuffer = m_geometryFeature.sceneMeshPool.getSharedIndexBufferRHIHandle();
+		}
+		m_shadowFeature.shadowPackedVertexBufferRHI = m_data.m_sceneView.shadowPackedVertexBuffer;
+		m_shadowFeature.shadowPackedIndexBufferRHI = m_data.m_sceneView.shadowPackedIndexBuffer;
 		m_data.m_sceneView.shadowPackedMeshes =
 			shadowPackedSource != nullptr && !shadowPackedSource->shadowPackedMeshes.empty()
 				? shadowPackedSource->shadowPackedMeshes.data()

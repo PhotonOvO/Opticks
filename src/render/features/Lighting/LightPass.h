@@ -10,6 +10,7 @@ namespace demo
 		struct Bindings
 		{
 			PipelineHandle lightPipeline{};
+			PipelineHandle productionPipeline{};
 		};
 
 		LightPass() = default;

@@ -30,6 +30,17 @@ endif()
 
 project(Opticks VERSION 1.0 LANGUAGES C CXX)
 if(DEMO_PLATFORM_IOS)
+  if(HMOBILE_SCENE_DIR)
+    enable_language(OBJCXX)
+    # Xcode can inherit an empty Release flag set from a failed compiler probe.
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+      foreach(lang C CXX OBJC OBJCXX)
+        if(NOT CMAKE_${lang}_FLAGS_RELEASE)
+          set(CMAKE_${lang}_FLAGS_RELEASE "-O3 -DNDEBUG")
+        endif()
+      endforeach()
+    endif()
+  endif()
   option(HMOBILE_APPLE_TILE "Specialize this iOS build for HMobile probe-only tile lighting" OFF)
 endif()
 
@@ -69,6 +80,7 @@ if(APPLE AND DEMO_ENABLE_METAL4)
       set(DEMO_METAL_SDK "iphonesimulator")
     else()
       set(DEMO_METAL_SDK "iphoneos")
+      set(DEMO_METAL_TARGET_FLAGS -target "air64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
     set(DEMO_METAL_PLATFORM_NAME "iOS")
   else()
@@ -294,6 +306,26 @@ if(ANDROID)
 
 endif()
 include(cmake/MobileRaster.cmake)
+if(DEMO_PLATFORM_IOS AND HMOBILE_APPLE_TILE AND EXISTS "${HMOBILE_SCENE_DIR}/actor.skin")
+  set(HMOBILE_DANCE ON)
+  add_compile_definitions(MGIP_GPU_SKINNING=1 MGIP_DYNAMIC_CSM=1)
+endif()
+
+function(opticks_enable_dance target)
+    # Ozz 0.14 reads the v6 animation / v2 skeleton archives supplied with this scene.
+    foreach(part tools fbx gltf samples tests howtos data)
+      set(ozz_build_${part} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    FetchContent_Declare(ozz
+      URL https://github.com/guillaumeblanc/ozz-animation/archive/7fd3642f170f8ecaa31e911267e838eaf149b462.tar.gz
+      EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(ozz)
+    configure_file("${ozz_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/_deps/ozz-license.txt" COPYONLY)
+    target_sources(${target} PRIVATE src/animation/AnimationPlayer.cpp)
+    target_include_directories(${target} PRIVATE "${ozz_SOURCE_DIR}/include")
+    target_link_libraries(${target} PRIVATE ozz_animation ozz_base)
+endfunction()
 if(USE_SLANG)
   set(Slang_VERSION "2026.3.1")
   file(GLOB DEMO_STALE_SLANG_DIRS "${CMAKE_BINARY_DIR}/_deps/Slang-*")
@@ -536,6 +568,9 @@ if(USE_SLANG)
       "${SHADER_OUTPUT_DIR}/MetalShaderICBVariantCatalog.h")
     if(DEMO_PLATFORM_IOS AND HMOBILE_APPLE_TILE)
       set(hmobile_tile_flag "-DHMOBILE_APPLE_TILE=1")
+      if(HMOBILE_DANCE)
+        list(APPEND hmobile_tile_flag -DMGIP_GPU_SKINNING=1 -DMGIP_DYNAMIC_CSM=1)
+      endif()
     endif()
     compile_slang_metal(
       "${SHADER_SLANG_FILES}"
@@ -1246,7 +1281,7 @@ if(APPLE AND DEMO_ENABLE_METAL4)
     OUTPUT "${tvb2_lib}.h"
     BYPRODUCTS "${tvb2_lib}.air" "${tvb2_lib}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_OUTPUT_DIR}"
-    COMMAND ${tvb2_tools} metal -std=metal4.0 -fno-fast-math -c "${tvb2_source}" -o "${tvb2_lib}.air"
+    COMMAND ${tvb2_tools} metal ${DEMO_METAL_TARGET_FLAGS} -std=metal4.0 -fno-fast-math -c "${tvb2_source}" -o "${tvb2_lib}.air"
     COMMAND ${tvb2_tools} metallib "${tvb2_lib}.air" -o "${tvb2_lib}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT_FILE=${tvb2_lib}" "-DOUTPUT_FILE=${tvb2_lib}.h"
       -DVARIABLE_NAME=tvb2_lib -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
@@ -1430,7 +1465,7 @@ endif()
 
 if(DEMO_PLATFORM_IOS AND DEMO_ENABLE_METAL4)
   set(HMOBILE_SCENE_DIR "" CACHE PATH "Dedicated directory containing only the benchmark scene and dependencies")
-  set(HMOBILE_SCENE "Sponza.gltf" CACHE STRING "Scene filename relative to HMOBILE_SCENE_DIR")
+  set(HMOBILE_SCENE "bistro.gltf" CACHE STRING "Scene filename relative to HMOBILE_SCENE_DIR")
   set(HMOBILE_SCALE "0.67" CACHE STRING "Fixed internal resolution scale for the soak run")
   option(HMOBILE_METALFX "Use MetalFX temporal reconstruction in HMobileSoak" OFF)
   option(HMOBILE_DYNAMIC "Adapt active resolution inside fixed-size attachments" OFF)
@@ -1453,25 +1488,51 @@ if(DEMO_PLATFORM_IOS AND DEMO_ENABLE_METAL4)
        NOT HMOBILE_SCALE MATCHES "^(0[.][0-9]+|1[.]0+)$" OR HMOBILE_SCALE LESS 0.55)
       message(FATAL_ERROR "Check HMOBILE_SCENE_DIR, HMOBILE_SCENE and HMOBILE_SCALE (0.55 to 1.0)")
     endif()
-    enable_language(OBJCXX)
     add_executable(HMobileSoak MACOSX_BUNDLE platforms/ios/HMobileSoak.cpp platforms/ios/Probe.mm)
+    if(HMOBILE_DANCE)
+      foreach(file actor.bin actor.png skeleton.ozz dance.ozz License.txt)
+        if(NOT EXISTS "${HMOBILE_SCENE_DIR}/${file}")
+          message(FATAL_ERROR "Missing Bistro animation asset: ${file}")
+        endif()
+      endforeach()
+      opticks_enable_dance(HMobileSoak)
+      set(ozz_license "${CMAKE_BINARY_DIR}/_deps/ozz-license.txt")
+      set_source_files_properties("${ozz_license}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+      target_sources(HMobileSoak PRIVATE "${ozz_license}")
+    endif()
     target_compile_definitions(HMobileSoak PRIVATE
       HMOBILE_MOTION_NODE=${HMOBILE_MOTION_NODE}
       HMOBILE_METALFX=$<BOOL:${HMOBILE_METALFX}> HMOBILE_DYNAMIC=$<BOOL:${HMOBILE_DYNAMIC}>)
     target_link_libraries(HMobileSoak PRIVATE opticks_renderer "-framework UIKit" "-framework Metal" "-framework Foundation")
     target_compile_definitions(HMobileSoak PRIVATE HMOBILE_SCENE="${HMOBILE_SCENE}" HMOBILE_SCALE=${HMOBILE_SCALE}f)
     set_target_properties(HMobileSoak PROPERTIES
+      OUTPUT_NAME "Opticks"
+      MACOSX_BUNDLE_BUNDLE_NAME "Opticks"
+      MACOSX_BUNDLE_BUNDLE_VERSION "1"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+      XCODE_ATTRIBUTE_INFOPLIST_KEY_CFBundleDisplayName "Opticks"
       OBJCXX_STANDARD 20
       MACOSX_BUNDLE_GUI_IDENTIFIER "org.opticks.HMobileSoak"
       XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.opticks.HMobileSoak"
-      XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1"
+      XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
       XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES
       XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE YES
       XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchScreen_Generation YES
       XCODE_ATTRIBUTE_INFOPLIST_KEY_UISupportedInterfaceOrientations "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight")
-    add_custom_command(TARGET HMobileSoak POST_BUILD
-      COMMAND "${CMAKE_COMMAND}" -E copy_directory "${HMOBILE_SCENE_DIR}"
-        "$<TARGET_BUNDLE_DIR:HMobileSoak>/Scene" VERBATIM)
+    # Let Xcode resolve the platform-specific bundle path and track asset changes.
+    file(GLOB_RECURSE soak_assets CONFIGURE_DEPENDS LIST_DIRECTORIES false "${HMOBILE_SCENE_DIR}/*")
+    foreach(asset IN LISTS soak_assets)
+      file(RELATIVE_PATH rel "${HMOBILE_SCENE_DIR}" "${asset}")
+      get_filename_component(folder "${rel}" DIRECTORY)
+      set_source_files_properties("${asset}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/Scene/${folder}")
+    endforeach()
+    target_sources(HMobileSoak PRIVATE ${soak_assets})
+    set(HMOBILE_ENVIRONMENT "" CACHE FILEPATH "Path to lilienstein_4k.ktx2")
+    if(HMOBILE_ENVIRONMENT)
+      set_source_files_properties("${HMOBILE_ENVIRONMENT}" PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources/Environment")
+      target_sources(HMobileSoak PRIVATE "${HMOBILE_ENVIRONMENT}")
+    endif()
   endif()
 endif()
 
@@ -1511,19 +1572,7 @@ target_include_directories(mgif_imgui_overlay PUBLIC
   endif()
   target_link_libraries(DemoAndroid PRIVATE mgif_imgui_overlay)
   if(MGIP_GPU_SKINNING)
-    # Ozz 0.14 reads the v6 animation / v2 skeleton archives supplied with this scene.
-    foreach(part tools fbx gltf samples tests howtos data)
-      set(ozz_build_${part} OFF CACHE BOOL "" FORCE)
-    endforeach()
-    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-    FetchContent_Declare(ozz
-      URL https://github.com/guillaumeblanc/ozz-animation/archive/7fd3642f170f8ecaa31e911267e838eaf149b462.tar.gz
-      EXCLUDE_FROM_ALL)
-    FetchContent_MakeAvailable(ozz)
-    configure_file("${ozz_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/_deps/ozz-license.txt" COPYONLY)
-    target_sources(DemoAndroid PRIVATE src/animation/AnimationPlayer.cpp)
-    target_include_directories(DemoAndroid PRIVATE "${ozz_SOURCE_DIR}/include")
-    target_link_libraries(DemoAndroid PRIVATE ozz_animation ozz_base)
+    opticks_enable_dance(DemoAndroid)
   endif()
 
 endif()

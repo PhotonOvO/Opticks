@@ -94,6 +94,8 @@ namespace demo
 		std::optional<HMobileTier> sustainedTier{};
 		bool metalFX{};
 		bool dynamicResolution{};
+		std::optional<uint32_t> probeUpdateCap{};
+		bool opaqueHiZ{};
 	};
 
 	// Common and raster overrides replace the preceding snapshot. Hybrid feature edits

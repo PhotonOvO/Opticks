@@ -41,7 +41,7 @@ namespace demo
 		bool rebuild(rhi::Device& device, const Upload& upload, std::span<const Draw> draws,
 		             const MeshLookup& mesh, const MaterialLookup& material,
 		             rhi::BufferHandle vertices, rhi::BufferHandle indices,
-		             std::span<const rhi::TextureViewHandle> textures)
+		             std::span<const rhi::TextureViewHandle> textures, const MeshPool* pool = nullptr)
 		{
 			auto* queue = device.getQueue(rhi::QueueClass::graphics);
 			if (!queue || !upload) return false;
@@ -52,7 +52,7 @@ namespace demo
 			};
 			rtgiInstanceCount = 0;
 			if (!asManager.rebuildScene(device, complete, draws, mesh, vertices, indices) ||
-			    !geometryMaterialDB.rebuild(device, complete, draws, mesh, material, vertices, indices, textures) ||
+			    !geometryMaterialDB.rebuild(device, complete, draws, mesh, material, vertices, indices, textures, pool) ||
 			    asManager.getInstanceCount() != geometryMaterialDB.getInstanceCount())
 				return false;
 			for (uint32_t draw = 0; draw < draws.size(); ++draw)

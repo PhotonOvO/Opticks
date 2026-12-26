@@ -299,7 +299,7 @@ namespace demo
 		    desc.flags == delta.flags)
 			return true;
 		m_totalsDirty |= desc.materialIndex != delta.materialIndex;
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 		if (desc.transform != delta.transform || desc.boundsSphere != delta.boundsSphere)
 			desc.cullExtent = glm::vec3(0.f);
 #endif
@@ -765,7 +765,7 @@ namespace demo
 			.flags = desc.flags,
 		};
 
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 		object._lodPadding0 = glm::floatBitsToUint(desc.cullExtent.x);
 		object._lodPadding1 = glm::floatBitsToUint(desc.cullExtent.y);
 		object._lodPadding2 = glm::floatBitsToUint(desc.cullExtent.z);

@@ -134,6 +134,11 @@ namespace demo
 		const auto* activeScene = params.visibilityInputs == &m_peerVisibility.m_visibilityInputs ? &m_data.m_sceneView : nullptr;
 		const PreparedFrameRecording prepared =
 			m_submission.prepareFrameRecording(frame, params, activeScene);
+#ifdef HMOBILE_APPLE_TILE
+		// The first use of each slot allocates the indirect and count buffers
+		// in prepareFrameRecording. Publish their live handles before culling.
+		m_peerVisibility.publishVisibilityFrame(currentFrameIndex);
+#endif
 
 		const FrameExecutor execution{executor(), profiler()};
 		executor().bindBuffer({
@@ -676,7 +681,9 @@ namespace demo
 		// This callback is not resize-only: RasterTypes::renderWithPassExecutor calls
 		// onFrameSlotReady() once per recorded frame, after prepareFrameResources(), so
 		// every frame republishes both the scene view and these visibility inputs.
+#ifndef HMOBILE_APPLE_TILE
 		m_peerVisibility.publishVisibilityFrame(frameIndex);
+#endif
 		for (size_t gbufferIndex = 0; gbufferIndex < images.gBufferImages.size(); ++gbufferIndex)
 		{
 			images.gBufferImages[gbufferIndex] = m_data.m_frameTargets.surface.gbufferImages[gbufferIndex];

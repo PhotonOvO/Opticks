@@ -181,10 +181,16 @@ namespace demo
 		}
 
 		ASSERT(m_rhiDevice != nullptr, "MeshPool RHI device is required for arena allocation");
+#ifdef HMOBILE_APPLE_TILE
+		usage = usage | rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress;
+#endif
 		const rhi::BufferHandle newHandle = m_rhiDevice->createBuffer(rhi::BufferDesc{
 			.size = newCapacity,
 			.usage = usage | rhi::BufferUsageFlags::transferDst,
 			.memoryUsage = rhi::MemoryUsage::gpuOnly,
+#ifdef HMOBILE_APPLE_TILE
+			.allowGpuAddress = true,
+#endif
 			.debugName = "MeshPool.sharedArena",
 		});
 		const bool replacingVertexArena = static_cast<uint32_t>(usage & rhi::BufferUsageFlags::vertex) != 0;

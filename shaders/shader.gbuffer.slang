@@ -1,3 +1,6 @@
+#if defined(HMOBILE_APPLE_TILE) && defined(DEMO_METAL)
+#include "hmobile_tile_experiment.h"
+#endif
 // GBuffer Pass Shader: Output PBR material properties to MRT
 // Uses modern descriptor bindings for camera and model matrices
 // Vertex format: Position(12) + Normal(12) + TexCoord(8) + Tangent(16) = 48 bytes
@@ -378,6 +381,12 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     output.gbuffer2 = float4(emissive, 0.0);
 #ifdef HMOBILE_APPLE_TILE
     output.tileDepth = encodeTileDepth(input.position.z);
+#ifdef HMOBILE_QUAD_DIFFUSE
+    // Each FP16 channel exactly stores integers through 2047. Reserve tag 0
+    // for non-MDI draws and overflow. A draw selects one material.
+    uint tag = input.drawIndex < 4095u ? input.drawIndex + 1u : 0u;
+    output.tileDepth += float4(uint4(tag, tag >> 3, tag >> 6, tag >> 9) & 7u) * 256.0;
+#endif
 #endif
     return output;
 }
@@ -388,7 +397,7 @@ GBufferOutput fragmentMdiMain(VertexOutputMdi input, bool isFrontFace : SV_IsFro
     return shadeMdiSurface(input, isFrontFace, alphaTestEnabled);
 }
 
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 // Only opaque draws may commit depth before the material lookup.
 [shader("fragment")]
 [earlydepthstencil]

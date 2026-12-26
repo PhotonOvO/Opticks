@@ -1,4 +1,5 @@
 #include "../../frame/FrameSubmission.h"
+#include "../../frame/FrameTuning.h"
 #include "../../gpu_scene/SceneAssetResources.h"
 #include <utility>
 
@@ -1076,7 +1077,7 @@ using namespace frame_detail;
 		uniforms.cullingInfo = glm::vec4(static_cast<float>(objectCount),
 		                                 static_cast<float>(mipCount),
 		                                 params.debugOptions.enableGPUOcclusionCulling ? 1.0f : 0.0f,
-		                                 2e-3f);
+		                                 frame_detail::kHiZDepthEpsilon);
 		const bool meshletCulling =
 			params.visibilityInputs != nullptr
 			&& params.visibilityInputs->gpuCullMeshletBuffer.isValid()

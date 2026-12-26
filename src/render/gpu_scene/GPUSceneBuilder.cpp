@@ -27,7 +27,7 @@ namespace demo
 {
 	namespace
 	{
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 #ifdef MGIP_RASTER_LOD
 		void setOpaqueLods(GPUSceneRegistrationDesc& desc, const SceneAsset& asset)
 		{
@@ -130,7 +130,7 @@ namespace demo
 			desc.vertexOffset = meshRecord->vertexOffset;
 
 			const uint32_t objectDrawIndex = m_sceneRegistry.getObjectCount();
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 			setCullExtent(desc, *meshRecord);
 #endif
 			const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
@@ -331,14 +331,14 @@ namespace demo
 				}
 
 				const uint32_t objectDrawIndex = m_sceneRegistry.getObjectCount();
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 				setCullExtent(desc, *meshRecord);
-#ifdef MGIP_GPU_SKINNING
-				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
-#endif
 #ifdef MGIP_RASTER_LOD
 				setOpaqueLods(desc, asset);
 #endif
+#endif
+#ifdef MGIP_GPU_SKINNING
+				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
 				if (m_drawIndex.objectHandleByMeshHandle.find(meshKey) == m_drawIndex.objectHandleByMeshHandle.end())
@@ -431,14 +431,14 @@ namespace demo
 				desc.vertexOffset = meshRecord->vertexOffset;
 
 				const uint32_t sceneObjectIndex = m_sceneRegistry.getObjectCount();
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 				setCullExtent(desc, *meshRecord);
-#ifdef MGIP_GPU_SKINNING
-				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
-#endif
 #ifdef MGIP_RASTER_LOD
 				setOpaqueLods(desc, asset);
 #endif
+#endif
+#ifdef MGIP_GPU_SKINNING
+				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
 				m_drawIndex.objectHandleByMeshHandle.emplace(meshKey, objectHandle);
@@ -469,7 +469,7 @@ namespace demo
 					shaderio::Meshlet meshlet = sourceMeshlets[localMeshletIndex];
 					meshlet.materialIndex = drawRecord.materialIndex;
 					meshlet.objectIndex = sceneObjectIndex;
-					meshlet.flags = flags;
+					meshlet.flags = desc.flags;
 					meshlet.localIndex = localMeshletIndex;
 					meshlet.indexOffset += packedIndexBase;
 
@@ -495,7 +495,7 @@ namespace demo
 						.indexCount = meshlet.indexCount,
 						.firstIndex = meshlet.indexOffset,
 						.vertexOffset = meshRecord->vertexOffset,
-						.flags = flags,
+						.flags = desc.flags,
 					});
 				}
 				appendedMeshlets = appendedMeshlets || meshletCount > 0u;
@@ -549,14 +549,14 @@ namespace demo
 				desc.boundsSphere = primaryBoundsSphereByMeshIndex[meshIndex];
 			}
 
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 			setCullExtent(desc, *meshRecord);
-#ifdef MGIP_GPU_SKINNING
-			if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
-#endif
 #ifdef MGIP_RASTER_LOD
 			setOpaqueLods(desc, asset);
 #endif
+#endif
+#ifdef MGIP_GPU_SKINNING
+			if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
 			const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
 			m_drawIndex.objectHandleByMeshHandle[meshKey] = objectHandle;
@@ -572,7 +572,7 @@ namespace demo
 				{
 					const uint32_t baseMeshletIndex = static_cast<uint32_t>(m_geometryFeature.meshletDataCpu.size());
 					const uint32_t baseIndexOffset = static_cast<uint32_t>(m_geometryFeature.meshletIndicesCpu.size());
-					const uint32_t flags = buildMeshletDrawFlags(*meshRecord);
+					const uint32_t flags = desc.flags;
 					const shaderio::Meshlet* sourceMeshlets =
 						reinterpret_cast<const shaderio::Meshlet*>(meshletPayload.meshletData.data());
 					const uint32_t* sourcePackedIndices =

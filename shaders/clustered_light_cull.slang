@@ -4,12 +4,12 @@ typedef uint2 CoarseBounds;
 #else
 typedef uint16_t4 CoarseBounds;
 #endif
-#include "shader_io.h"
+#include "local_light_buffer.h"
 
 [[vk::binding(0, 0)]]
-StructuredBuffer<LightData> pointLightBuffer;
+StructuredBuffer<StoredLocalLight> pointLightBuffer;
 [[vk::binding(1, 0)]]
-StructuredBuffer<LightData> spotLightBuffer;
+StructuredBuffer<StoredLocalLight> spotLightBuffer;
 [[vk::binding(2, 0)]]
 StructuredBuffer<CoarseBounds> pointLightBounds;
 [[vk::binding(3, 0)]]
@@ -27,12 +27,17 @@ RWStructuredBuffer<uint> clusterLightStats;
 
 STATIC_CONST uint kClusterCullingThreadCount = 64u;
 
-float linearSliceDepth(uint z, uint clusterCountZ)
+float sliceDepth(uint z, uint clusterCountZ)
 {
     const float nearPlane = max(clusteredLight.clipInfo.x, 0.001);
     const float farPlane = max(clusteredLight.clipInfo.y, nearPlane + 0.001);
     const float sliceT = float(z) / float(max(clusterCountZ, 1u));
+#ifdef HMOBILE_APPLE_TILE
+    // Inverse of computeClusterId. Linear slices lump the first 42 m together.
+    return lerp(nearPlane, farPlane, sliceT * sliceT * sliceT);
+#else
     return lerp(nearPlane, farPlane, sliceT);
+#endif
 }
 
 float3 reconstructViewRay(float2 uv)
@@ -57,8 +62,8 @@ void computeClusterViewAabb(uint3 clusterCoord, out float3 minView, out float3 m
 
     const float2 minUv = float2(float(clusterCoord.x), float(clusterCoord.y)) / float2(clusterCountX, clusterCountY);
     const float2 maxUv = float2(float(clusterCoord.x + 1u), float(clusterCoord.y + 1u)) / float2(clusterCountX, clusterCountY);
-    const float nearDepth = linearSliceDepth(clusterCoord.z, clusterCountZ);
-    const float farDepth = linearSliceDepth(clusterCoord.z + 1u, clusterCountZ);
+    const float nearDepth = sliceDepth(clusterCoord.z, clusterCountZ);
+    const float farDepth = sliceDepth(clusterCoord.z + 1u, clusterCountZ);
 
     float3 corners[8] =
     {
@@ -95,6 +100,25 @@ bool localLightOverlapsCluster(LightData light, float3 minView, float3 maxView)
     const float radius = max(light.range, 0.0);
     return sphereOverlapsAabb(centerView4.xyz, radius, minView, maxView);
 }
+
+#ifdef HMOBILE_APPLE_TILE
+// Bound the cluster box by a sphere and reject only when the entire sphere
+// lies outside the spotlight cone. The range sphere is still tested separately.
+bool spotConeOverlapsCluster(LightData light, float3 center, float radius)
+{
+    if (light.spotOuterAngle < 0.0 || light.spotOuterAngle >= 1.57079633)
+        return true;
+    float3 axis = mul(clusteredLight.viewMatrix, float4(light.spotDirection, 0.0)).xyz;
+    float axisSq = dot(axis, axis);
+    if (axisSq < 1e-8) return true;
+    axis *= rsqrt(axisSq);
+    float3 delta = center - mul(clusteredLight.viewMatrix, float4(light.positionOrDirection, 1.0)).xyz;
+    float axial = dot(delta, axis);
+    float radial = length(delta - axial * axis);
+    float side = radial * cos(light.spotOuterAngle) - axial * sin(light.spotOuterAngle);
+    return max(-axial, side) <= radius;
+}
+#endif
 
 bool clusterOverlapsCoarseBounds(uint3 clusterCoord, CoarseBounds packedBounds)
 {
@@ -192,7 +216,7 @@ void kernelClusteredLightCulling(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     for(uint lightIndex = 0u; lightIndex < pointCount; ++lightIndex)
     {
-        const LightData light = pointLightBuffer[lightIndex];
+        const LightData light = unpackLocalLight(pointLightBuffer[lightIndex]);
         if(!localLightOverlapsCluster(light, minView, maxView))
         {
             continue;
@@ -209,14 +233,21 @@ void kernelClusteredLightCulling(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     if(!overflow)
     {
+#ifdef HMOBILE_APPLE_TILE
+        float3 center = (minView + maxView) * 0.5;
+        float radius = length(maxView - minView) * 0.5 + 0.001;
+#endif
         for(uint lightIndex = 0u; lightIndex < spotCount; ++lightIndex)
         {
-            const LightData light = spotLightBuffer[lightIndex];
+            const LightData light = unpackLocalLight(spotLightBuffer[lightIndex]);
             if(!localLightOverlapsCluster(light, minView, maxView))
             {
                 continue;
             }
 
+#ifdef HMOBILE_APPLE_TILE
+            if (!spotConeOverlapsCluster(light, center, radius)) continue;
+#endif
             appendedCount += appendClusterLight(
                 clusterId, visibleCount, overflow,
                 LClusterLightTypeSpotBit | (lightIndex & LClusterLightIndexMask));

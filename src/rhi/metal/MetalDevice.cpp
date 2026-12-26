@@ -6,6 +6,7 @@
 #include "MetalCommon.h"
 #include "MetalPipelines.h"
 #include "MetalSurface.h"
+#include "MetalPresentationObserver.h"
 #include "MetalSwapchain.h"
 
 #include "../RHIDebugCounters.h"
@@ -1510,6 +1511,7 @@ TextureHandle MetalDevice::encodeTemporalUpscale(
     // MetalFX writes the output from its own dispatches; make the next RHI
     // encoder wait for them (the pass graph only declares fragment stages).
     metalCommandBuffer.barrier(StageFlags::all, StageFlags::all, HazardFlags::textureWrites);
+    if (capturePresentation) capturedUpscale = externalOutput;
     return desc.output;
   }
 

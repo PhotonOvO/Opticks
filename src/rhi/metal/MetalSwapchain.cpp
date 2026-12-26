@@ -377,6 +377,8 @@ PresentResult MetalSwapchain::present()
   image.presentSubmission = m_queue->lastSubmittedToken();
   require(image.presentSubmission.isValid(),
           "MetalSwapchain::present requires a submitted frame");
+  if(capturePresentation && presentObserver)
+    m_queue->waitIdle();
   if(!presentObserver || !presentObserver(m_currentDrawable))
     reinterpret_cast<MTL::Drawable*>(m_currentDrawable)->present();
   image.pendingDrawable = m_currentDrawable;

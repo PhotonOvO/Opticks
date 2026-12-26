@@ -62,7 +62,7 @@ namespace demo
                 fragmentLibrary = loadEmbeddedSpirvLibrary(
                     m_submission.getRHIDevice(), shader_light_slang, "mobile-tile-lighting");
 #endif
-			const std::array<rhi::ShaderEntry, 2> stages{
+			std::array<rhi::ShaderEntry, 2> stages{
 				{
 					rhi::ShaderEntry{
 						.stage = rhi::ShaderStage::vertex,
@@ -111,6 +111,14 @@ namespace demo
                 desc.local={rhi::LocalPhase::lighting,m_targets.getSceneDepthFormat(),colorFormat,m_targets.getEmissiveFormat()};
 #endif
 #ifdef HMOBILE_APPLE_TILE
+			const uint32_t enabled = variant == LightingFeature::productionVariant ? 1u : 0u;
+			const rhi::SpecializationConstant production(0, 0, sizeof(enabled), rhi::SpecializationConstantType::boolean);
+			if (std::strcmp(fragmentEntry, "fragmentHdrMain") == 0)
+			{
+				stages[1].specializationVariant = variant;
+				stages[1].specializationData = rhi::SpecializationData{std::as_bytes(std::span{&enabled, 1})};
+				stages[1].specializationConstants = std::span{&production, 1};
+			}
 			const auto gbuffer = m_targets.getGBufferFormats();
 			const std::array tileFormats{gbuffer[0], gbuffer[1], gbuffer[2], colorFormat};
 			std::array<rhi::BlendAttachmentState,4> tileBlend{};

@@ -269,6 +269,10 @@ namespace demo
         RenderScope scope(*context.commandBuffer, passDesc,support);
 		const auto drawPhase = [&](rhi::RenderEncoder& encoder, bool alphaTest)
 		{
+#ifdef HMOBILE_APPLE_TILE
+			if (next && !(context.params->debugOptions.tileDrawMask & (alphaTest ? 2u : 1u)))
+				return;
+#endif
 			auto* enc = &encoder;
 			enc->setViewport(rhi::Viewport{
 				0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f

@@ -15,6 +15,7 @@
 
 namespace demo
 {
+	class MeshPool;
 	// Per-instance material + geometry record aligned with TLAS CommittedInstanceID().
 	// Must match RTInstance in shaders/rt_hit_shading.slang (7 x 16B = 112B).
 	struct RTInstanceShading
@@ -107,15 +108,15 @@ namespace demo
 			const std::function<MaterialResolve(const SceneUploadResult::SceneDrawRecord&, const MeshRecord&)>& materialLookup,
 			rhi::BufferHandle sharedVertexArray,
 			rhi::BufferHandle sharedIndexArray,
-			std::span<const rhi::TextureViewHandle> bindlessTextureViews);
+			std::span<const rhi::TextureViewHandle> bindlessTextureViews, const MeshPool* pool = nullptr);
 
 		[[nodiscard]] bool isValid() const noexcept
 		{
-			return m_instanceCount > 0u && !m_vertexArena.isNull() && !m_indexArena.isNull()
+			return m_instanceCount > 0u && !getVertexArena().isNull() && !getIndexArena().isNull()
 				&& !m_instanceShadingBuffer.isNull();
 		}
-		[[nodiscard]] rhi::BufferHandle getVertexArena() const noexcept { return m_vertexArena; }
-		[[nodiscard]] rhi::BufferHandle getIndexArena() const noexcept { return m_indexArena; }
+		[[nodiscard]] rhi::BufferHandle getVertexArena() const noexcept;
+		[[nodiscard]] rhi::BufferHandle getIndexArena() const noexcept;
 		[[nodiscard]] rhi::BufferHandle getInstanceShadingBuffer() const noexcept { return m_instanceShadingBuffer; }
 		[[nodiscard]] rhi::BufferHandle getMaterialBuffer() const noexcept { return m_materialBuffer; }
 		[[nodiscard]] uint32_t getInstanceCount() const noexcept { return m_instanceCount; }
@@ -155,6 +156,8 @@ namespace demo
 	private:
 		void destroyArenaBuffers(rhi::Device& device);
 
+		// Non-owning. MeshPool can replace its buffers while retaining byte offsets.
+		const MeshPool* m_sharedPool{};
 		rhi::BufferHandle m_vertexArena{};
 		rhi::BufferHandle m_indexArena{};
 		uint64_t m_vertexArenaCapacity{0};

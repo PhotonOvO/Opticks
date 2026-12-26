@@ -34,6 +34,13 @@ namespace demo
 
 	bool DepthPrepass::shouldRecord(const PassContext& context) const
 	{
+#ifdef HMOBILE_APPLE_TILE
+		// TileDeferred overwrites depth. Only bootstrap it for a consumer.
+		if (context.params && !context.params->debugOptions.enableGPUOcclusionCulling &&
+		    !context.params->debugOptions.enableGPUMeshletOcclusionCulling &&
+		    !context.params->debugOptions.enableSSR && !context.params->debugOptions.enableAO)
+			return false;
+#endif
 		return context.commandBuffer && context.transientAllocator && context.passBindings && m_visibility
 			&& context.params && context.params->frameTargets
 			&& !context.params->frameTargets->surface.sceneDepthView.isNull();
@@ -85,7 +92,13 @@ namespace demo
 		rhi::ArgumentTableHandle drawTable{};
 		rhi::DrawIndirectCountDesc opaqueDraw{};
 		rhi::DrawIndirectCountDesc alphaDraw{};
-		if (context.cameraAllocValid)
+		if (context.cameraAllocValid
+#ifdef HMOBILE_APPLE_TILE
+            // Tile GBuffer clears and rewrites depth. Only Hi-Z needs bootstrap geometry.
+            && (context.params->debugOptions.enableGPUOcclusionCulling ||
+                context.params->debugOptions.enableGPUMeshletOcclusionCulling)
+#endif
+        )
 		{
 			cameraTable = bindings.cameraArgumentTable;
 			drawTable = bindings.drawArgumentTable;
@@ -192,7 +205,7 @@ namespace demo
 						.indexFormat = rhi::IndexFormat::uint32,
 						.topology = rhi::PrimitiveTopology::triangleList,
 					});
-#ifndef MGIP_TILE_DEPTH
+#if !defined(MGIP_TILE_DEPTH) && !defined(HMOBILE_APPLE_TILE)
 					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
 						.draw = alphaDraw,
 						.indexBuffer = indexBuffer,
@@ -228,7 +241,7 @@ namespace demo
 			enc->setArgumentTable(rhi::ShaderStage::allGraphics, shaderio::LSetDraw, mdiDrawTable);
 			DrawStreamRecorder::recordIndexedIndirectCount(*enc, opaqueDraw);
 
-#ifndef MGIP_TILE_DEPTH
+#if !defined(MGIP_TILE_DEPTH) && !defined(HMOBILE_APPLE_TILE)
 			enc->setPipeline(view.alphaTestMDIPipeline);
 			DrawStreamRecorder::recordIndexedIndirectCount(*enc, alphaDraw);
 #endif

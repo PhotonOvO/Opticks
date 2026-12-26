@@ -356,6 +356,7 @@ namespace demo
 		}
 		m_lightingFeature.createPasses(LightPass::Bindings{
 			.lightPipeline = m_lightingFeature.lightHdrPipeline,
+			.productionPipeline = m_lightingFeature.productionPipeline,
 		},
 			SkyboxPass::Bindings{
 			.skyboxPipeline = m_lightingFeature.skyboxPipeline,

@@ -29,11 +29,15 @@ using namespace frame_detail;
 		// the plain uniformBuffer type and updateArgumentTable emits the *_DYNAMIC descriptor.
 		const rhi::ArgumentLayoutHandle cameraLayout = m_frames.m_rasterBindings.layout(m_runtime.device(),
 			cameraLayoutEntries, "gbuffer-camera");
-		const std::array<rhi::ArgumentBinding, 1> geometryCameraLayoutEntries{{
+		const rhi::ArgumentBinding geometryCameraLayoutEntries[]{
 			makeArgumentBinding(shaderio::LBindCamera,
 			                    rhi::BindlessResourceType::uniformBufferDynamic, 1,
 			                    rhi::ResourceVisibility::allGraphics),
-		}};
+#ifdef MGIP_GPU_SKINNING
+			makeArgumentBinding(shaderio::LBindSkinning, rhi::BindlessResourceType::uniformBuffer, 1,
+			                    rhi::ResourceVisibility::vertex),
+#endif
+		};
 		const rhi::ArgumentLayoutHandle geometryCameraLayout =
 			m_state.m_backend == rhi::BackendType::metal
 				? m_frames.m_rasterBindings.layout(m_runtime.device(),

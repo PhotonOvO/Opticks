@@ -27,6 +27,8 @@ namespace demo
 			const CSMShadowResources::CreateInfo csmInfo{
 				#if defined(MGIP_COMPACT_RASTER)
                 .cascadeCount = 2,
+#elif defined(MGIP_DYNAMIC_CSM)
+                .cascadeCount = shaderio::LCascadeCount - 1,
 #else
                 .cascadeCount = 4,
 #endif
@@ -145,7 +147,7 @@ namespace demo
 	                                  glm::vec3 minimum, glm::vec3 maximum, bool valid)
 	{
 		const shaderio::CameraUniforms shadowFitCamera =
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
             // Frame recording supplies the original pre-jitter projection.
             // Reconstructing P from VP introduces view-dependent cache misses.
             camera;

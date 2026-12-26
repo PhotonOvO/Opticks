@@ -1,3 +1,6 @@
+#if defined(HMOBILE_APPLE_TILE) && defined(DEMO_METAL)
+#include "hmobile_tile_experiment.h"
+#endif
 // The CPU uploads four packed 16-bit bounds (8 bytes per light).
 #ifdef MGIP_COMPACT_RASTER
 typedef uint2 CoarseBounds;
@@ -13,11 +16,10 @@ typedef uint16_t4 CoarseBounds;
 #endif
 // LightPass shader: deferred PBR lighting with coarse point-light culling and cascaded shadow maps.
 
-#include "shader_io.h"
+#include "local_light_buffer.h"
 // DDGI SampleProbe (Wave D3-1): include-only module; pulls in ddgi_common.slang,
 // whose signNotZero overloads replace the local copy this file used to define.
 #include "ddgi_sample_probe.slang"
-#include "flax_ddgi_common.slang"
 
 #if defined(DEMO_METAL) && !defined(GPU_DRIVEN_SPLIT_SUM_IBL)
 // Metal uses one argument-table layout for both lighting modules. Keep the
@@ -57,7 +59,7 @@ Sampler2D iblBrdfLut;
 Sampler2DArray shadowMap;
 // Cube maps for split-sum IBL
 [[vk::binding(2, 0)]]
-StructuredBuffer<LightData> pointLightBuffer;
+StructuredBuffer<StoredLocalLight> pointLightBuffer;
 
 [[vk::binding(3, 0)]]
 StructuredBuffer<CoarseBounds> pointLightXYCoarseCullIndicesBuffer;
@@ -75,7 +77,7 @@ StructuredBuffer<uint> clusterLightIndices;
 ConstantBuffer<ClusteredLightUniforms> clusteredLight;
 
 [[vk::binding(8, 0)]]
-StructuredBuffer<LightData> spotLightBuffer;
+StructuredBuffer<StoredLocalLight> spotLightBuffer;
 
 [[vk::binding(LBindCamera, LSetScene)]]
 ConstantBuffer<CameraUniforms> camera;
@@ -84,6 +86,17 @@ ConstantBuffer<CameraUniforms> camera;
 ConstantBuffer<LightingUniforms> lighting;
 [[vk::binding(LBindPostProcess, LSetScene)]]
 ConstantBuffer<PostProcessUniforms> postProcess;
+
+// Tile shading can dynamically index the constant buffer instead of materializing
+// three four-cascade arrays per fragment. Compute passes keep their own grid.
+#ifdef HMOBILE_APPLE_TILE
+#define FLAX_TILE_LIGHTING_GRID
+// Keep the original diagnostic pipeline as the default for tools.
+[[vk::constant_id(0)]] const bool productionLighting = false;
+#else
+static const bool productionLighting = false;
+#endif
+#include "flax_ddgi_common.slang"
 
 STATIC_CONST int kGBufferBaseColorIndex = 0;
 STATIC_CONST int kGBufferPackedNormalMaterialIndex = 1;
@@ -378,6 +391,26 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
     const float2 texelPos = projection.xy / texelSize - 0.5;
     const float2 baseTexel = floor(texelPos);
     const float2 fracUv = saturate(texelPos - baseTexel);
+#ifdef HMOBILE_APPLE_TILE
+    // For radius 1 the separable weights are [1-f, 1, f] / 2. Blend
+    // overlapping 2x2 sums to reproduce the same nine depth comparisons.
+    // Sum all lanes so the backend's gather component order is irrelevant.
+    if (LCascadePcfRadius == 1)
+    {
+        float2 uv0 = baseTexel * texelSize;
+        float2 uv1 = (baseTexel + 1.0) * texelSize;
+        float4 d00 = shadowMap.GatherRed(float3(uv0, cascadeIdx));
+        float4 d10 = shadowMap.GatherRed(float3(uv1.x, uv0.y, cascadeIdx));
+        float4 d01 = shadowMap.GatherRed(float3(uv0.x, uv1.y, cascadeIdx));
+        float4 d11 = shadowMap.GatherRed(float3(uv1, cascadeIdx));
+        float4 quarter = float4(0.25);
+        float v00 = dot(float4(receiverDepth >= d00), quarter);
+        float v10 = dot(float4(receiverDepth >= d10), quarter);
+        float v01 = dot(float4(receiverDepth >= d01), quarter);
+        float v11 = dot(float4(receiverDepth >= d11), quarter);
+        return lerp(lerp(v00, v10, fracUv.x), lerp(v01, v11, fracUv.x), fracUv.y);
+    }
+#endif
 #ifdef MGIP_TILE_DEFERRED
     // 2x2 bilinear-filtered 3x3 GatherRed footprint (4 gathers = 16 taps, smooth penumbra).
     const float2 origin = (baseTexel + 1.0) * texelSize;
@@ -534,7 +567,7 @@ DirectionalLightEvaluation evaluateDirectionalLight(
 vec3 evaluateLocalLight(LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
     const vec3 toLight = light.positionOrDirection - worldPos;
-#ifdef MGIP_COMPACT_RASTER
+#if defined(MGIP_COMPACT_RASTER) || defined(HMOBILE_APPLE_TILE)
     const float distSq = dot(toLight,toLight);
     if(distSq >= light.range*light.range || distSq <= 1e-8 || dot(N,toLight) <= 0.0)
         return vec3(0.0);
@@ -575,12 +608,12 @@ vec3 evaluateLocalLight(LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 bas
 
 vec3 evaluatePointLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
-    return evaluateLocalLight(pointLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(unpackLocalLight(pointLightBuffer[lightIndex]), N, V, worldPos, baseColor, metallic, roughness);
 }
 
 vec3 evaluateSpotLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
-    return evaluateLocalLight(spotLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(unpackLocalLight(spotLightBuffer[lightIndex]), N, V, worldPos, baseColor, metallic, roughness);
 }
 
 vec3 evaluateFlaxEmissiveAreaLights(
@@ -639,7 +672,12 @@ uint computeClusterId(float2 uv, float viewDepth)
     const float nearZ = max(clusteredLight.clipInfo.x, 1.0e-4);
     const float farZ = max(clusteredLight.clipInfo.y, nearZ + 1.0e-3);
     const float normalizedDepth = saturate((viewDepth - nearZ) / max(farZ - nearZ, 1.0e-3));
-    const uint clusterZ = min(uint(normalizedDepth * float(clusterCountZ)), clusterCountZ - 1u);
+#ifdef HMOBILE_APPLE_TILE
+    const float sliceT = pow(normalizedDepth, 1.0 / 3.0);
+#else
+    const float sliceT = normalizedDepth;
+#endif
+    const uint clusterZ = min(uint(sliceT * float(clusterCountZ)), clusterCountZ - 1u);
     return clusterX + clusterY * clusterCountX + clusterZ * clusterCountX * clusterCountY;
 }
 
@@ -702,10 +740,12 @@ float3 computeClusterHeatmap(float2 uv, float viewDepth, float3 baseColor)
 // Reconstruct FlaxDDGIData from LightParams packed fields for the sampling helper.
 FlaxDDGIData buildFlaxDDGIData(LightingUniforms lighting)
 {
-    FlaxDDGIData ddgi;
+    FlaxDDGIData ddgi = {};
+#ifndef FLAX_TILE_LIGHTING_GRID
     ddgi.probesOriginAndSpacing = lighting.light.ddgiFlaxOriginAndSpacing;
     ddgi.blendOrigin = lighting.light.ddgiFlaxBlendOrigin;
     ddgi.probesScrollOffsets = lighting.light.ddgiFlaxScrollOffsets;
+#endif
     ddgi.probesCounts = uint4(
         lighting.light.ddgiFlaxCountsAndRays.xyz,
         uint(lighting.light.ddgiFlaxEnabledAndCascades.y));
@@ -722,6 +762,10 @@ FlaxDDGIData buildFlaxDDGIData(LightingUniforms lighting)
 
 bool flaxDDGIEnabled()
 {
+#ifdef HMOBILE_APPLE_TILE
+    // Profile only the resolve cost. Probe updates remain on in this diagnostic view.
+    if (!productionLighting && lighting.light.iblDebugInfo.x == 18.0) return false;
+#endif
     return lighting.light.ddgiFlaxEnabledAndCascades.x > 0.5
         && lighting.light.ddgiFlaxEnabledAndCascades.y > 0.0
         && lighting.light.ddgiFlaxEnabledAndCascades.z > 0.5;
@@ -773,9 +817,12 @@ float hardwareProbeWeight(vec3 worldPos, vec3 N, vec3 V)
 // Uses the Flax-specific ProbesData, ProbesDistance, and ProbesIrradiance
 // textures bound at bindless indices 23-25. These are populated by the
 // FlaxDDGIPass classify/trace/update pipeline.
-vec3 evaluateFlaxDDGIIrradiance(vec3 worldPos, vec3 N, vec3 Wo, uint debugView = 0u)
+vec3 evaluateFlaxDDGIIrradiance(
+#ifdef HMOBILE_APPLE_TILE
+    __constref
+#endif
+    FlaxDDGIData ddgi, vec3 worldPos, vec3 N, vec3 Wo, uint debugView = 0u)
 {
-    FlaxDDGIData ddgi = buildFlaxDDGIData(lighting);
     float normalBias = lighting.light.ddgiFlaxFallbackIrradiance.w;
     float viewBias = lighting.light.ddgiFlaxEnabledAndCascades.w;
     // A mobile grid has only two vertical cells on either side. Reserve
@@ -790,6 +837,11 @@ vec3 evaluateFlaxDDGIIrradiance(vec3 worldPos, vec3 N, vec3 Wo, uint debugView =
         getBindlessTexture(kFlaxDDGIProbesIrradianceIndex),
         worldPos, N, Wo, normalBias, viewBias,
         cascadeBlendDist, debugView);
+}
+
+vec3 evaluateFlaxDDGIIrradiance(vec3 worldPos, vec3 N, vec3 Wo, uint debugView = 0u)
+{
+    return evaluateFlaxDDGIIrradiance(buildFlaxDDGIData(lighting), worldPos, N, Wo, debugView);
 }
 
 vec3 hardwareProbeDebug(vec3 worldPos, vec3 N, vec3 V, uint mode)
@@ -807,7 +859,12 @@ vec3 hardwareProbeDebug(vec3 worldPos, vec3 N, vec3 V, uint mode)
 // probe pipelines are bypassed entirely.
 bool rtgiEnabled()
 {
+#ifdef HMOBILE_APPLE_TILE
+    // The iOS probe-only tile graph never submits the full-resolution RTGI passes.
+    return false;
+#else
     return lighting.light.ddgiParams2.w > 0.5;
+#endif
 }
 
 vec3 sampleRTGIIrradiance(vec2 uv)
@@ -849,9 +906,13 @@ vec3 evaluateRTGIDebugView(int view, vec2 uv)
 // while keeping the same BRDF weight -- preventing the double-count that occurred when SSR
 // was added on top of the full IBL specular term.  Confidence == 0 falls back to IBL
 // seamlessly, providing automatic hole-filling with energy-conserving blending.
-vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float metallic, float roughness, float ao, float4 ssr, float2 rtgiUv)
+vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float metallic, float roughness, float ao, float4 ssr, float2 rtgiUv
+#ifdef HMOBILE_QUAD_DIFFUSE
+    , float3 quadDiffuse = float3(0.0)
+#endif
+    )
 {
-    const uint ddgiDebugMode = flaxGIDebugMode();
+    const uint ddgiDebugMode = productionLighting ? 0u : flaxGIDebugMode();
     if(ddgiDebugMode != 0u)
     {
         const float debugScale = max(flaxGIDebugScale(), 0.001);
@@ -939,6 +1000,11 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     const vec3 F = Fresnel_Schlick_Roughness(NdotV, F0, roughness);
     const vec3 kD = (1.0 - F) * (1.0 - metallic);
     const vec3 R = reflect(-V, N);
+#ifdef HMOBILE_APPLE_TILE
+    float probeCoverage = 0.0;
+    if (useHardwareProbes && flaxDDGIEnabled())
+        probeCoverage = hardwareProbeWeight(worldPos, N, V);
+#endif
     vec3 diffuse;
     vec3 specular;
     vec3 unoccludedReflIrradiance = vec3(0.0, 0.0, 0.0);
@@ -947,10 +1013,26 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     const bool useSplitSumIBL = lighting.light.iblDebugInfo.y > 0.5;
     if(useSplitSumIBL)
     {
+#ifdef HMOBILE_APPLE_TILE
+        // At full coverage the diffuse sky has zero weight. The same holds
+        // for specular sky when the rough probe blend below reaches one.
+        // The irradiance cube has a single mip, so use explicit LOD in branches.
+        specEnvBRDF = iblBrdfLut.Sample(float2(NdotV, roughness)).rg;
+        vec3 irradiance = vec3(0.0);
+        vec3 prefiltered = vec3(0.0);
+        if (probeCoverage < 1.0)
+            irradiance = max(iblIrradianceMap.SampleLevel(N, 0.0).rgb, 0.0);
+        if (probeCoverage < 1.0 || roughness < 0.68 || ssr.a > 0.0)
+        {
+            prefiltered = max(iblPrefilteredMap.SampleLevel(R, roughness * maxMip).rgb, 0.0);
+            unoccludedReflIrradiance = max(iblIrradianceMap.SampleLevel(R, 0.0).rgb, 0.0);
+        }
+#else
         const vec3 irradiance = max(iblIrradianceMap.Sample(N).rgb, 0.0);
         const vec3 prefiltered = max(iblPrefilteredMap.SampleLevel(R, roughness * maxMip).rgb, 0.0);
         specEnvBRDF = iblBrdfLut.Sample(float2(NdotV, roughness)).rg;
         unoccludedReflIrradiance = max(iblIrradianceMap.Sample(R).rgb, 0.0);
+#endif
         diffuse = kD * irradiance * baseColor / PI;
         // Blend SSR radiance into the specular term at the same BRDF weight, replacing the
         // prefiltered env sample where SSR confidence is high.
@@ -972,20 +1054,35 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
 
     diffuse *= intensity;
     vec3 finalSpecular = specular * intensity;
+#ifdef HMOBILE_APPLE_TILE
+    if (flaxDDGIEnabled() && (!useHardwareProbes || probeCoverage > 0.0))
+#else
     if (flaxDDGIEnabled())
+#endif
     {
         // Hardware probes already applied sky intensity to misses. Scaling
         // again would also dim light bounced from lamps and emitters.
-        const vec3 ddgiIrradiance = evaluateFlaxDDGIIrradiance(worldPos, N, V);
+        // Share the grid snapshot, but retain direction-specific probe bias and visibility.
+        FlaxDDGIData grid = buildFlaxDDGIData(lighting);
+#ifdef HMOBILE_QUAD_DIFFUSE
+        const vec3 ddgiIrradiance = productionLighting ? quadDiffuse :
+            evaluateFlaxDDGIIrradiance(grid, worldPos, N, V);
+#else
+        const vec3 ddgiIrradiance = evaluateFlaxDDGIIrradiance(grid, worldPos, N, V);
+#endif
         vec3 bounced = kD * ddgiIrradiance * baseColor / PI;
         float weight = saturate(lighting.light.ddgiParams0.x);
         if (useHardwareProbes)
         {
+#ifdef HMOBILE_APPLE_TILE
+            weight = probeCoverage;
+#else
             weight = hardwareProbeWeight(worldPos, N, V);
+#endif
             // Evaluate DDGI along the reflection vector R (matched to unoccludedReflIrradiance(R))
             // so upward-tilted windows reflecting open sky retain full sky visibility while
             // canyon-facing windows/glass reflecting shaded buildings are physically occluded.
-            const vec3 ddgiReflIrradiance = evaluateFlaxDDGIIrradiance(worldPos, R, V);
+            const vec3 ddgiReflIrradiance = evaluateFlaxDDGIIrradiance(grid, worldPos, R, V);
             const float specAO = saturate(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
             const float skyReflLum = max(luminance(unoccludedReflIrradiance * intensity), 1.0e-4);
             const float macroReflVis = saturate(luminance(ddgiReflIrradiance) / skyReflLum);
@@ -1001,7 +1098,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         diffuse = lerp(diffuse, bounced, weight);
     }
 
-    const uint debugMode = uint(lighting.light.iblDebugInfo.x);
+    const uint debugMode = productionLighting ? 0u : uint(lighting.light.iblDebugInfo.x);
     if(debugMode == 1u)
     {
         return diffuse * ao;
@@ -1197,7 +1294,7 @@ float4 fragmentMain(VSOutput input) : SV_Target
     float  depthSample     = getBindlessTexture(kGBufferDepthIndex).Sample(input.uv).r;
 #endif
 
-    if(lightCoarseCulling.debugInfo.x > 0.5)
+    if(!productionLighting && lightCoarseCulling.debugInfo.x > 0.5)
     {
         return float4(computeCoarseCullHeatmap(input.uv, baseColorSample.rgb, depthSample > 0.0001), 1.0);
     }
@@ -1230,7 +1327,7 @@ float4 fragmentMain(VSOutput input) : SV_Target
     }
 
     // Host material views reuse the lighting debug selector without changing the shader ABI.
-    const uint surfaceView = uint(lighting.light.iblDebugInfo.x);
+    const uint surfaceView = productionLighting ? 0u : uint(lighting.light.iblDebugInfo.x);
     if(surfaceView == 5u) return float4(baseColor, 1.0);
     if(surfaceView == 6u) return float4(N * 0.5 + 0.5, 1.0);
     if(surfaceView == 7u) return float4(float3(1.0 / (1.0 + abs(viewDepth) * 0.05)), 1.0);
@@ -1356,8 +1453,41 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     float4 baseColorSample = tile.base;
     float4 packedSample = tile.material;
     float4 emissiveSample = tile.emissive;
+#ifdef HMOBILE_QUAD_DIFFUSE
+    uint4 raw = IsHelperLane() ? uint4(0) : uint4(tile.depthBytes);
+    uint4 b = raw & 255u;
+#else
     uint4 b = uint4(tile.depthBytes);
+#endif
     float depthSample = asfloat(b.x | (b.y << 8) | (b.z << 16) | (b.w << 24));
+#ifdef HMOBILE_QUAD_DIFFUSE
+    // All quad ops precede sky/debug exits. Every lane contributes initialized
+    // values, including helper fragments on partial quads.
+    float3 quadDiffuse = float3(0.0);
+    if (productionLighting && flaxDDGIEnabled())
+    {
+        uint4 tags = raw >> 8;
+        uint tag = tags.x | (tags.y << 3) | (tags.z << 6) | (tags.w << 9);
+        bool surface = depthSample > 0.0001 && all(input.uv >= 0.0) && all(input.uv < 1.0);
+        float3 p = surface ? reconstructWorldPosition(input.uv, depthSample) : float3(0.0);
+        float3 n = surface ? decodeNormalOct(packedSample.rg) : float3(0, 1, 0);
+        float3 eye = surface ? normalize(camera.cameraPosition - p) : float3(0, 0, 1);
+        bool covered = surface && (lighting.light.ddgiFlaxRadianceSourceParams.y == 0u ||
+                                   hardwareProbeWeight(p, n, eye) > 0.0);
+        float3 dp = p - QuadReadLaneAt(p, 0);
+        float3 n0 = QuadReadLaneAt(n, 0);
+        uint tag0 = QuadReadLaneAt(tag, 0);
+        float2 leader = QuadReadLaneAt(input.position.xy, 0);
+        uint ok = uint(covered && tag != 0u && tag == tag0 && dot(n, n0) > 0.998 &&
+                       abs(dot(dp, n0)) < 0.002 && dot(dp, dp) < 0.0025);
+        uint agree = QuadReadLaneAt(ok, 0) & QuadReadLaneAt(ok, 1) &
+                     QuadReadLaneAt(ok, 2) & QuadReadLaneAt(ok, 3);
+        if (covered && (agree == 0u || all(input.position.xy == leader)))
+            quadDiffuse = evaluateFlaxDDGIIrradiance(p, n, eye);
+        float3 sharedValue = QuadReadLaneAt(quadDiffuse, 0);
+        if (agree != 0u) quadDiffuse = sharedValue;
+    }
+#endif
 #elif defined(MGIP_TILE_DEFERRED)
     float4 baseColorSample=tileBase.SubpassLoad();
     float4 packedSample=tileMaterial.SubpassLoad();
@@ -1385,7 +1515,7 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     float3 hdrColor = max(ambient + direct + emissiveSample.rgb, 0.0);
     float shadowSignal = sun.shadowSignal;
 #else
-    if(lightCoarseCulling.debugInfo.x > 0.5)
+    if(!productionLighting && lightCoarseCulling.debugInfo.x > 0.5)
     {
         return float4(computeCoarseCullHeatmap(input.uv, baseColorSample.rgb, depthSample > 0.0001), 1.0);
     }
@@ -1411,14 +1541,16 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     float metallic = saturate(packedSample.b);
     float roughness = saturateRoughness(baseColorSample.a);
     float ao = saturate(packedSample.a);
+#ifndef HMOBILE_APPLE_TILE
     if(lighting.light.indirectLightingLifecycleInfo.x > 0.5)
     {
         ao *= saturate(getBindlessTexture(kAOTextureIndex).SampleLevel(input.uv, 0.0).r);
     }
+#endif
     float viewDepth = computeViewDepth(worldPos);
 
     // Host material views reuse the lighting debug selector without changing the shader ABI.
-    const uint surfaceView = uint(lighting.light.iblDebugInfo.x);
+    const uint surfaceView = productionLighting ? 0u : uint(lighting.light.iblDebugInfo.x);
     if(surfaceView == 5u) return float4(baseColor, 1.0);
     if(surfaceView == 6u) return float4(N * 0.5 + 0.5, 1.0);
     if(surfaceView == 7u) return float4(float3(1.0 / (1.0 + abs(viewDepth) * 0.05)), 1.0);
@@ -1428,11 +1560,28 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     if(surfaceView >= 11u && surfaceView <= 13u)
         return float4(hardwareProbeDebug(worldPos, N, V, surfaceView), 1.0);
 
+#ifdef HMOBILE_APPLE_TILE
+    if(surfaceView == 14u)
+        return float4(evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness), 1.0);
+    if(surfaceView == 15u)
+        return float4(evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness).color, 1.0);
+    if(surfaceView == 16u)
+        return float4(evaluatePointLightsCoarse(input.uv, N, V, worldPos, baseColor, metallic, roughness), 1.0);
+#endif
     // Evaluate SSR first so its confidence can drive IBL specular blending.
+#ifdef HMOBILE_APPLE_TILE
+    const float4 ssr = float4(0.0);
+#else
     float4 ssr = evaluateSSR(input.uv, N, V, baseColor, metallic, roughness);
-    vec3 ambient = evaluateEnvironmentIBL(worldPos, N, V, baseColor, metallic, roughness, ao, ssr, input.uv);
+#endif
+    vec3 ambient = evaluateEnvironmentIBL(worldPos, N, V, baseColor, metallic, roughness, ao, ssr, input.uv
+#ifdef HMOBILE_QUAD_DIFFUSE
+        , quadDiffuse
+#endif
+        );
     vec3 directColor = vec3(0.0, 0.0, 0.0);
     float shadowSignal = 1.0;
+#ifndef HMOBILE_APPLE_TILE
     if(lighting.light.indirectLightingLifecycleInfo.w > 0.5)
     {
         const float4 rtDiffSample = getBindlessTexture(kRTDirectDiffuseIndex).SampleLevel(input.uv, 0.0);
@@ -1447,14 +1596,23 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
         shadowSignal = isfinite(rtDiffSample.a) ? saturate(rtDiffSample.a) : 1.0;
     }
     else
+#endif
     {
         DirectionalLightEvaluation directional =
             evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness);
         vec3 pointLights = evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness);
+#ifdef HMOBILE_APPLE_TILE
+        if(surfaceView == 17u) pointLights = vec3(0.0);
+#endif
         directColor = directional.color + pointLights;
         shadowSignal = directional.shadowSignal;
     }
+#ifdef HMOBILE_APPLE_TILE
+    // Hardware probes resolve emission at the ray hit. No proxy area lights are uploaded.
+    vec3 emissiveAreaLights = vec3(0.0);
+#else
     vec3 emissiveAreaLights = evaluateFlaxEmissiveAreaLights(N, V, worldPos, baseColor, metallic, roughness);
+#endif
 
     vec3 hdrColor =
         max(ambient + directColor + emissiveAreaLights + emissiveSample.rgb, 0.0);
@@ -1650,7 +1808,7 @@ float3 applyColorGrade(float3 color, float2 uv)
     color = (color - 0.5) * postProcess.params3.y + 0.5;
     color = pow(max(color, 0.0), float3(1.0 / max(postProcess.params3.z, 0.01)));
     const int tonemapMode = int(postProcess.params4.w + 0.5);
-    if (tonemapMode != 2)
+    if (tonemapMode != 2 && postProcess.params4.z > 0.0)
         color = lerp(color, sampleColorGradingLut(color), saturate(postProcess.params4.z));
 
     float2 centeredUv = uv * 2.0 - 1.0;
@@ -1734,21 +1892,24 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
 #ifdef MGIP_TILE_POST
     if(lighting.light.indirectLightingLifecycleInfo.x > 0.5)
         hdrColor *= lerp(1.0, saturate(getBindlessTexture(kAOTextureIndex).SampleLevel(input.uv,0).r), 0.55);
-    float3 bloom = samplePostTexture(kBloomOutputIndex, input.uv);
-#else
-    float3 bloom = samplePostTexture(kBloomOutputIndex, input.uv);
-    if(luminance(bloom) <= 1.0e-6)
-    {
-        bloom = samplePostTexture(kBloomHalfIndex, input.uv) * 0.65
-              + samplePostTexture(kBloomQuarterIndex, input.uv) * 0.35;
-    }
 #endif
-    float bloomEnabled = postProcess.params0.w;
+    // Disabled effects have no input textures to resolve on the mobile path.
+    if (postProcess.params0.w > 0.0 && postProcess.params0.y != 0.0)
+    {
+        float3 bloom = samplePostTexture(kBloomOutputIndex, input.uv);
+#ifndef MGIP_TILE_POST
+        if(luminance(bloom) <= 1.0e-6)
+        {
+            bloom = samplePostTexture(kBloomHalfIndex, input.uv) * 0.65
+                  + samplePostTexture(kBloomQuarterIndex, input.uv) * 0.35;
+        }
+#endif
+        if (postProcess.params4.x > 0.0)
+            bloom += bloom * (proceduralLensDirt(input.uv) * postProcess.params4.y * postProcess.params4.x);
+        hdrColor += bloom * postProcess.params0.y * postProcess.params0.w;
+    }
     float exposure = postProcess.params2.x > 0.5 ? computeAdaptiveExposure() : postProcess.params0.x;
-    float lensEnabled = postProcess.params4.x;
-    float lensDirt = proceduralLensDirt(input.uv) * postProcess.params4.y * lensEnabled;
-    float3 lensBloom = bloom * lensDirt;
-    float3 color = (hdrColor + (bloom + lensBloom) * postProcess.params0.y * bloomEnabled) * exposure;
+    float3 color = hdrColor * exposure;
     // Single display transform for the whole frame (0=ACES, 1=AgX, 2=Single-pass HDR Log2-shaper 3D LUT).
     const int tonemapMode = int(postProcess.params4.w + 0.5);
     if (tonemapMode == 2)

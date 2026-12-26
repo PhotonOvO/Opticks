@@ -33,6 +33,13 @@ namespace demo
 
 	bool DepthPyramidPass::shouldRecord(const PassContext& context) const
 	{
+#ifdef HMOBILE_APPLE_TILE
+		// TileDeferred overwrites depth. Only bootstrap it for a consumer.
+		if (context.params && !context.params->debugOptions.enableGPUOcclusionCulling &&
+		    !context.params->debugOptions.enableGPUMeshletOcclusionCulling &&
+		    !context.params->debugOptions.enableSSR && !context.params->debugOptions.enableAO)
+			return false;
+#endif
 		return context.commandBuffer && m_bindings.pyramid && m_visibility && context.params
 			&& context.params->frameTargets && !context.params->frameTargets->surface.sceneDepthView.isNull();
 	}

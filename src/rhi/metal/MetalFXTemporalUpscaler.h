@@ -44,7 +44,7 @@ public:
               float jitterX, float jitterY, bool resetHistory,
               MTL::Texture* externalOutput = nullptr);
 
-  [[nodiscard]] MTL::Texture* outputTexture() const noexcept { return m_output; }
+  [[nodiscard]] MTL::Texture* outputTexture();
   [[nodiscard]] uint32_t inputWidth() const noexcept { return m_inputWidth; }
   [[nodiscard]] uint32_t inputHeight() const noexcept { return m_inputHeight; }
   [[nodiscard]] uint32_t outputWidth() const noexcept { return m_outputWidth; }

@@ -132,6 +132,8 @@ namespace demo
         glm::vec3 reflectionProbeCenter{};
         glm::vec3 reflectionProbeExtent{};
 		float referenceSkyYaw{}; // radians around world Y
+		uint8_t tileDrawMask{3}; // Diagnostic draws, opaque bit 0 and alpha-tested bit 1
+		bool productionLighting{false}; // Allow the Apple Tile PSO without diagnostic views.
 		int iblDebugMode{0}; // 0=Off, 1=Diffuse, 2=Specular, 3=Fallback ambient, 4=Environment
 		bool enableAO{false};
 		float aoRadius{12.0f};
@@ -516,6 +518,9 @@ namespace demo
 			uint32_t alphaMode{0u};
 				float alphaCutoff{0.5f};
 				bool doubleSided{false};
+			// Vertex skinning changes positions after upload. The static BLAS
+			// cannot represent that pose, so omit it from both RT instance lists.
+			bool skinned{false};
 		};
 
 		std::vector<MeshHandle> meshes;
@@ -545,6 +550,7 @@ namespace demo
 		glm::vec3 lastSortCameraPos{0.0f}; // Camera position used for last sort
 		bool transparentSortDirty{true}; // Force re-sort on first frame
 
+		bool shadowUsesMeshPool = false;
 		UploadBufferRecord shadowPackedVertexBuffer{};
 		UploadBufferRecord shadowPackedIndexBuffer{};
 		std::vector<demo::ShadowPackedMesh> shadowPackedMeshes;

@@ -24,6 +24,8 @@ public:
   void deinit() override;
   [[nodiscard]] SurfaceCapabilities queryCapabilities() const override;
 
+  // Optional override set before init. Zero follows the SDL window.
+  void setFixedExtent(Extent2D size) { m_fixedExtent = size; }
   void updateDrawableSize();
   [[nodiscard]] CA::MetalLayer* layer() const noexcept { return m_layer; }
   [[nodiscard]] Extent2D drawableExtent() const noexcept { return m_extent; }
@@ -33,6 +35,7 @@ private:
   CA::MetalLayer* m_layer{nullptr};
   SDL_Window* m_window{nullptr};
   void* m_metalView{nullptr};
+  Extent2D m_fixedExtent{};
   Extent2D m_extent{};
 };
 

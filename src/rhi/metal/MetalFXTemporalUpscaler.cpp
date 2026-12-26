@@ -105,22 +105,29 @@ void MetalFXTemporalUpscaler::resize(uint32_t inputWidth, uint32_t inputHeight,
   m_scaler->setMotionVectorScaleX(-static_cast<float>(inputWidth));
   m_scaler->setMotionVectorScaleY(static_cast<float>(inputHeight));
 
-  // MetalFX writes the output via internal compute, so ShaderWrite is required
-  // (missing it silently yields a black image).
-  auto* texDesc = MTL::TextureDescriptor::texture2DDescriptor(
-    MTL::PixelFormatRGBA16Float, outputWidth, outputHeight, /*mipmapped*/ false);
-  texDesc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageShaderWrite |
-                    MTL::TextureUsageRenderTarget);
-  texDesc->setStorageMode(MTL::StorageModePrivate);
-  m_output = m_device->newTexture(texDesc);
-  texDesc->release();
-
   m_inputWidth = inputWidth;
   m_inputHeight = inputHeight;
   m_outputWidth = outputWidth;
   m_outputHeight = outputHeight;
   m_depthReversed = depthReversed;
   m_depthFormat = depthFormat;
+}
+
+MTL::Texture* MetalFXTemporalUpscaler::outputTexture()
+{
+  // Most callers supply a history texture. Allocate the fallback only on demand.
+  if(m_output || !m_scaler)
+    return m_output;
+  // MetalFX writes the output via internal compute, so ShaderWrite is required
+  // (missing it silently yields a black image).
+  auto* texDesc = MTL::TextureDescriptor::texture2DDescriptor(
+    MTL::PixelFormatRGBA16Float, m_outputWidth, m_outputHeight, /*mipmapped*/ false);
+  texDesc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageShaderWrite |
+                    MTL::TextureUsageRenderTarget);
+  texDesc->setStorageMode(MTL::StorageModePrivate);
+  m_output = m_device->newTexture(texDesc);
+
+  return m_output;
 }
 
 bool MetalFXTemporalUpscaler::setContentExtent(uint32_t width, uint32_t height)
@@ -140,7 +147,7 @@ void MetalFXTemporalUpscaler::encode(MTL4::CommandBuffer* commandBuffer,
                                      float jitterX, float jitterY, bool resetHistory,
                                      MTL::Texture* externalOutput)
 {
-  MTL::Texture* output = externalOutput != nullptr ? externalOutput : m_output;
+  MTL::Texture* output = externalOutput != nullptr ? externalOutput : outputTexture();
   if(m_scaler == nullptr || output == nullptr || commandBuffer == nullptr ||
      color == nullptr || depth == nullptr || motion == nullptr)
     return;
