@@ -1,5 +1,7 @@
 # Frontier 统一光照与场景虚拟化
 
+后续开发见 [FrontierRenderer 长任务清单](frontier-goal.md)，包含可直接使用的 `/goal` 指令、任务依赖和验收方法。
+
 当前分支为 `dev_frontier`。以下数据来自 M3 Ultra 上运行的 Metal 4。D3D12 的八个相关着色器入口通过 SM 6.6 DXIL 编译。Windows 运行、驱动行为和跨后端图像一致性尚未验证。基础三模式和四个视角的结果见 [Metal 预览](frontier-metal.md)。
 
 ## 运行两阶段联合配置
