@@ -506,7 +506,10 @@ namespace demo
 		[[nodiscard]] rhi::Extent2D getSceneExtent() const { return m_swapchainDependent.sceneTargets.renderExtent; }
 		// Display-resolution extent (post/output/present).
 		[[nodiscard]] rhi::Extent2D getDisplayExtent() const { return m_swapchainDependent.sceneTargets.displayExtent; }
-		void setSceneRenderScale(float scale);
+		void setSceneRenderScale(float scale, bool displayHdr);
+        rhi::Extent2D hdrExtent() const {
+            return m_swapchainDependent.sceneTargets.displayHdr ? getDisplayExtent() : getSceneExtent();
+        }
 		PersistentTextureState outputState;
 		// --dump-frame. requestOutputTextureDump records the path; flushPendingOutputTextureDump
 		// copies the final-color output through the upload manager's own submission, waits for
@@ -774,6 +777,8 @@ namespace demo
 		SwapchainDependentResources m_swapchainDependent;
 		// Surface/swapchain/acquire/present state lives independently of the
 		float m_sceneRenderScale{1.0f};
+        bool m_displayHdr{};
+		bool m_requireMaterialAlpha{};
 		// --dump-frame state: a pending path means the next flush copies and writes it.
 		std::string m_pendingFrameDumpPath;
 		std::string m_pendingFrameHdrDumpPath;

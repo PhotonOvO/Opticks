@@ -327,7 +327,7 @@ void MetalSwapchain::encodePresent(CommandBuffer& commandBuffer)
           depth->nativeTexture, motion->nativeTexture,
           m_fgInputs.motionScaleX, m_fgInputs.motionScaleY,
           m_fgInputs.jitterX, m_fgInputs.jitterY,
-          m_fgInputs.fovRadians, m_fgInputs.nearZ, m_fgInputs.farZ, m_fgInputs.aspect);
+          m_fgInputs.fovRadians, m_fgInputs.nearZ, m_fgInputs.farZ, m_fgInputs.aspect, m_fgInputs.reset);
       }
     }
     m_presentEncoded = true;

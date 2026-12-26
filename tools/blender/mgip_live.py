@@ -32,7 +32,7 @@ def load_library(path):
             ('create', P, [I, I]), ('destroy', None, [P]), ('error', S, []),
             ('begin', I, [P]), ('packed', I, [P, I, S, I]), ('node', I, [P, I, P]), ('light', I, [P, I, I, P]),
             ('material', I, [P, I, P, S]), ('mesh', I, [P, I, I, I, P, P, P, I, P]),
-            ('submit', I, [P, I, P]), ('poll', I, [P, I, P, C.c_size_t])):
+            ('deform', I, [P, I, I, P, P]), ('submit', I, [P, I, P]), ('poll', I, [P, I, P, C.c_size_t])):
         fn = getattr(dll, 'mg_' + name)
         fn.argtypes, fn.restype = args, result
     schema = dll.mg_schema()
@@ -339,6 +339,8 @@ class Session:
         self.call('begin')
         self.names = names
         self.ids = {name: i for i, name in enumerate(names)}
+        self.topology = {}
+        self.deformed = False
         self.poses, self.lights, self.slots, self.hashes = {}, {}, {}, {}
         self.materials, self.values = {}, {}
         self.packed = set()
@@ -381,6 +383,7 @@ class Session:
         self.slots[name] = tuple(m.name_full if m else '' for m in slots)
         arrays = geometry(obj.data)
         self.hashes[name] = signature(arrays)
+        self.topology[name] = signature(arrays[2:])
         self.mesh_ids[name] = obj.original.data.session_uid
         pos, normal, uv, tris, materials = arrays
         for slot in np.unique(materials):
@@ -402,6 +405,11 @@ class Session:
         # No evaluated Blender reference survives the callback, including across undo.
         self.options = settings_snapshot(graph.scene.original)
         deadline = time.perf_counter() + 0.005
+        settings = graph.scene.original.mgip_render
+        hybrid = settings.pipeline == 'Frontier' and settings.frontier_mode == 'HybridRT'
+        if getattr(self, 'deformed', False) and not hybrid:
+            # Raster shadows and other pipelines own independent geometry.
+            self.restart(self.objects(graph))
         recovering = self.undo_pending
         if self.undo_pending:
             # Blender invalidates evaluated geometry for unrelated objects on undo.
@@ -447,7 +455,22 @@ class Session:
             name = self.checks.pop()
             obj = self.evaluated(graph, name)
             self.inspected += 1
-            if name in self.hashes and (not obj or obj.type != 'MESH' or signature(geometry(obj.data)) != self.hashes[name]):
+            if name not in self.hashes:
+                continue
+            arrays = geometry(obj.data) if obj and obj.type == 'MESH' else None
+            digest = signature(arrays) if arrays else None
+            if digest != self.hashes[name]:
+                if (hybrid and arrays and len(arrays[0]) and self.shown and not self.building and
+                        self.stats.get("mode") == "HybridRT" and
+                        (obj.data.shape_keys or obj.original.data.shape_keys or
+                         any(m.type == 'ARMATURE' for m in obj.modifiers)) and
+                        signature(arrays[2:]) == self.topology[name]):
+                    pos, normals = arrays[:2]
+                    self.call('deform', self.ids[name], len(pos), pos.ctypes.data, normals.ctypes.data)
+                    self.hashes[name] = digest
+                    self.edited_meshes.add(name)
+                    self.deformed = changed = True
+                    continue
                 self.edited_meshes.add(name)
                 self.restart(self.objects(graph))
                 return

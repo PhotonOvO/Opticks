@@ -3,7 +3,7 @@
 //
 // Mirrors tools/rt_demo/ddgi_compile.c but takes the descriptor-table sizes from
 // the command line so multiple GI kernels can share one root signature shape:
-//   rt_kernel_compile <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount] [sdk]
+//   rt_kernel_compile <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount] [sdk] [constantAndSamplerSpace]
 // Defaults match the SDF comparison kernel (SRV 11 / UAV 2 / sampler 5 / CBV 1).
 
 #include <metal_irconverter/metal_irconverter.h>
@@ -39,7 +39,7 @@ int main(int argc, char** argv)
   if(argc < 4)
   {
     fprintf(stderr,
-            "usage: %s <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount] [sdk]\n",
+            "usage: %s <dxil> <entry> <out.metallib> [srvCount] [uavCount] [smpCount] [sdk] [constantAndSamplerSpace]\n",
             argv[0]);
     return 2;
   }
@@ -50,6 +50,7 @@ int main(int argc, char** argv)
   const uint32_t uavCount = argc > 5 ? (uint32_t)atoi(argv[5]) : 2u;
   const uint32_t smpCount = argc > 6 ? (uint32_t)atoi(argv[6]) : 5u;
 
+  const uint32_t constantAndSamplerSpace = argc > 8 ? (uint32_t)atoi(argv[8]) : 0u;
   size_t dxilSize = 0;
   uint8_t* dxil = read_file(dxilPath, &dxilSize);
   if(dxil == NULL || dxilSize == 0)
@@ -73,7 +74,7 @@ int main(int argc, char** argv)
     .RangeType = IRDescriptorRangeTypeSampler,
     .NumDescriptors = smpCount,
     .BaseShaderRegister = 0,
-    .RegisterSpace = 0,
+    .RegisterSpace = constantAndSamplerSpace,
     .Flags = 0,
     .OffsetInDescriptorsFromTableStart = 0};
   IRRootParameter1 params[4] = {
@@ -87,7 +88,7 @@ int main(int argc, char** argv)
      .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &smp},
      .ShaderVisibility = IRShaderVisibilityAll},
     {.ParameterType = IRRootParameterTypeCBV,
-     .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0, .Flags = IRRootDescriptorFlagNone},
+     .Descriptor = {.ShaderRegister = 0, .RegisterSpace = constantAndSamplerSpace, .Flags = IRRootDescriptorFlagNone},
      .ShaderVisibility = IRShaderVisibilityAll}};
   IRVersionedRootSignatureDescriptor rs;
   memset(&rs, 0, sizeof(rs));

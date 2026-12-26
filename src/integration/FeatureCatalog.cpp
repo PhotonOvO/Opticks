@@ -13,7 +13,8 @@ using K = Kind;
 constexpr const char* pipelines[]{"Mobile","Frontier","HMobile"};
 constexpr RendererType types[]{RendererType::mobile,RendererType::frontier,RendererType::hmobile};
 constexpr const char* frontierModes[]{"DiagnosticRaster","PathTracing","HybridRT"};
-constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal"};
+constexpr const char* reuseModes[]{"Off","GI","PT"};
+constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal","ReflectionMotion"};
 constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission"};
 constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity","Probes","DDGI Irradiance","DDGI Visibility","DDGI Cascades"};
 constexpr const char* probeCascades[]{"Near","Far","Both","Outer","All"};
@@ -60,7 +61,7 @@ constexpr FeatureParameter entries[]{
   {P::rayBounces,"rt_bounces","Secondary bounces","Lighting",K::scalar,1,1,4,"Frontier"},
   {P::rayDistance,"rt_distance","Ray distance","Lighting",K::scalar,1000,0.1f,100000,"Frontier"},
   {P::rayBias,"rt_bias","Ray offset","Lighting",K::scalar,0.001f,0.00001f,0.1f,"Frontier"},
-  {P::rayView,"rt_view","Hybrid output","Renderer",K::choice,0,0,15,"Frontier","",rayViews},
+  {P::rayView,"rt_view","Hybrid output","Renderer",K::choice,0,0,16,"Frontier","",rayViews},
   {P::previewSun,"preview_sun","Sun when scene has no lights","Lighting",K::toggle,0,0,1,"HMobile"},
   {P::probeGI,"probe_gi","DDGI (RT probes)","Ray Tracing",K::toggle,1,0,1,"HMobile"},
   {P::probeCascade,"probe_cascade","Probe cascade","Debug",K::choice,0,0,4,"HMobile","probe_gi",probeCascades},
@@ -69,6 +70,22 @@ constexpr FeatureParameter entries[]{
   {P::tvb2,"tvb2","Compute visibility (Frontier / HMobile)","Renderer",K::toggle,0,0,1},
   {P::cyclesLights,"cycles_lights","Cycles inverse-square lights","Lighting",K::toggle,0,0,1,"Frontier"},
   {P::rayFrames,"rt_frames","Hybrid still frames","Renderer",K::scalar,8,1,128,"Frontier"},
+  {P::objectMotion,"rt_motion","Object and deformation motion","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::worldCache,"rt_cache","World radiance cache","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::adaptiveRays,"rt_adaptive","Adaptive rays","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::rayBudget,"rt_budget_ms","Hybrid lighting budget (ms)","Lighting",K::scalar,0,0,100,"Frontier"},
+  {P::rayUpscale,"rt_upscale","Temporal reconstruction","Renderer",K::toggle,0,0,1,"Frontier"},
+  {P::resolutionBudget,"rt_resolution_ms","Hybrid resolution budget (ms)","Renderer",K::scalar,0,0,200,"Frontier"},
+  {P::lightTree,"rt_light_tree","Light tree","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::pathReuse,"rt_reuse","Path reuse (experimental)","Lighting",K::choice,0,0,2,"Frontier","",reuseModes},
+  {P::guiding,"rt_guiding","Diffuse path guiding","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::wavefront,"rt_wavefront","Split ray traversal","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::materialBins,"vb_materials","VB2 compute materials","Renderer",K::toggle,0,0,1,"Frontier"},
+  {P::lodPixels,"vg_lod_px","GPU LOD error (px)","Renderer",K::scalar,0,0,32,"Frontier"},
+  {P::proxyPixels,"vg_rt_px","Shared scene LOD error (px)","Renderer",K::scalar,0,0,32,"Frontier"},
+  {P::textureBudget,"vt_mb","Texture payload budget (MiB)","Renderer",K::scalar,0,0,16384,"Frontier"},
+  {P::frameBudget,"rt_frame_ms","GPU graph budget (ms)","Renderer",K::scalar,0,0,200,"Frontier"},
+  {P::texturePages,"vt_pages","Paged base color","Renderer",K::toggle,0,0,1,"Frontier"},
 };
 static_assert(std::size(entries)==size_t(P::count));
 static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
@@ -148,7 +165,9 @@ bool RenderSettings::samePipeline(const RenderSettings& other) const
 {
   // Frontier owns a superset of screen resources. Changing its graph keeps
   // the GPU scene and the device alive, including across diagnostic raster.
-  return type()==other.type() && residentScreen()==other.residentScreen();
+  return type()==other.type() && residentScreen()==other.residentScreen() &&
+         (*this)[P::lodPixels]==other[P::lodPixels] && (*this)[P::proxyPixels]==other[P::proxyPixels] &&
+         (*this)[P::textureBudget]==other[P::textureBudget] && (*this)[P::texturePages]==other[P::texturePages];
 }
 void RenderSettings::validate() const
 {
@@ -220,9 +239,12 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
     case RendererType::mobile: out.pipeline=MobileSettings{bool(v[P::occlusion]),features.gtao,features.ssr,std::nullopt}; break;
     case RendererType::frontier: {
       FrontierSettings product{bool(v[P::clustered]),bool(v[P::atlas])};
+      d.frontierLodPixels=v[P::lodPixels];
       product.tvb2=bool(v[P::tvb2]);
+      product.materialBins=product.tvb2 && bool(v[P::materialBins]);
       product.hybrid={hybrid(),bool(v[P::restir]),bool(v[P::compact]),uint32_t(v[P::raySamples]),
-        uint32_t(v[P::rayBounces]),v[P::rayDistance],v[P::rayBias],uint32_t(v[P::rayView])};
+        uint32_t(v[P::rayBounces]),v[P::rayDistance],v[P::rayBias],uint32_t(v[P::rayView]),
+        bool(v[P::objectMotion]),bool(v[P::worldCache]),bool(v[P::adaptiveRays]),v[P::rayBudget],bool(v[P::rayUpscale]),v[P::resolutionBudget],bool(v[P::lightTree]),uint32_t(v[P::pathReuse]),bool(v[P::guiding]),bool(v[P::wavefront]),v[P::frameBudget]};
       out.pipeline=product;
       break;
     }

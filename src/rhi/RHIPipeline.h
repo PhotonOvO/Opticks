@@ -302,6 +302,7 @@ struct GraphicsPipelineDesc
 enum class ComputeBindingABI : uint8_t
 {
   standard = 0,          // Native backend ArgumentTable / DescriptorSet binding
+  materialArgumentBuffer = 2, // Metal texture array and sampler in a nested argument buffer
   mscRootSignature = 1,  // Metal Shader Converter GRS ABI (slot 0=SRV, 1=UAV, 2=Sampler, root 0=CBV b0); identical to standard on Vulkan/D3D12
 };
 

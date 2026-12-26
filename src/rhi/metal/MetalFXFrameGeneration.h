@@ -61,7 +61,7 @@ public:
                            MTL::Texture* depth, MTL::Texture* motion,
                            float motionScaleX, float motionScaleY,
                            float jitterX, float jitterY,
-                           float fovRadians, float nearZ, float farZ, float aspect);
+                           float fovRadians, float nearZ, float farZ, float aspect, bool reset);
 
   // Hand the frame to the present thread (dual presentation). Called from the
   // render thread after the frame's GPU work is committed.

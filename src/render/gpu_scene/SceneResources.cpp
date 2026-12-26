@@ -131,12 +131,12 @@ namespace demo
 		*this = SceneResources{};
 	}
 
-	void SceneResources::update(rhi::CommandBuffer& cmd, rhi::Extent2D newSize, float renderScale)
+	void SceneResources::update(rhi::CommandBuffer& cmd, rhi::Extent2D newSize, float renderScale, bool displayHdr)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.SceneResources.Resize");
 		const float clampedScale = std::clamp(renderScale, 0.1f, 1.0f);
 		if (newSize.width == m_createInfo.size.width && newSize.height == m_createInfo.size.height &&
-			clampedScale == m_createInfo.renderScale)
+			clampedScale == m_createInfo.renderScale && displayHdr == m_createInfo.displayHdr)
 		{
 			return;
 		}
@@ -144,6 +144,7 @@ namespace demo
 		destroy();
 		m_createInfo.size = newSize;
 		m_createInfo.renderScale = clampedScale;
+        m_createInfo.displayHdr = displayHdr;
 		create(cmd);
 	}
 
@@ -336,7 +337,7 @@ namespace demo
 		// Create HDR scene color and mobile bloom targets for the GPU-driven post chain.
 		{
 			m_resources.sceneColorHdrImage.image =
-				createImage(makeTextureDesc(kSceneColorHdrFormat, renderExtent, colorTargetUsage,
+				createImage(makeTextureDesc(kSceneColorHdrFormat, m_createInfo.displayHdr ? m_createInfo.size : renderExtent, colorTargetUsage,
 				                            rhi::SampleCount::count1, 1, "RenderSceneColorHDR"));
 
 			m_resources.sceneColorHdrView = createView(m_resources.sceneColorHdrImage.image, kSceneColorHdrFormat,

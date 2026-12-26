@@ -82,6 +82,7 @@ public:
     float nearZ{0.1f};
     float farZ{1000.0f};
     float aspect{1.0f};
+    bool reset{};
   };
   virtual void setFrameGenerationEnabled(bool /*enabled*/) {}
   virtual void setFrameGenerationInputs(const FrameGenerationDesc& /*desc*/) {}

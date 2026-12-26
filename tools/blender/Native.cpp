@@ -155,6 +155,16 @@ API int mg_mesh(Viewport* v,int i,int material,int count,const float* positions,
     return 0;
   });
 }
+API int mg_deform(Viewport* v,int node,int count,const float* positions,const float* normals)
+{
+  return checked([&]{
+    if(node<0 || count<=0 || !positions || !normals)throw std::runtime_error("Invalid deformation");
+    auto& mesh=v->staging.deformations[node];
+    mesh.positions.assign(positions,positions+size_t(count)*3);
+    mesh.normals.assign(normals,normals+size_t(count)*3);
+    return 0;
+  });
+}
 API int mg_submit(Viewport* v,int rev,const float* camera)
 {
   return checked([&]{

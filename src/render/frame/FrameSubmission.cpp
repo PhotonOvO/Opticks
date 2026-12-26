@@ -73,10 +73,10 @@ using namespace frame_detail;
 			return rhi::TextureFormat::d32Sfloat;
 		}
 
-		[[nodiscard]] rhi::TextureFormat findPortableGBufferEmissiveFormat(rhi::Device& device)
+		[[nodiscard]] rhi::TextureFormat findPortableGBufferEmissiveFormat(rhi::Device& device, bool requireMaterialAlpha)
 		{
 			for (rhi::TextureFormat fmt : {
-					 device.getBackendInfo().type == rhi::BackendType::d3d12
+					 requireMaterialAlpha || device.getBackendInfo().type == rhi::BackendType::d3d12
                          ? rhi::TextureFormat::rgba16Sfloat : rhi::TextureFormat::r11g11b10Ufloat,
 					 rhi::TextureFormat::rgba16Sfloat,
 				 })
@@ -599,7 +599,7 @@ using namespace frame_detail;
 			return;
 		}
 		const rhi::TextureFormat depthFormat = findPortableDepthFormat(m_runtime.device());
-		const rhi::TextureFormat emissiveFormat = findPortableGBufferEmissiveFormat(m_runtime.device());
+		const rhi::TextureFormat emissiveFormat = findPortableGBufferEmissiveFormat(m_runtime.device(), m_requireMaterialAlpha);
 		const rhi::TextureFormat gbufferNormalFormat =
 #if defined(__ANDROID__)
 			rhi::TextureFormat::rgba8Unorm;
@@ -611,11 +611,12 @@ using namespace frame_detail;
 			.color = {
 				rhi::TextureFormat::rgba8Unorm, // GBuffer0: BaseColor.rgb + roughness
 				gbufferNormalFormat, // GBuffer1: oct normal.xy (16-bit on desktop) + metallic + AO
-				emissiveFormat, // GBuffer2: emissive.rgb, thin transmission on D3D12
+				emissiveFormat, // GBuffer2: emissive.rgb, optional thin transmission or specular F0
 			},
 			.depth = depthFormat,
 			.linearSampler = m_state.m_device.sceneLinearSamplerHandle,
 			.renderScale = m_sceneRenderScale,
+            .displayHdr = m_displayHdr,
 		};
 		m_peerAssets.m_resourceBinding.scene->create(m_runtime.device(), cmd, createParams);
 		publishSceneTargets();
@@ -627,7 +628,7 @@ using namespace frame_detail;
 		{
 			return;
 		}
-		m_peerAssets.m_resourceBinding.scene->update(cmd, size, renderScale);
+		m_peerAssets.m_resourceBinding.scene->update(cmd, size, renderScale, m_displayHdr);
 		publishSceneTargets();
 	}
 
@@ -647,8 +648,9 @@ using namespace frame_detail;
 		m_swapchainDependent.sceneTargets = {};
 	}
 
-	void SceneTargetAccess::setSceneRenderScale(float scale)
+	void SceneTargetAccess::setSceneRenderScale(float scale, bool displayHdr)
 	{
+        m_displayHdr = displayHdr;
 		// Only record the requested scale; the rebuild is consumed at the safe point in
 		// m_state.prepareFrameResources (before beginFrame), never mid-recording, so no active
 		// command buffer can retain a destroyed pre-resize texture.
@@ -695,7 +697,8 @@ using namespace frame_detail;
 
 		const rhi::Extent2D gBufferSize = m_peerTargets.m_swapchainDependent.sceneTargets.displayExtent;
 		const bool renderScaleChanged =
-			m_peerTargets.m_swapchainDependent.sceneTargets.renderScale != m_peerTargets.m_sceneRenderScale;
+			m_peerTargets.m_swapchainDependent.sceneTargets.renderScale != m_peerTargets.m_sceneRenderScale ||
+            m_peerTargets.m_swapchainDependent.sceneTargets.displayHdr != m_peerTargets.m_displayHdr;
 		if (!extentChanged(gBufferSize, m_peerTargets.m_swapchainDependent.viewportSize) && !renderScaleChanged)
 		{
 			return;
@@ -830,7 +833,8 @@ using namespace frame_detail;
 				     viewportExtent.width, viewportExtent.height);
 			}
 		}
-		std::memcpy(cameraAlloc.cpuPtr, &cameraData, sizeof(cameraData));
+		cameraData.motionOptions = glm::vec4(params.debugOptions.frontierObjectMotion ? 1.f : 0.f,0,0,0);
+        std::memcpy(cameraAlloc.cpuPtr, &cameraData, sizeof(cameraData));
 		transientAllocator.flushAllocation(cameraAlloc, sizeof(cameraData));
 
 		return PreparedFrameRecording{

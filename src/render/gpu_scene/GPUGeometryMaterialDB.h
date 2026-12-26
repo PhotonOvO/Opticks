@@ -141,6 +141,7 @@ namespace demo
 		{
 			uint32_t instance{};
 			const glm::mat4* transform{};
+            std::shared_ptr<const std::vector<glm::vec3>> areas;
 			const glm::vec4* baseColor{};
 			const glm::vec3* emissive{};
 			float metallic{};

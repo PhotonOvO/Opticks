@@ -103,29 +103,81 @@ try:
             assert s.stats['aov'] == 0 and s.stats['spp'] == 5
             if s.stats.get('hybrid_compiled'):
                 settings.frontier_mode = 'HybridRT'
+                settings.tvb2 = True
                 draw()
-                assert s.stats['denoiser'] == 'REBLUR_DIFFUSE_SPECULAR'
+                assert s.stats['tvb2_active'] and not s.stats['compute_atlas'], s.stats
+                expected = ('MTL4FXTemporalDenoisedScaler' if s.stats['backend'] == 'metal'
+                            else 'REBLUR_DIFFUSE_SPECULAR')
+                assert s.stats['denoiser'] == expected, s.stats
                 ctx.scene.camera.location.x += 0.15
                 ctx.view_layer.update()
                 draw()
                 ctx.scene.camera.location.x -= 0.15
                 ctx.view_layer.update()
+                # Fixed camera. A translation to the left gives positive previous-minus-current U.
+                cube = bpy.data.objects['Cube']
+                settings.rt_motion = settings.rt_cache = settings.rt_adaptive = True
+                settings.rt_samples = settings.rt_bounces = 2
+                settings.rt_view = 'Motion'
+                for vb in (True, False):
+                    settings.tvb2 = vb
+                    draw()
+                    cube.location.x -= 0.15
+                    ctx.view_layer.update()
+                    draw()
+                    assert s.stats['rt_motion'] and s.stats['rt_cache'] and s.stats['rt_adaptive']
+                    assert s.stats['tvb2_active'] == vb and s.pixels[:, :, :3].max() > 5
+                    # Changing compaction forces another submission without moving the object.
+                    settings.rt_compact = not settings.rt_compact
+                    draw()
+                    assert s.pixels[:, :, :3].max() <= 2
+                cube.location.x += 0.30
+                ctx.view_layer.update()
+                settings.rt_motion = settings.rt_cache = settings.rt_adaptive = False
+                settings.rt_samples = settings.rt_bounces = 1
+                settings.rt_view = 'Beauty'
+                settings.tvb2 = True
                 settings.rt_compact = False
                 draw()
                 assert s.stats['mode'] == 'HybridRT'
-                for scale in (0.75, 1.0):
+                settings.rt_upscale = settings.vb_materials = settings.rt_light_tree = True
+                settings.rt_samples = settings.rt_bounces = 2
+                for scale, reuse in ((.75, 'GI'), (.75, 'PT'), (.75, 'Off'), (1., 'Off')):
+                    settings.rt_reuse = reuse
+                    settings.rt_cache = settings.rt_adaptive = reuse != 'Off'
                     settings.scale = scale
                     draw()
                     assert s.stats['mode'] == 'HybridRT'
                     assert s.stats['scene_uploads'] == uploads
+                    assert s.stats['vb_materials'] and s.stats['rt_upscale']
+                    assert s.stats['render_width'] == int(scale * 640)
+                    assert s.stats['rt_reuse'] == ('Off', 'GI', 'PT').index(reuse)
+                settings.rt_guiding = settings.rt_wavefront = True
+                draw()
+                assert s.stats['rt_guiding'] and s.stats['rt_wavefront']
+                assert s.stats['scene_uploads'] == uploads
+                settings.rt_guiding = settings.rt_wavefront = False
+                settings.rt_upscale = settings.vb_materials = settings.rt_light_tree = False
+                settings.tvb2 = False
                 settings.frontier_mode = 'PathTracing'
                 draw()
                 assert s.stats['mode'] == 'PathTracing' and s.stats['spp'] == 5
             settings.frontier_mode = 'DiagnosticRaster'
             settings.pt_samples = 4
+            settings.tvb2 = settings.atlas = True
             draw()
+            assert s.stats['tvb2_active'] and s.stats['compute_atlas'], s.stats
+            settings.tvb2 = settings.atlas = False
+            draw()
+            assert not s.stats['tvb2_active'] and not s.stats['compute_atlas'], s.stats
             assert s.stats['scene_uploads'] == uploads
             assert s.stats['mode_switches'] == switches + (4 if s.stats['hybrid_compiled'] else 2)
+            for value in (2., 0.):
+                settings.vg_lod_px = settings.vg_rt_px = value
+                settings.vt_mb = value * 32
+                draw()
+                assert s.stats['vg_lod_px'] == value and s.stats['vg_rt_px'] == value
+                assert s.stats['vt_mb'] == value * 32
     print('MGIP features passed', flush=True)
 finally:
     live.unregister()

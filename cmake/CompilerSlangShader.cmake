@@ -861,6 +861,8 @@ function(compile_slang_metal_rt_kernel)
   if(NOT TARGET mgip_rt_kernel_compile)
     add_executable(mgip_rt_kernel_compile
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/rt_kernel_compile.c")
+    get_filename_component(_converter_dir "${MGIP_METALIRCONVERTER_LIB}" DIRECTORY)
+    set_property(TARGET mgip_rt_kernel_compile APPEND PROPERTY BUILD_RPATH "${_converter_dir}")
     target_include_directories(mgip_rt_kernel_compile PRIVATE
       "${MGIP_METALIRCONVERTER_INCLUDE_DIR}")
     target_link_libraries(mgip_rt_kernel_compile PRIVATE "${MGIP_METALIRCONVERTER_LIB}")

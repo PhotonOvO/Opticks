@@ -24,6 +24,8 @@ struct VertexOutput
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
+    float3 objectPos : TEXCOORD5;
+    float3 previousObjectPos : TEXCOORD6;
 };
 
 //------------------------------------------------------------------------------
@@ -49,6 +51,20 @@ float4 sampleBindlessTexture(uint index, float2 uv)
 Sampler2D inTexture[LMaterialTextureCapacity];
 #define sampleBindlessTexture(index, uv) inTexture[index].Sample(uv)
 #endif
+
+float4 readBaseTexture(uint index,float2 uv,uint tag){
+    if(pagedBase(tag)){
+        float2 table=pageTableUV(tag,uv);
+#ifdef DEMO_METAL
+        float page=materialResources.textures[index].SampleLevel(materialResources.sampler,table,0).a;
+        return materialResources.textures[index].SampleLevel(materialResources.sampler,pageUV(tag,uv,page),0);
+#else
+        float page=inTexture[index].SampleLevel(table,0).a;
+        return inTexture[index].SampleLevel(pageUV(tag,uv,page),0);
+#endif
+    }
+    return sampleBindlessTexture(index,uv);
+}
 
 // Set 1: Scene-level camera uniform buffer
 [[vk::binding(LBindCamera, LSetScene)]]
@@ -101,6 +117,8 @@ VertexOutput vertexMain(VertexInput input)
 
     // Pass UV
     output.uv = input.texCoord;
+    output.objectPos = input.position;
+    output.previousObjectPos = input.tangent.w == -4.0 ? input.tangent.xyz : input.position;
 
     // Transform normal and tangent to world space
     // For normals/tangents (w=0), we use the same transform without translation
@@ -119,6 +137,8 @@ struct VertexOutputMdi
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
+    float3 objectPos : TEXCOORD5;
+    float3 previousObjectPos : TEXCOORD6;
     nointerpolation uint drawIndex : TEXCOORD4;
 };
 
@@ -140,6 +160,8 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
     output.position = mul(camera.viewProjection, worldPos);
     output.uv = input.texCoord;
+    output.objectPos = input.position;
+    output.previousObjectPos = input.tangent.w == -4.0 ? input.tangent.xyz : input.position;
     output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
     output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
     output.tangentW = input.tangent.w;
@@ -208,7 +230,7 @@ GBufferOutput fragmentMain(
     if(draw.baseColorTextureIndex >= 0)
     {
         uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.baseColorTextureIndex));
-        float4 texColor = sampleBindlessTexture(baseColorTextureIndex, input.uv);
+        float4 texColor = readBaseTexture(baseColorTextureIndex, input.uv,uint(draw.materialWorkflow));
         color = float4(texColor.rgb * draw.baseColorFactor.rgb, texColor.a * draw.baseColorFactor.a);
     }
     // 2. Alpha test (specialization constant controlled)
@@ -283,6 +305,9 @@ GBufferOutput fragmentMain(
     // Pack outputs（roughness 经 Geometric Specular AA 调制）
     GBufferOutput output;
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
+    if(camera.motionOptions.x>0)
+        ao=motionAux(ao,mul(camera.prevUnjitteredViewProjection,mul(draw.modelMatrix,float4(input.objectPos,1))),
+                        mul(camera.prevUnjitteredViewProjection,mul(draw.prevModelMatrix,float4(input.previousObjectPos,1))));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, surfaceAux(uint(draw.materialWorkflow),mrSample.rgb,draw.emissiveFactor.w));
     return output;
@@ -295,7 +320,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     if(draw.baseColorTextureIndex >= 0)
     {
         uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.baseColorTextureIndex));
-        float4 texColor = sampleBindlessTexture(baseColorTextureIndex, input.uv);
+        float4 texColor = readBaseTexture(baseColorTextureIndex, input.uv,uint(draw.materialWorkflow));
         color = float4(texColor.rgb * draw.baseColorFactor.rgb, texColor.a * draw.baseColorFactor.a);
     }
 
@@ -358,6 +383,9 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 
     GBufferOutput output;
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
+    if(camera.motionOptions.x>0)
+        ao=motionAux(ao,mul(camera.prevUnjitteredViewProjection,mul(draw.modelMatrix,float4(input.objectPos,1))),
+                        mul(camera.prevUnjitteredViewProjection,mul(draw.prevModelMatrix,float4(input.previousObjectPos,1))));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, surfaceAux(uint(draw.materialWorkflow),mrSample.rgb,draw.emissiveFactor.w));
     return output;

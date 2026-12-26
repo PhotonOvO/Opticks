@@ -1085,7 +1085,7 @@ namespace demo
 			.opaqueMDIPipeline = m_surfaceFeature.pipelines.getGBufferOpaqueMDIPipelineHandle(),
 			.alphaTestMDIPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestMDIPipelineHandle(),
 #ifdef DEMO_FRONTIER_VB2
-            .visibilityDevice = m_surfaceFeature.tvb2Enabled ? &m_submission.getRHIDevice() : nullptr,
+            .visibilityDevice = m_surfaceFeature.frontierVisibilityEnabled ? &m_submission.getRHIDevice() : nullptr,
             .maxTrianglesPerCommand = m_peerScene.isMeshletRenderingActive()
                 ? m_geometryFeature.meshletBuffer.maxTriangleCount() : meshPool.maxTriangleCount(),
             .materialLayout = m_surfaceFeature.pipelines.gbufferArgumentLayouts[0],
@@ -1128,7 +1128,7 @@ namespace demo
 #ifdef DEMO_FRONTIER_VB2
         if (auto& pass = m_shadowFeature.shadowAtlasPass)
         {
-            pass->visibilityDevice = m_surfaceFeature.tvb2Enabled ? &m_submission.getRHIDevice() : nullptr;
+            pass->visibilityDevice = m_surfaceFeature.frontierVisibilityEnabled ? &m_submission.getRHIDevice() : nullptr;
             m_shadowFeature.shadowAtlasTileSize = pass->visibilityDevice
                 ? std::min(1024u,m_shadowFeature.csmShadowResources.getCascadeResolution()) : 512u;
             pass->materialLayout = m_surfaceFeature.pipelines.gbufferArgumentLayouts[0];

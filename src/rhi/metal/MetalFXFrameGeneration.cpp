@@ -321,7 +321,7 @@ void MetalFXFrameGeneration::encodeBackBufferCopy(MTL4::CommandBuffer* commandBu
 void MetalFXFrameGeneration::encodeInterpolation(
   MTL4::CommandBuffer* commandBuffer, MTL::Texture* depth, MTL::Texture* motion,
   float motionScaleX, float motionScaleY, float jitterX, float jitterY,
-  float fovRadians, float nearZ, float farZ, float aspect)
+  float fovRadians, float nearZ, float farZ, float aspect, bool reset)
 {
   if(commandBuffer == nullptr)
     return;
@@ -334,9 +334,19 @@ void MetalFXFrameGeneration::encodeInterpolation(
   const MTL::PixelFormat depthFmt = (depth != nullptr)
     ? depth->pixelFormat()
     : MTL::PixelFormatDepth32Float;
+  reset |= !m_interpolator || inW != m_inputWidth || inH != m_inputHeight || depthFmt != m_depthFormat;
   ensureInterpolator(inW, inH, depthFmt);
-  if(m_interpolator == nullptr)
+  if(reset || !m_interpolator)
+  {
+    // The presenter consumes two images even on a cut. Supply the current
+    // frame twice until a compatible previous color exists.
+    auto* encoder = commandBuffer->computeCommandEncoder();
+    encoder->barrierAfterQueueStages(MTL::StageAll, MTL::StageBlit, MTL4::VisibilityOptionDevice);
+    encoder->copyFromTexture(m_backBuffers[m_bufferIndex], m_interpolationOutputs[m_bufferIndex]);
+    encoder->barrierAfterStages(MTL::StageBlit, MTL::StageAll, MTL4::VisibilityOptionDevice);
+    encoder->endEncoding();
     return;
+  }
   if(m_fgResidencySet != nullptr)
     commandBuffer->useResidencySet(m_fgResidencySet);
   const uint32_t current = m_bufferIndex;

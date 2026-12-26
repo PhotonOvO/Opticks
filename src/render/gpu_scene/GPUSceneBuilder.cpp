@@ -27,8 +27,7 @@ namespace demo
 {
 	namespace
 	{
-#ifdef MGIP_TILE_DEFERRED
-#ifdef MGIP_RASTER_LOD
+#if defined(MGIP_RASTER_LOD) || defined(DEMO_FRONTIER_VB2)
 		void setOpaqueLods(GPUSceneRegistrationDesc& desc, const SceneAsset& asset)
 		{
 			if (desc.meshIndex >= asset.meshLodPayloads.size() ||
@@ -50,6 +49,7 @@ namespace demo
 			}
 		}
 #endif
+#ifdef MGIP_TILE_DEFERRED
 		void setCullExtent(GPUSceneRegistrationDesc& desc, const MeshRecord& mesh)
 		{
 			// A shared mesh may have several differently transformed draw instances.
@@ -336,9 +336,9 @@ namespace demo
 #ifdef MGIP_GPU_SKINNING
 				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
-#ifdef MGIP_RASTER_LOD
-				setOpaqueLods(desc, asset);
 #endif
+#if defined(MGIP_RASTER_LOD) || defined(DEMO_FRONTIER_VB2)
+				setOpaqueLods(desc, asset);
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
 				if (m_drawIndex.objectHandleByMeshHandle.find(meshKey) == m_drawIndex.objectHandleByMeshHandle.end())
@@ -436,9 +436,9 @@ namespace demo
 #ifdef MGIP_GPU_SKINNING
 				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
-#ifdef MGIP_RASTER_LOD
-				setOpaqueLods(desc, asset);
 #endif
+#if defined(MGIP_RASTER_LOD) || defined(DEMO_FRONTIER_VB2)
+				setOpaqueLods(desc, asset);
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
 				m_drawIndex.objectHandleByMeshHandle.emplace(meshKey, objectHandle);
@@ -554,9 +554,9 @@ namespace demo
 #ifdef MGIP_GPU_SKINNING
 			if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
-#ifdef MGIP_RASTER_LOD
-			setOpaqueLods(desc, asset);
 #endif
+#if defined(MGIP_RASTER_LOD) || defined(DEMO_FRONTIER_VB2)
+			setOpaqueLods(desc, asset);
 #endif
 			const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
 			m_drawIndex.objectHandleByMeshHandle[meshKey] = objectHandle;

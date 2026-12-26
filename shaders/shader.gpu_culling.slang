@@ -567,7 +567,10 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         {
             const float projectedError = objectData.lodLevels[level].geometricError
                 * 0.5 * gpuCullingUniforms.screenSizeAndPyramidSize.y * projScaleY / lodDistance;
-            if(projectedError <= kLodPixelErrorThreshold)
+            float budget=gpuCullingUniforms.cameraRight.w;
+            float limit=gpuCullingUniforms.cameraPositionAndMeshletInfo.w;
+            if(projectedError <= (budget>0 ? budget : kLodPixelErrorThreshold) &&
+               (limit<=0 || objectData.lodLevels[level].geometricError<=limit))
             {
                 chosenLevel = int(level);
             }

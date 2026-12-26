@@ -105,6 +105,9 @@ int main()
 		return 25;
 	using Backend = rhi::BackendType;
 	using Layout = rhi::IndexedIndirectLayout;
+	static_assert(supportsBackend(RendererType::frontier, Backend::metal));
+	static_assert(backendFor(RendererType::frontier, Backend::metal) == Backend::metal);
+	static_assert(backendFor(RendererType::frontier, Backend::d3d12) == Backend::d3d12);
 	static_assert(supportsBackend(RendererType::mobile, Backend::metal));
 	static_assert(backendFor(RendererType::mobile, Backend::metal) == Backend::metal);
 	static_assert(!supportsBackend(RendererType::mobile, Backend::d3d12));
@@ -126,11 +129,11 @@ int main()
 		for (auto other : backends)
 		{
 			if (other == backend) continue;
-			if (type == RendererType::mobile && other == Backend::metal)
+			if ((type == RendererType::mobile || type == RendererType::frontier) && other == Backend::metal)
 			{
-				auto mobile = RendererFactory::create(type, other);
-				if (bool(mobile) != rhi::isBackendAvailable(other)) return 115;
-				if (mobile && mobile.renderer->support().backend != other) return 116;
+				auto selected = RendererFactory::create(type, other);
+				if (bool(selected) != rhi::isBackendAvailable(other)) return 115;
+				if (selected && (selected.renderer->support().backend != other || selected.renderer->support().type != type)) return 116;
 				continue;
 			}
 			auto rejected = RendererFactory::create(type, other);
@@ -208,5 +211,31 @@ int main()
 	support.type = RendererType::frontier;
 	support.backend = Backend::d3d12;
 	if (validateSettings(settings, support)) return 19;
+    support.frontierHybrid = true;
+    auto& hybrid = std::get<FrontierSettings>(settings.pipeline).hybrid;
+    if (hybrid.objectMotion || hybrid.worldCache || hybrid.adaptive || hybrid.budgetMs!=0) return 125;
+    hybrid.enabled = hybrid.objectMotion = hybrid.worldCache = hybrid.adaptive = true;
+    hybrid.samples=3;
+    hybrid.bounces=3;
+    hybrid.budgetMs=12.f;
+    if (validateSettings(settings,support)) return 126;
+    if(hybrid.upscale || hybrid.pathReuse || hybrid.lightTree || hybrid.resolutionBudgetMs) return 128;
+    hybrid.resolutionBudgetMs=22.f;
+    hybrid.upscale=hybrid.lightTree=true;
+    hybrid.pathReuse=2;
+    if(validateSettings(settings,support))return 129;
+    hybrid.pathReuse=3;
+    if(!validateSettings(settings,support))return 130;
+    hybrid.pathReuse=0;
+    hybrid.resolutionBudgetMs=std::numeric_limits<float>::infinity();
+    if(!validateSettings(settings,support))return 131;
+    hybrid.resolutionBudgetMs=0;
+    hybrid.frameBudgetMs=std::numeric_limits<float>::quiet_NaN();
+    if(!validateSettings(settings,support))return 132;
+    hybrid.frameBudgetMs=16.67f;
+    hybrid.guiding=hybrid.wavefront=true;
+    if(validateSettings(settings,support))return 133;
+    hybrid.budgetMs=std::numeric_limits<float>::quiet_NaN();
+    if (!validateSettings(settings,support)) return 127;
 	return 0;
 }

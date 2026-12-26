@@ -39,6 +39,7 @@ static void exercise(demo::GPURuntime &runtime) {
                                .usage = TextureUsageFlags::storage |
                                         TextureUsageFlags::sampled |
                                         TextureUsageFlags::colorAttachment |
+                                        TextureUsageFlags::transferDst |
                                         TextureUsageFlags::transferSrc,
                                .extent = {128, 64, 1}});
     t.view = d.createTextureView({t.image, f});
@@ -126,7 +127,11 @@ int main() {
     DeviceCreateInfo info{};
     info.enableValidationLayers = true;
     info.enablePresentation = false;
+#ifdef DEMO_METAL_NRD
+    runtime.initOwned(createDevice(BackendType::metal), info, 1);
+#else
     runtime.initOwned(createDevice(BackendType::d3d12), info, 1);
+#endif
     exercise(runtime);
     runtime.shutdown();
     return 0;

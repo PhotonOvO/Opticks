@@ -141,6 +141,9 @@ struct IntroHit
     float t;
     uint instance;
     uint primitive;
+#ifdef FRONTIER_HYBRID
+    float2 hitBary;
+#endif
     float3 position;
     float3 geoNormal;
     float3 shadingNormal;
@@ -219,23 +222,16 @@ bool introAcceptAlphaTest(uint instanceId, uint primIndex, float2 bary)
     return materialAlphaPass(alpha, mat.alphaAndWorkflow.x);
 }
 
-IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
-{
-    IntroHit h;
-    h.hit = false;
-    h.transmission = 0;
-    h.specularF0 = -1;
-    h.t = 1e9;
-    h.instance = 0u;
-    h.primitive = 0u;
-    h.position = float3(0.0, 0.0, 0.0);
-    h.geoNormal = float3(0.0, 1.0, 0.0);
-    h.shadingNormal = float3(0.0, 1.0, 0.0);
-    h.albedo = float3(0.0, 0.0, 0.0);
-    h.emissive = float3(0.0, 0.0, 0.0);
-    h.roughness = 1.0;
-    h.metallic = 0.0;
+struct FrontierIntersection {
+    uint instance,primitive;
+    float t;
+    float2 bary;
+};
 
+FrontierIntersection traceIntersection(float3 origin,float3 dir)
+{
+    FrontierIntersection result=(FrontierIntersection)0;
+    result.instance=0xffffffffu;
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
@@ -259,20 +255,34 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
             }
         }
     }
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-    {
-        return h;
+    if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT){
+        result.instance=q.CommittedInstanceID();
+        result.primitive=q.CommittedPrimitiveIndex();
+        result.t=q.CommittedRayT();
+        result.bary=q.CommittedTriangleBarycentrics();
     }
+    return result;
+}
 
-    h.hit = true;
-    h.t = q.CommittedRayT();
-    h.instance = q.CommittedInstanceID();
-    h.primitive = q.CommittedPrimitiveIndex();
-    h.position = origin + dir * h.t;
-
-    const RTInstance inst = introInstances[h.instance];
-    const uint primIndex = q.CommittedPrimitiveIndex();
-    const float2 bary = q.CommittedTriangleBarycentrics();
+IntroHit shadeIntersection(FrontierIntersection intersection,float3 origin,float3 dir,uint bounce)
+{
+    IntroHit h=(IntroHit)0;
+    h.specularF0=-1;
+    h.t=1e9;
+    h.geoNormal=h.shadingNormal=float3(0,1,0);
+    h.roughness=1;
+    if(intersection.instance==0xffffffffu)return h;
+    h.hit=true;
+    h.t=intersection.t;
+    h.instance=intersection.instance;
+    h.primitive=intersection.primitive;
+    h.position=origin+dir*h.t;
+    const RTInstance inst=introInstances[h.instance];
+    const uint primIndex=h.primitive;
+    const float2 bary=intersection.bary;
+#ifdef FRONTIER_HYBRID
+    h.hitBary=bary;
+#endif
     h.geoNormal = introTriangleGeoNormal(inst, primIndex, dir);
     float3 shadeN;
     float2 uv;
@@ -316,8 +326,15 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
         const int baseTex = mat.textureIndices0.x;
         if (baseTex >= 0 && uint(baseTex) < texCount && uint(baseTex) < kRTBindlessMaterialTextureCapacity)
         {
+            float2 baseUv=uv;
+            uint tag=uint(mat.alphaAndWorkflow.z+.5);
+            if(pagedBase(tag)){
+                float page=introBindlessTextures[NonUniformResourceIndex(uint(baseTex))]
+                                .SampleLevel(introLinear,pageTableUV(tag,uv),0).a;
+                baseUv=pageUV(tag,uv,page);
+            }
             const float3 texRgb = introBindlessTextures[NonUniformResourceIndex(uint(baseTex))]
-                                      .SampleLevel(introLinear, uv, mip).rgb;
+                                      .SampleLevel(introLinear, baseUv, mip).rgb;
             h.albedo = saturate(texRgb * mat.baseColorFactor.rgb);
         }
         else
@@ -331,7 +348,7 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
         if (mrTex >= 0 && uint(mrTex) < texCount && uint(mrTex) < kRTBindlessMaterialTextureCapacity)
             mr = introBindlessTextures[NonUniformResourceIndex(uint(mrTex))].SampleLevel(introLinear, uv, mip);
         const float2 decoded = materialMetalRough(workflow, mat.pbrFactors.xy, mr);
-        if(workflow>=0x200000u) h.specularF0=specularGlossF0(workflow,mr.rgb);
+        if((workflow&0x200000u)!=0) h.specularF0=specularGlossF0(workflow,mr.rgb);
         h.metallic = decoded.x;
         h.roughness = max(decoded.y, 0.045f);
 
@@ -344,6 +361,11 @@ IntroHit introTraceClosest(float3 origin, float3 dir, uint bounce)
         }
     }
     return h;
+}
+
+IntroHit introTraceClosest(float3 origin,float3 dir,uint bounce)
+{
+    return shadeIntersection(traceIntersection(origin,dir),origin,dir,bounce);
 }
 
 bool introTraceVisibility(float3 origin, float3 dir, float tmin, float tmax)
@@ -463,21 +485,6 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
             break;
         }
 
-        // Thin dielectric sheet. A straight-through event has a delta PDF,
-        // so an emitter hit on the next segment needs no NEE MIS discount.
-        if (!furnaceActive && h.transmission > 0)
-        {
-            float pass = h.transmission * (1-h.metallic) * .96 *
-                         (1-pow(1-saturate(abs(dot(h.shadingNormal,rayDir))),5));
-            if (introRngNext(rng) < pass)
-            {
-                radiance += throughput*h.emissive;
-                throughput *= h.albedo;
-                rayOrigin = introOffsetRay(h.position,rayDir);
-                previousPdf = 0;
-                continue;
-            }
-        }
         const float3 V = -rayDir;
         const float3 N = h.shadingNormal;
         const float NdotV = max(dot(N, V), 1e-4f);
@@ -549,7 +556,7 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
                 introTraceVisibility(introOffsetRay(h.position,h.geoNormal),L,1e-4f,1e4f))
             {
                 float p = skyPdf(L,skySum);
-                float bsdf = continuationPdf(V,L,N,alpha,specProb);
+                float bsdf = surfacePdf(h,V,L,alpha,specProb);
                 radiance += throughput*introSurfaceResponse(h,F0,V,L,alpha)*introEnvironmentRadiance(L)*(powerWeight(p,bsdf)/p);
             }
         }
@@ -617,7 +624,7 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
                                 const float area = 0.5f * twiceArea;
                                 const float pdfArea = asfloat(emitter.meta.z) / (float(triangleCount) * area);
                                 const float pdfLight = distSq * pdfArea / cosLight;
-                                const float pdfBsdf = continuationPdf(V,L,N,alpha,specProb);
+                                const float pdfBsdf = surfacePdf(h,V,L,alpha,specProb);
                                 const float3 emitted=introEmitterRadiance(emitter,tri,float2(b1,b2));
                                 const float3 contribution = introSurfaceResponse(h,F0,V,L,alpha) * emitted / pdfLight;
                                 radiance += throughput * contribution * powerWeight(pdfLight,pdfBsdf);
@@ -633,6 +640,7 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
         // lobe probability matching the realtime PBR material model.
         rayOrigin = introOffsetRay(h.position, h.geoNormal);
         const float2 bounceU = introRngNext2(rng);
+        bool deltaEvent=false;
 
         if (furnaceActive)
         {
@@ -662,12 +670,24 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
         {
             if (totalWeight <= 1e-6f) break;
             const bool selectSpecular=introRngNext(rng)<specProb;
-            rayDir=introLobeDirection(h,V,selectSpecular,bounceU);
-            if(dot(rayDir,N)<=0 || dot(rayDir,h.geoNormal)<=0)break;
-            if(!selectSpecular)++diffuseBounces;
-            previousPdf = continuationPdf(V,rayDir,N,alpha,specProb);
-            if (previousPdf <= 0.0f) break;
-            throughput *= introSurfaceResponse(h,F0,V,rayDir,alpha) / previousPdf;
+            if(!selectSpecular && h.transmission>0 && introRngNext(rng)<h.transmission){
+                rayDir=-V;
+                rayOrigin=introOffsetRay(h.position,rayDir);
+                previousPdf=0;
+                throughput*=sampleSurface(h,V,F0,specProb,false,false,true,rayDir,0,0).weight;
+                deltaEvent=true;
+            }else{
+                rayDir=introLobeDirection(h,V,selectSpecular,bounceU);
+                if(dot(rayDir,N)<=0 || dot(rayDir,h.geoNormal)<=0)break;
+                if(!selectSpecular)++diffuseBounces;
+                // Keep the opaque reference's arithmetic and termination order.
+                // Only a transmissive surface has discrete probability mass.
+                previousPdf = h.transmission > 0
+                    ? surfacePdf(h,V,rayDir,alpha,specProb)
+                    : continuationPdf(V,rayDir,N,alpha,specProb);
+                if(previousPdf<=0)break;
+                throughput*=introSurfaceResponse(h,F0,V,rayDir,alpha)/previousPdf;
+            }
         }
 
         if (introPathFinished(bounce + 1u, diffuseBounces, policy))
@@ -678,17 +698,17 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
             {
                 radiance += throughput * introEnvironmentRadiance(rayDir);
             }
-            else if (previousPdf > 0.0f && (emissiveCount > 0u || sampleSky))
+            else if (deltaEvent || (previousPdf > 0.0f && (emissiveCount > 0u || sampleSky)))
             {
                 // Finish the last vertex's direct-light MIS pair. This visibility ray
                 // may collect emission but must never initiate another scattering event.
                 const IntroHit terminal = introTraceClosest(rayOrigin,rayDir,bounce+1u);
                 if (terminal.hit && any(terminal.emissive > 0.0f))
                     radiance += throughput * terminal.emissive *
-                        powerWeight(previousPdf,hitLightPdf(terminal,rayDir,emissiveCount));
-                else if (!terminal.hit && sampleSky)
+                        (deltaEvent ? 1.f : powerWeight(previousPdf,hitLightPdf(terminal,rayDir,emissiveCount)));
+                else if (!terminal.hit && (sampleSky || deltaEvent))
                     radiance += throughput * introEnvironmentRadiance(rayDir) *
-                        powerWeight(previousPdf,skyPdf(rayDir,skySum));
+                        (deltaEvent ? 1.f : powerWeight(previousPdf,skyPdf(rayDir,skySum)));
             }
             break;
         }

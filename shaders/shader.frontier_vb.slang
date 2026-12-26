@@ -3,9 +3,20 @@
 #include "shader_io.h"
 #include "material_surface.h"
 
-struct Params { float4x4 vp; uint width,height,capacity,phase; float4 lightBias; uint2 origin; uint pitch; uint shadow; };
+struct Params { float4x4 vp; uint width,height,capacity,phase; float4 lightBias; uint2 origin; uint pitch; uint shadow; float4x4 previousVP; };
+#ifdef DEMO_METAL
+struct MaterialResources {
+    Texture2D<float4> textures[LMaterialTextureCapacity];
+    SamplerState sampler;
+};
+ParameterBlock<MaterialResources> materials;
+// Metal's 64-bit maximum updates memory without returning the old value.
+__target_intrinsic(metal, "atomic_max_explicit((device atomic_ulong*)($0 + $1), $2, memory_order_relaxed)")
+void storeMax(RWStructuredBuffer<uint64_t> data, uint addr, uint64_t value);
+#else
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(0,0)]] Sampler2D textures[LMaterialTextureCapacity];
+#endif
 [[vk::binding(0,1)]] ByteAddressBuffer vertices;
 [[vk::binding(1,1)]] ByteAddressBuffer indices;
 [[vk::binding(2,1)]] ByteAddressBuffer commands;
@@ -14,12 +25,20 @@ struct Params { float4x4 vp; uint width,height,capacity,phase; float4 lightBias;
 [[vk::binding(5,1)]] RWByteAddressBuffer bins;
 [[vk::binding(6,1)]] RWStructuredBuffer<uint64_t> visibility;
 
+#ifdef DEMO_METAL
+// Native Metal root data follows the materials and seven storage buffers.
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+static const uint commandStride=20;
+#else
+static const uint commandStride=24;
+#endif
+
 static const uint tileSize=16;
 static const uint maxBin=256;
 uint2 grid() { return (uint2(pc.width,pc.height)+tileSize-1)/tileSize; }
 uint binAddress(uint2 xy) { return (xy.y*grid().x+xy.x)*(maxBin+1)*4; }
 uint pixelAddress(uint2 xy) { xy+=pc.origin; return (xy.y*pc.pitch+xy.x)*8; }
-uint cmdAddress(uint ordinal) { return pc.shadow!=0 ? ordinal*32+16 : (pc.capacity+ordinal)*24; }
+uint cmdAddress(uint ordinal) { return pc.shadow!=0 ? ordinal*32+16 : (pc.capacity+ordinal)*commandStride; }
 struct Triangle {
     float4 a,b,c;
     uint3 offsets;
@@ -39,8 +58,14 @@ float4 casterVertex(uint addr,float4x4 model) {
 Triangle fetch(uint ordinal,uint tri) {
     uint addr=cmdAddress(ordinal);
     Triangle t;
+#ifdef DEMO_METAL
+    // The Metal indexed indirect stream carries drawIndex in firstInstance.
+    t.draw=pc.shadow!=0?ordinal:commands.Load(addr+16);
+    uint range=addr+(pc.shadow!=0?4:8);
+#else
     t.draw=pc.shadow!=0?ordinal:commands.Load(addr);
     uint range=addr+(pc.shadow!=0?4:12);
+#endif
     uint first=commands.Load(range)+3*tri;
     t.offsets=(indices.Load3(4*first)+commands.Load(range+4))*48;
     if(pc.shadow!=0){
@@ -86,7 +111,22 @@ Grad gradient(Triangle t,float2 p,float3 w) {
 }
 float4 sampleMap(int index,Grad g) {
     if(index<0) return 1.0;
+#ifdef DEMO_METAL
+    return materials.textures[index].SampleGrad(materials.sampler,g.value,g.dx,g.dy);
+#else
     return textures[DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(index))].SampleGrad(g.value,g.dx,g.dy);
+#endif
+}
+float4 baseMap(int index,Grad g,uint tag){
+    if(index>=0 && pagedBase(tag)){
+        Grad table=g;
+        table.dx=table.dy=0;
+        table.value=pageTableUV(tag,g.value);
+        float page=sampleMap(index,table).a;
+        table.value=pageUV(tag,g.value,page);
+        return sampleMap(index,table);
+    }
+    return sampleMap(index,g);
 }
 void raster(Triangle t,uint id,uint2 tile,bool alpha) {
     uint2 lo=tile*tileSize,hi=min(lo+tileSize,uint2(pc.width,pc.height));
@@ -108,8 +148,12 @@ void raster(Triangle t,uint id,uint2 tile,bool alpha) {
             if(!materialAlphaPass(a,d.alphaCutoff)) continue;
         }
         uint64_t key=(uint64_t(asuint(z/q))<<32)|uint64_t(id);
+#ifdef DEMO_METAL
+        storeMax(visibility,pixelAddress(uint2(x,y))/8,key);
+#else
         uint64_t old;
         InterlockedMax(visibility[pixelAddress(uint2(x,y))/8],key,old);
+#endif
     }
 }
 void filterTriangle(uint ordinal,uint tri) {
@@ -148,9 +192,11 @@ void filterTriangle(uint ordinal,uint tri) {
         else raster(t,id,tile,ordinal>=pc.capacity);
     }
 }
+void materialPhase(uint i);
 [shader("compute")]
 [numthreads(64,1,1)]
 void frontierVisibility(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
+    if(pc.phase>=4){materialPhase((group.x+group.y*65535)*64+lane);return;}
     if(pc.phase==0) {
         uint i=(group.x+group.y*65535)*64+lane;
         if(i<pc.width*pc.height) visibility[pc.shadow!=0?pixelAddress(uint2(i%pc.width,i/pc.width))/8:i]=0;
@@ -171,8 +217,9 @@ void frontierVisibility(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         if(item>=opaque+cutout) return;
         uint ordinal=item<opaque?item:pc.capacity+(item-opaque);
         uint addr=cmdAddress(ordinal);
-        if(commands.Load(addr+8)==0) return;
-        uint n=commands.Load(addr+4)/3;
+        uint args=addr+commandStride-20;
+        if(commands.Load(args+4)==0) return;
+        uint n=commands.Load(args)/3;
         for(uint j=firstLane;j<n;j+=64*batches) filterTriangle(ordinal,j);
     } else {
         uint addr=binAddress(group.xy);
@@ -187,11 +234,16 @@ void frontierVisibility(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
 float4 frontierFullscreen(uint i:SV_VertexID):SV_Position {
     return float4(i==1?3:-1,i==2?3:-1,0,1);
 }
+// A scalar SV_Depth return is lowered to color(0) by Slang's Metal backend.
+// A named field preserves the depth semantic in the generated fragment stage.
+struct ShadowOutput { float depth:SV_Depth; };
 [shader("fragment")]
-float frontierShadowDepth(float4 pixel:SV_Position):SV_Depth {
+ShadowOutput frontierShadowDepth(float4 pixel:SV_Position) {
     uint2 p=uint2(pixel.xy);
     if(pc.phase==3) p+=pc.origin;
-    return asfloat(uint(visibility[p.y*pc.pitch+p.x]>>32));
+    ShadowOutput result;
+    result.depth=asfloat(uint(visibility[p.y*pc.pitch+p.x]>>32));
+    return result;
 }
 struct Output {
     float4 base:SV_Target0;
@@ -199,10 +251,11 @@ struct Output {
     float4 emission:SV_Target2;
     float depth:SV_Depth;
 };
-[shader("fragment")]
-Output frontierResolve(float4 pixel:SV_Position) {
-    uint64_t key=visibility[pixelAddress(uint2(pixel.xy))/8]; uint2 hit=uint2(uint(key),uint(key>>32));
-    if(hit.x==0) discard;
+struct Surface {
+    float4 base,packed,emission;
+    float3 normal;
+};
+Surface evaluateMaterial(float2 pixel,uint2 hit){
     Triangle t=lookup(hit.x);
     float3 w=weights(t,pixel.xy);
     Grad g=gradient(t,pixel.xy,w);
@@ -231,14 +284,137 @@ Output frontierResolve(float4 pixel:SV_Position) {
     float2 mr=materialMetalRough(uint(d.materialWorkflow),float2(d.metallicFactor,d.roughnessFactor),
                               mrSample);
     float ao=lerp(1.,sampleMap(d.occlusionTextureIndex,g).r,d.occlusionStrength);
+    Surface o;
+    o.normal=n;
+    o.base=float4(d.baseColorFactor.rgb*baseMap(d.baseColorTextureIndex,g,uint(d.materialWorkflow)).rgb,mr.y);
+    if(pc.lightBias.x>0){
+        float3 obj=0,oldObj=0;
+        [unroll] for(int j=0;j<3;j++){
+            float3 current=pos(t.offsets[j]);
+            float4 aux=asfloat(vertices.Load4(t.offsets[j]+32));
+            obj+=w[j]*current;
+            oldObj+=w[j]*(aux.w == -4.0 ? aux.xyz : current);
+        }
+        ao=motionAux(ao,mul(pc.previousVP,mul(d.modelMatrix,float4(obj,1))),
+                         mul(pc.previousVP,mul(d.prevModelMatrix,float4(oldObj,1))));
+    }
+    o.packed=float4(0,0,mr.x,ao);
+    o.emission=float4(d.emissiveFactor.rgb*sampleMap(d.emissiveTextureIndex,g).rgb,surfaceAux(uint(d.materialWorkflow),mrSample.rgb,d.emissiveFactor.w));
+    return o;
+}
+
+// Group similar workflows and texture sets. A collision affects coherence
+// only: every invocation still fetches its own draw and texture indices.
+uint materialClass(uint id){
+    uint addr=cmdAddress((id-1)%(2*pc.capacity));
+    uint draw=commands.Load(addr+(commandStride==20?16:0));
+    DrawUniformsStorage d=draws[draw];
+    return (uint(d.baseColorTextureIndex+1)*31u+uint(d.normalTextureIndex+1)*7u+
+            uint(d.metallicRoughnessTextureIndex+1)*11u+uint(d.materialWorkflow))&255u;
+}
+uint surfaceAddress(uint pixel){return 1028+4*pc.width*pc.height+16*pixel;}
+uint encodeEmission(float3 c){
+    c=clamp(c,0,65408);
+    float peak=max(c.x,max(c.y,c.z));
+    uint exponent=uint(clamp(int(asuint(peak)>>23)-111,0,31));
+    float scale=asfloat((151u-exponent)<<23);
+    if(peak*scale>=511.5 && exponent<31){++exponent;scale*=.5;}
+    uint3 v=uint3(c*scale+.5);
+    return v.x|(v.y<<9)|(v.z<<18)|(exponent<<27);
+}
+Surface loadMaterial(uint pixel);
+void materialPhase(uint i){
+    if(pc.phase==4){bins.Store(i*4,0);return;}
+    if(pc.phase==6){
+        if(i!=0)return;
+        uint sum=0;
+        for(uint k=0;k<256;k++){
+            uint count=bins.Load(4*k);
+            bins.Store(4*k,sum);
+            sum+=count;
+        }
+        bins.Store(1024,sum);
+        return;
+    }
+    if(i>=pc.width*pc.height)return;
+    if(pc.phase==9){
+        uint id=uint(visibility[i]);
+        if(!id){bins.Store(1028+4*i,0);return;}
+        uint address=cmdAddress((id-1)%(2*pc.capacity));
+        uint draw=commands.Load(address+(commandStride==20?16:0));
+        // Consume the scatter list only after the material dispatch. Quad
+        // differences reproduce fragment normal variance without helper lanes.
+        Surface m=loadMaterial(i);
+        uint x=i%pc.width,y=i/pc.width;
+        uint a=(x^1u)<pc.width?y*pc.width+(x^1u):i;
+        uint b=(y^1u)<pc.height?(y^1u)*pc.width+x:i;
+        float3 du=uint(visibility[a])?loadMaterial(a).normal-m.normal:float3(0);
+        float3 dv=uint(visibility[b])?loadMaterial(b).normal-m.normal:float3(0);
+        float rough=sqrt(saturate(m.base.w*m.base.w+min(.5*(dot(du,du)+dot(dv,dv)),.4)));
+        bins.Store(1028+4*i,((draw+1)&0xffffffu)|(uint(rough*255+.5)<<24));
+        return;
+    }
+    if(pc.phase==5 || pc.phase==7){
+        uint id=uint(visibility[i]);
+        if(id==0)return;
+        uint offset;
+        bins.InterlockedAdd(4*materialClass(id),1,offset);
+        if(pc.phase==7)bins.Store(1028+4*offset,i);
+        return;
+    }
+    if(i>=bins.Load(1024))return;
+    uint pixel=bins.Load(1028+4*i);
+    uint64_t key=visibility[pixel];
+    Surface o=evaluateMaterial(float2(pixel%pc.width,pixel/pc.width)+.5,uint2(uint(key),uint(key>>32)));
+    float3 n=o.normal;
+    n/=max(1e-6,abs(n.x)+abs(n.y)+abs(n.z));
+    if(n.z<0)n.xy=(1-abs(n.yx))*float2(n.x<0?-1:1,n.y<0?-1:1);
+    uint2 oct=uint2(saturate(n.xy*.5+.5)*4095+.5);
+    uint4 base=uint4(saturate(o.base)*255+.5);
+    bins.Store4(surfaceAddress(pixel),uint4(base.x|(base.y<<8)|(base.z<<16)|(base.w<<24),
+        oct.x|(oct.y<<12)|(uint(saturate(o.packed.z)*255+.5)<<24),
+        encodeEmission(o.emission.rgb),f32tof16(o.packed.w)|(f32tof16(o.emission.w)<<16)));
+}
+Surface loadMaterial(uint pixel){
+    uint4 v=bins.Load4(surfaceAddress(pixel));
+    Surface o;
+    o.base=float4(v.x&255,(v.x>>8)&255,(v.x>>16)&255,v.x>>24)/255.;
+    float2 f=float2(v.y&4095,(v.y>>12)&4095)*(2./4095.)-1;
+    float3 n=float3(f,1-abs(f.x)-abs(f.y));
+    if(n.z<0)n.xy=(1-abs(n.yx))*float2(n.x<0?-1:1,n.y<0?-1:1);
+    o.normal=normalize(n);
+    o.packed=float4(0,0,float(v.y>>24)/255.,f16tof32(v.w&65535));
+    float3 rgb=float3(v.z&511,(v.z>>9)&511,(v.z>>18)&511)*asfloat((103u+(v.z>>27))<<23);
+    o.emission=float4(rgb,f16tof32(v.w>>16));
+    return o;
+}
+[shader("fragment")]
+Output frontierResolve(float4 pixel:SV_Position) {
+    uint i=pixelAddress(uint2(pixel.xy))/8;
+    uint64_t key=visibility[i]; uint2 hit=uint2(uint(key),uint(key>>32));
+    if(hit.x==0)discard;
+    Surface surface;
+    if(pc.phase==9){
+        Output o=(Output)0;
+        o.packed.w=f16tof32(bins.Load(surfaceAddress(i)+12)&65535);
+        o.depth=asfloat(hit.y);
+        return o;
+    }
+    if(pc.phase==8)surface=loadMaterial(i);
+    else surface=evaluateMaterial(pixel.xy,hit);
+    float3 n=surface.normal;
+#ifdef DEMO_METAL
+    float3 du=ddx(n),dv=ddy(n);
+#else
     float3 du=ddx_fine(n),dv=ddy_fine(n);
-    float rough=sqrt(saturate(mr.y*mr.y+min(.5*(dot(du,du)+dot(dv,dv)),.4)));
+#endif
+    float rough=sqrt(saturate(surface.base.w*surface.base.w+min(.5*(dot(du,du)+dot(dv,dv)),.4)));
     n/=max(1e-6,abs(n.x)+abs(n.y)+abs(n.z));
     if(n.z<0) n.xy=(1-abs(n.yx))*float2(n.x<0?-1:1,n.y<0?-1:1);
     Output o;
-    o.base=float4(d.baseColorFactor.rgb*sampleMap(d.baseColorTextureIndex,g).rgb,rough);
-    o.packed=float4(n.xy*.5+.5,mr.x,ao);
-    o.emission=float4(d.emissiveFactor.rgb*sampleMap(d.emissiveTextureIndex,g).rgb,surfaceAux(uint(d.materialWorkflow),mrSample.rgb,d.emissiveFactor.w));
+    o.base=float4(surface.base.rgb,rough);
+    o.packed=float4(n.xy*.5+.5,surface.packed.zw);
+    o.emission=surface.emission;
     o.depth=asfloat(hit.y);
     return o;
 }

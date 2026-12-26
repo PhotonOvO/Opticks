@@ -178,31 +178,42 @@ namespace demo
         // A visibility word holds a 32-bit reverse depth and a nonzero 32-bit
         // triangle ID. Fall back to MDI before an ID could wrap to a different draw.
         const bool fitsId = currentIndirectObjectCount != 0 &&
+            (!context.params->debugOptions.frontierCompact || currentIndirectObjectCount < 0xffffffu) &&
             view.maxTrianglesPerCommand <= UINT32_MAX / 2u / currentIndirectObjectCount;
         if (view.visibilityDevice && fitsId && currentRawCullingProduced && context.cameraAllocValid)
         {
-            if (next || visibility.indirectCommandStride != 24)
+            const uint32_t stride = view.visibilityDevice->getBackendInfo().type == rhi::BackendType::metal ? 20u : 24u;
+            if (next || visibility.indirectCommandStride != stride)
                 throw std::runtime_error("Unsupported Frontier VB2 draw layout");
             if (m_visibilitySlots.size() <= context.frameIndex)
                 m_visibilitySlots.resize(context.frameIndex + 1);
             auto& slot = m_visibilitySlots[context.frameIndex];
-            if (!slot || !slot->fits(extent, view.materialLayout))
+            if (!slot || !slot->fits(extent, view.materialLayout, context.params->debugOptions.frontierMaterials))
             {
                 auto fresh = std::make_shared<FrontierVisibility>(*view.visibilityDevice);
-                fresh->init(extent, view.materialLayout, view.colors, view.depth);
+                fresh->init(extent, view.materialLayout, view.colors, view.depth, false, context.params->debugOptions.frontierMaterials);
                 slot = std::move(fresh);
             }
             frontier = slot.get();
             asyncVisibility = frontier->record(*context.commandBuffer, context.params->cameraUniforms->viewProjection,
                 currentIndirectObjectCount, bindings.materialArgumentTable, {view.vertexBuffer, view.indexBuffer,
-                currentRawIndirectBuffer, currentRawCountBuffer, view.drawData});
+                currentRawIndirectBuffer, currentRawCountBuffer, view.drawData}, {}, 0,
+                glm::vec4(context.params->debugOptions.frontierObjectMotion ? 1.f : 0.f,
+                          context.params->debugOptions.frontierCompact ? 1.f : 0.f,0,0),
+                context.params->cameraUniforms->prevUnjitteredViewProjection);
+            if(context.params->debugOptions.frontierCompact){
+                frontierSurface=frontier->surfaceBuffer();
+                // Velocity still consumes the motion correction in target 1.
+                // The ray integrator reads base and emission from the cache.
+                colorTargets[0].storeOp=colorTargets[2].storeOp=rhi::StoreOp::dontCare;
+            }
             resolveOpaque = true;
         }
 #endif
 #ifdef DEMO_HAS_TVB2
-        auto* tvb = !next && useCurrentRawStream && context.cameraAllocValid
+        auto* tvb = !resolveOpaque && !next && useCurrentRawStream && context.cameraAllocValid
                   ? prepareTVB2(context) : nullptr;
-        resolveOpaque = tvb != nullptr;
+        resolveOpaque |= tvb != nullptr;
 #endif
 		bool drawReady = false;
 		rhi::BufferHandle vertexBuffer{};
@@ -356,6 +367,10 @@ namespace demo
                 {currentRawIndirectBuffer, State::ShaderRead, State::IndirectArgument},
                 {currentRawCountBuffer, State::ShaderRead, State::IndirectArgument}};
             context.commandBuffer->resourceBarrier({}, restore);
+            if(frontierSurface.isValid()){
+                const rhi::BufferBarrier publish{frontierSurface,State::ShaderWrite,State::ShaderRead};
+                context.commandBuffer->resourceBarrier({},std::span{&publish,1});
+            }
         }
 #endif
 		// All MRTs and reverse-Z depth were cleared even for an empty draw list.

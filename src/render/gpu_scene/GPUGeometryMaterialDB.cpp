@@ -165,6 +165,7 @@ namespace demo
         {
             const auto& row=rows[rowIndex];
             const auto* transform=patches[rowIndex].transform;
+            if (patches[rowIndex].areas) m_areaVectors[row.index] = patches[rowIndex].areas;
             if (transform) m_linearTransforms[row.index] = glm::mat3(*transform);
             if ((transform && m_emitterByInstance[row.index] != UINT32_MAX) || row.writeEmitter)
                 m_areas[row.index] = emitterArea(m_linearTransforms[row.index], m_areaVectors[row.index]);

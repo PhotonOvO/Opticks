@@ -11,8 +11,8 @@ namespace demo
 // owned by the scene. A new visibility pass never maps or reads back counts.
 class FrontierVisibility final
 {
-    struct Params { glm::mat4 vp; uint32_t width,height,capacity,phase; glm::vec4 lightBias; glm::uvec2 origin; uint32_t pitch,shadow; } pc{};
-    static_assert(sizeof(Params)==112);
+    struct Params { glm::mat4 vp; uint32_t width,height,capacity,phase; glm::vec4 lightBias; glm::uvec2 origin; uint32_t pitch,shadow; glm::mat4 previousVP; } pc{};
+    static_assert(sizeof(Params)==176);
     rhi::Queue* queue{};
     rhi::SubmissionToken submitted{};
     std::unique_ptr<rhi::CommandAllocator> allocator;
@@ -24,6 +24,7 @@ class FrontierVisibility final
     rhi::PipelineHandle compute{}, resolve{};
     rhi::BufferHandle bins{}, hits{};
     rhi::Extent2D size{};
+    bool materialBins{};
     using Stage=rhi::ShaderStage;
     using State=rhi::ResourceState;
 public:
@@ -41,15 +42,17 @@ public:
         if(!library.isNull()) device.destroyShaderLibrary(library);
         if(!resources.isNull()) device.destroyArgumentLayout(resources);
     }
-    bool fits(rhi::Extent2D e,rhi::ArgumentLayoutHandle m) const
+    rhi::BufferHandle surfaceBuffer() const { return materialBins ? bins:rhi::BufferHandle{}; }
+    bool fits(rhi::Extent2D e,rhi::ArgumentLayoutHandle m,bool grouped=false) const
     {
-        return size.width==e.width && size.height==e.height && materials==m;
+        return size.width==e.width && size.height==e.height && materials==m && materialBins==grouped;
     }
     void init(rhi::Extent2D e, rhi::ArgumentLayoutHandle m,
-              std::array<rhi::TextureFormat,3> colors,rhi::TextureFormat depth,bool shadow=false)
+              std::array<rhi::TextureFormat,3> colors,rhi::TextureFormat depth,bool shadow=false,bool grouped=false)
     {
         using namespace rhi;
         size=e;
+        materialBins=grouped && !shadow;
         if(device.queryCapabilities().extensionAsyncCompute && !std::getenv("MGIP_VB2_SERIAL")){
             queue=device.getQueue(QueueClass::compute);
             if(queue){
@@ -62,7 +65,12 @@ public:
             return device.createBuffer({.size=bytes,.usage=BufferUsageFlags::storage,
                 .allowArgumentTableBinding=true,.debugName=name,.structuredElementStride=stride});
         };
-        bins=create(uint64_t((e.width+15)/16)*((e.height+15)/16)*257*4,"VB2.Bins");
+        // Triangle bins are dead once the visibility buffer is produced.
+        // Reuse the allocation for counts + pixel indices + 16-byte surfaces.
+        const uint64_t triangleBytes=uint64_t((e.width+15)/16)*((e.height+15)/16)*257*4;
+        const uint64_t materialBytes=materialBins?1028+uint64_t(e.width)*e.height*20:0;
+        if(materialBytes>UINT32_MAX)throw std::runtime_error("VB2 surface address overflow");
+        bins=create(std::max(triangleBytes,materialBytes),"VB2.Bins");
         hits=create(uint64_t(e.width)*e.height*8,"VB2.DepthAndID",8);
         std::array<ArgumentBinding,7> bindings{};
         for(uint32_t i=0;i<bindings.size();++i)
@@ -74,7 +82,9 @@ public:
         const RootBindingDesc root{kPrimaryRootConstantsSlot,RootBindingKind::constants,Stage::all,sizeof(Params),4u};
         const PipelineBindingSchemaStorage schema{layouts,std::span{&root,1}};
         compute=device.createComputePipeline({.shaderStage={Stage::compute,library,"frontierVisibility"},
-            .bindingSchema=schema.view(),.threadgroupSize={64,1,1}});
+            .bindingSchema=schema.view(),.threadgroupSize={64,1,1},
+            .bindingABI=device.getBackendInfo().type==BackendType::metal
+                ? ComputeBindingABI::materialArgumentBuffer : ComputeBindingABI::standard});
         const std::array stages{ShaderEntry{Stage::vertex,library,"frontierFullscreen"},
                                 ShaderEntry{Stage::fragment,library,shadow?"frontierShadowDepth":"frontierResolve"}};
         const std::array dynamics{DynamicState::viewport,DynamicState::scissor};
@@ -94,7 +104,7 @@ public:
     }
     bool record(rhi::CommandBuffer& graphics,const glm::mat4& vp,uint32_t capacity,
                 rhi::ArgumentTableHandle textures,const std::array<rhi::BufferHandle,5>& inputs,
-                std::span<const glm::mat4> cascades={},uint32_t tileSize=0,glm::vec4 lightBias={})
+                std::span<const glm::mat4> cascades={},uint32_t tileSize=0,glm::vec4 lightBias={},glm::mat4 previousVP=glm::mat4(0))
     {
         using namespace rhi;
         const bool shadow=!cascades.empty();
@@ -135,7 +145,7 @@ public:
             dispatch(cmd,1,std::min(capacity,65535u),capacity<=8192?16u:(capacity+65534)/65535,"VB2.TriangleFilter");
             dispatch(cmd,2,(pc.width+15)/16,(pc.height+15)/16,"VB2.BinRaster");
         };
-        pc={vp,size.width,size.height,capacity,0,lightBias,{},size.width,uint32_t(shadow)};
+        pc={vp,size.width,size.height,capacity,0,lightBias,{},size.width,uint32_t(shadow),previousVP};
         if(shadow) pc.width=pc.height=tileSize;
         const uint32_t groups=(pc.width*pc.height+63)/64;
         for(uint32_t i=0;i<(shadow?cascades.size():1u);++i){
@@ -162,6 +172,15 @@ public:
                                                {inputs[3],State::IndirectArgument,State::ShaderRead}};
             graphics.resourceBarrier({},inputsReady);
             filterAndRaster(graphics);
+            if(materialBins){
+                const auto x=std::min(groups,65535u),y=(groups+65534)/65535;
+                dispatch(graphics,4,4,1,"VB2.ClearMaterialBins");
+                dispatch(graphics,5,x,y,"VB2.ClassifyMaterials");
+                dispatch(graphics,6,1,1,"VB2.PrefixMaterials");
+                dispatch(graphics,7,x,y,"VB2.ScatterMaterials");
+                dispatch(graphics,8,x,y,"VB2.ComputeMaterials");
+                if(lightBias.y>0)dispatch(graphics,9,x,y,"VB2.FinalizeSurfaces");
+            }
         }
         graphics.barrier(StageFlags::compute,StageFlags::fragmentShader,HazardFlags::bufferWrites);
         return worker!=nullptr;

@@ -33,10 +33,19 @@ struct RuntimeAnimationSample {
   glm::vec4 value{};
 };
 
+// Evaluated local corner data from the Blender bridge. Indices, UVs and
+// material splits must remain unchanged for the lifetime of this binding.
+struct RuntimeDeformation {
+  uint32_t node{};
+  std::span<const float> positions, normals, previous;
+  bool settle{};
+};
+
 struct RuntimeSceneUpdate {
   std::span<const RuntimeNodeUpdate> nodes{};
   std::span<const RuntimeMaterialUpdate> materials{};
   std::span<const RuntimeAnimationSample> samples{};
+  std::span<const RuntimeDeformation> deformations{};
 };
 
 struct RuntimeNodePose {

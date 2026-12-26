@@ -93,6 +93,11 @@ namespace demo
 		bool enableColorGrading{true};
 		bool enableLensEffects{false};
 		bool enableTAA{true};
+        bool frontierObjectMotion{};
+        bool frontierUpscale{};
+        bool frontierMaterials{}, frontierCompact{};
+        float frontierJitterX{}, frontierJitterY{};
+        float frontierLodPixels{}, frontierLodWorldLimit{};
 		bool enableIBL{true};
 		bool showVelocity{false};
 		int upscalingMode{1}; // 0=Off, 1=TAA, 2=Spatial fallback, 3=MetalFX temporal (Metal-only)

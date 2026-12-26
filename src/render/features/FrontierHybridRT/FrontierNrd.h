@@ -32,14 +32,19 @@ public:
   unsigned dispatchCount() const { return count; }
 
 private:
+#ifdef DEMO_METAL_NRD
+  static constexpr unsigned tableCount = 4;
+#else
+  static constexpr unsigned tableCount = 2;
+#endif
   struct Pipeline {
     rhi::ShaderLibraryHandle library{};
-    rhi::ArgumentLayoutHandle layouts[2]{};
+    rhi::ArgumentLayoutHandle layouts[tableCount]{};
     rhi::PipelineHandle handle{};
   };
   struct Dispatch {
     Pipeline *pipeline{};
-    rhi::ArgumentTableHandle tables[2]{};
+    rhi::ArgumentTableHandle tables[tableCount]{};
     rhi::BufferHandle constants{};
     uint32_t x{}, y{};
     std::vector<rhi::TextureBarrier> barriers;

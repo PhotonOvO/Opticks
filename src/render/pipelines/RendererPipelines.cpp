@@ -879,8 +879,11 @@ namespace demo
 		}};
 		const rhi::PipelineBindingSchemaStorage debugBindingSchema{
 			outPipelines.debugArgumentLayouts, debugRootBindings};
-		const rhi::PipelineBindingSchemaStorage debugCullBindingSchema{
-			outPipelines.debugArgumentLayouts, debugRootBindings};
+		auto debugSchema = debugBindingSchema.view();
+		// Metal debug shaders have no material argument buffer. Keep the logical
+		// camera slot and let the native layout place it at buffer(0).
+		if (device.getBackendInfo().type == rhi::BackendType::metal)
+			debugSchema.argumentSlots = debugSchema.argumentSlots.subspan(1);
 		const rhi::TextureFormat outputFormat = rhi::TextureFormat::bgra8Unorm;
 		rhi::GraphicsPipelineDesc debugDesc{
 			.shaderStages = debugStages,
@@ -894,7 +897,7 @@ namespace demo
 				.colorFormats = std::span{&outputFormat, 1},
 				.depthFormat = rhi::TextureFormat::undefined,
 			},
-			.bindingSchema = debugBindingSchema.view(),
+			.bindingSchema = debugSchema,
 		};
 		debugDesc.rasterState.topology = rhi::PrimitiveTopology::lineList;
 		debugDesc.rasterState.cullMode = rhi::CullMode::none;
@@ -928,7 +931,7 @@ namespace demo
 				.colorFormats = std::span{&outputFormat, 1},
 				.depthFormat = rhi::TextureFormat::undefined,
 			},
-			.bindingSchema = debugCullBindingSchema.view(),
+			.bindingSchema = debugSchema,
 		};
 		debugCullDesc.rasterState.topology = rhi::PrimitiveTopology::lineList;
 		debugCullDesc.rasterState.cullMode = rhi::CullMode::none;

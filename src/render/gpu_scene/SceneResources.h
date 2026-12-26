@@ -31,6 +31,7 @@ namespace demo
 			// Scene targets (GBuffer/HDR/depth/velocity) render at size*renderScale;
 			// post/output/history stay at the display size. 1.0 = native.
 			float renderScale{1.0f};
+        bool displayHdr{};
 		};
 
 		SceneResources() = default;
@@ -38,7 +39,8 @@ namespace demo
 
 		void init(rhi::Device& device, rhi::CommandBuffer& cmd, const CreateInfo& createInfo);
 		void deinit();
-		void update(rhi::CommandBuffer& cmd, rhi::Extent2D newSize, float renderScale = 1.0f);
+		void update(rhi::CommandBuffer& cmd, rhi::Extent2D newSize, float renderScale = 1.0f, bool displayHdr = false);
+        bool displayHdr() const { return m_createInfo.displayHdr; }
 		void attachImGuiRenderer(ScreenOverlay* imguiRenderer);
 		void detachImGuiRenderer();
 		[[nodiscard]] float getRenderScale() const { return m_createInfo.renderScale; }

@@ -204,7 +204,7 @@ int main(int argc,char** argv)
               const auto index=size_t(settings[Parameter::rayView]);
               manifest["channel"]=catalog()[size_t(Parameter::rayView)].choices[index];
               manifest["denoised"]=index==0 || index==12 || index==13;
-              if(index>=5 && index<=11 || index==15) manifest["color_space"]="guide data";
+              if(index>=5 && index<=11 || index==15 || index==16) manifest["color_space"]="guide data";
               manifest["ray_bias"]=settings[Parameter::rayBias];
               manifest["ray_distance"]=settings[Parameter::rayDistance];
               manifest["rays_per_lobe"]=int(settings[Parameter::raySamples]);

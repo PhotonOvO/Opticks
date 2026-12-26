@@ -17,13 +17,14 @@ namespace demo
 			.linearSampler = params.linearSampler,
 			.imguiRenderer = nullptr,
 			.renderScale = params.renderScale,
+            .displayHdr = params.displayHdr,
 		});
 	}
 
 	void SceneResourceBinding::update(rhi::CommandBuffer& cmd, rhi::Extent2D size,
-	                                                     float renderScale)
+	                                                     float renderScale, bool displayHdr)
 	{
-		m_resources.update(cmd, size, renderScale);
+		m_resources.update(cmd, size, renderScale, displayHdr);
 	}
 
 	void SceneResourceBinding::destroy()
@@ -43,6 +44,7 @@ namespace demo
 		view.displayExtent = size;
 		view.renderExtent = scene.getRenderExtent();
 		view.renderScale = scene.getRenderScale();
+        view.displayHdr = scene.displayHdr();
 		for (uint32_t index = 0; index < view.colorImages.size(); ++index)
 		{
 			view.colorImages[index] = scene.getColorImage(index);

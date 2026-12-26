@@ -125,6 +125,7 @@ public:
   void unregisterSwapchainTexture(TextureHandle handle);
 
   bool supportsTemporalUpscaling() const override;
+  std::unique_ptr<TemporalDenoiser> createTemporalDenoiser(Extent2D, Extent2D, TextureFormat) override;
   TextureHandle encodeTemporalUpscale(CommandBuffer& commandBuffer,
                                       const TemporalUpscaleDesc& desc) override;
 

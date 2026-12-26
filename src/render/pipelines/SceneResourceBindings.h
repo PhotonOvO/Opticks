@@ -15,7 +15,7 @@ namespace demo
 		explicit SceneResourceBinding(SceneResources& resources) noexcept : m_resources(resources) {}
 		void create(rhi::Device& device, rhi::CommandBuffer& cmd,
 		            const SceneCreateParams& params) override;
-		void update(rhi::CommandBuffer& cmd, rhi::Extent2D size, float renderScale) override;
+		void update(rhi::CommandBuffer& cmd, rhi::Extent2D size, float renderScale, bool displayHdr) override;
 		void destroy() override;
 		[[nodiscard]] SceneTargetView getTargetView() const override;
 

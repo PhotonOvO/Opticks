@@ -1,5 +1,6 @@
 #include "../render/gpu_scene/SceneCandidate.h"
 #include "RenderHost.h"
+#include "FrontierResidency.h"
 #include <json.hpp>
 #include <chrono>
 #include "../render/view/Camera.h"
@@ -88,6 +89,7 @@ public:
         staging.restartReference |= pending.restartReference;
         staging.scene = std::move(pending.scene);
         staging.nodes.merge(pending.nodes);
+        staging.deformations.merge(pending.deformations);
         staging.materials.merge(pending.materials);
         staging.lights.merge(pending.lights);
       }
@@ -121,21 +123,38 @@ public:
         auto scene = demo::prepareRuntimeScene(demo::SceneAssetBuilder::build(request.scene->model, options));
         request.scene.reset();
         auto& asset = scene.asset;
+        FrontierResidency pages;
         do
         {
         const auto resident=request.settings;
         const auto type=resident.type();
+        {
+          pages.select(asset,resident[Parameter::lodPixels],resident[Parameter::proxyPixels],
+              uint64_t(resident[Parameter::textureBudget]*1048576.),bool(resident[Parameter::texturePages]),request.view,request.projection,height);
+          if(pages.active)scene=demo::prepareRuntimeScene(std::move(asset));
+        }
         const auto backend=backendFor(type,rhi::defaultBackend());
         demo::SceneUploadResult binding;
         RendererManager manager;
         manager.addHeadless(type,backend,resident.residentScreen(),{width,height},rhi::TextureFormat::rgba8Unorm);
         const auto& session=manager.active();
         session.sceneUpload->executeUploadCommand([&](demo::rhi::CommandBuffer& cmd){
+          // The upload packs tagged workflows into DrawUniforms and RTInstance.
+          // The host material model stays ordinary metallic-roughness for edits.
+          if(pages.residentPages)for(auto& mat:asset.materials)
+            if(mat.baseColorTexture>=0 && pages.layouts.at(mat.baseColorTexture))
+              mat.materialWorkflow=int(pages.layouts[mat.baseColorTexture]);
           binding = session.sceneUpload->commitSceneUploadPlan(asset, scene.plan, cmd);
+          if(pages.residentPages)for(auto& mat:asset.materials)
+            if(mat.materialWorkflow&0x400000)mat.materialWorkflow=0;
         });
         session.sceneUpload->waitForIdle();
         if(type!=RendererType::hmobile) session.giDebug->setDDGIEnabled(false);
         ++sceneUploads;
+        // Keep the last pose actually consumed by this worker. Pending UI
+        // revisions may be coalesced and must never become motion history.
+        std::map<int,EvaluatedMesh> submittedMeshes;
+        std::vector<int> settleMeshes;
         int warmup = 3;
         int activeMode = -1;
         Image back;
@@ -173,9 +192,28 @@ public:
             nodes.push_back(n);
           }
           for(auto& [id,m] : request.materials) materials.push_back(m);
-          if(!nodes.empty() || !materials.empty())
-            if(auto reason = session.sceneUpload->updateRuntimeScene(asset,binding,{nodes,materials,{}}))
+          std::vector<RuntimeDeformation> deformations;
+          for(auto id:settleMeshes){
+            if(request.deformations.contains(id))continue;
+            const auto& mesh=submittedMeshes.at(id);
+            deformations.push_back({uint32_t(id),mesh.positions,mesh.normals,mesh.positions,true});
+          }
+          for(auto& [id,mesh]:request.deformations){
+            const auto old=submittedMeshes.find(id);
+            std::span<const float> previous;
+            if(old!=submittedMeshes.end())previous=old->second.positions;
+            deformations.push_back({uint32_t(id),mesh.positions,mesh.normals,previous});
+          }
+          if(!nodes.empty() || !materials.empty() || !deformations.empty()){
+            if(deformations.empty()) session.sceneUpload->waitForRuntimeSceneReaders();
+            if(auto reason = session.sceneUpload->updateRuntimeScene(asset,binding,{nodes,materials,{},deformations}))
               throw std::runtime_error(reason);
+          }
+          settleMeshes.clear();
+          for(auto& [id,mesh]:request.deformations){
+            submittedMeshes[id]=std::move(mesh);
+            settleMeshes.push_back(id);
+          }
           for(auto& light : asset.lights)
             if(auto it = request.lights.find(light.nodeIndex); it != request.lights.end())
               light = it->second;
@@ -240,13 +278,18 @@ public:
           const int hybridFrames=request.interactiveViewport ? 8 : int(settings[Parameter::rayFrames]);
           const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? hybridFrames : warmup);
           uint32_t tvb2Triangles = 0;
+          rhi::Extent2D renderSize{};
+          const char* denoiser = "none";
           bool frontierVisibility = false, computeAtlas = false, asyncVisibility = false;
           bool superseded=false;
           for(int i=0;i<limit;++i)
           {
             demo::RenderOutput output{};
-            session.renderer->record({&params,&overrides},output);
+            try { session.renderer->record({&params,&overrides},output); }
+            catch (const std::exception& ex) { std::fprintf(stderr,"[RenderHost] record failed %s\n",ex.what()); throw; }
             tvb2Triangles = output.tvb2Triangles;
+            renderSize=output.renderExtent;
+            denoiser = output.denoiser;
             frontierVisibility = output.frontierVisibilityRecorded;
             computeAtlas = output.computeAtlas;
             asyncVisibility = output.asyncVisibility;
@@ -311,7 +354,21 @@ public:
           const auto probeState = probes ? session.giDebug->getFlaxGIDebugSnapshot() : FlaxGIDebugSnapshot{};
           auto stats=nlohmann::json{
             {"benchmark",std::move(benchmark)},
+            {"vg_lod_px",settings[Parameter::lodPixels]},{"vg_rt_px",settings[Parameter::proxyPixels]},
+            {"vt_pages",bool(settings[Parameter::texturePages])},{"vt_resident",pages.residentPages},
+            {"vt_virtual",pages.virtualPages},{"vt_mb",settings[Parameter::textureBudget]},{"lod_bytes",pages.derivedBytes},
+            {"vg_clusters",pages.clusters},{"vg_shared_edges",pages.sharedEdges},
+            {"proxy_meshes",pages.reducedMeshes},{"resident_base_triangles",pages.triangles},
+            {"texture_bytes",asset.texturePayload.size()},{"reduced_textures",pages.reducedTextures},
             {"rt_frames",settings.hybrid()?limit:0},
+            {"render_width",renderSize.width},{"render_height",renderSize.height},
+            {"rt_upscale",bool(settings[Parameter::rayUpscale]) || settings[Parameter::resolutionBudget]>0 || settings[Parameter::frameBudget]>0},
+            {"rt_resolution_ms",settings[Parameter::resolutionBudget]},{"rt_frame_ms",settings[Parameter::frameBudget]},
+            {"rt_guiding",bool(settings[Parameter::guiding])},{"rt_wavefront",bool(settings[Parameter::wavefront])},
+            {"rt_light_tree",bool(settings[Parameter::lightTree])},{"rt_reuse",int(settings[Parameter::pathReuse])},
+            {"vb_materials",frontierVisibility && bool(settings[Parameter::materialBins])},
+            {"rt_motion",bool(settings[Parameter::objectMotion])},{"rt_cache",bool(settings[Parameter::worldCache])},
+            {"rt_adaptive",bool(settings[Parameter::adaptiveRays]) || bool(settings[Parameter::wavefront])},{"rt_budget_ms",settings[Parameter::rayBudget]},
             {"cycles_lights",bool(settings[Parameter::cyclesLights])},
             {"tvb2_requested",bool(settings[Parameter::tvb2])},
             {"compute_atlas",computeAtlas},{"async_visibility",asyncVisibility},
@@ -321,12 +378,12 @@ public:
             {"probe_cascades",probeState.cascadeCount},{"probe_dispatch",probeState.hardwareTraceEncoded},
             {"pipeline",rendererName(type)},{"backend",rhi::toString(backend)},
             {"mode",useRays?"HybridRT":probeState.hardwareTraceEncoded?"RT DDGI":settings.modeName()},{"preview_sun_active",previewSun},
-            {"denoiser",settings.hybrid()?"REBLUR_DIFFUSE_SPECULAR":"none"},
+            {"denoiser",denoiser},
             {"hybrid_view",settings.hybrid()?int(request.settings[Parameter::rayView]):0},
             {"aov",settings.reference()?int(request.settings[Parameter::aov]):0},
             {"converged",settings.reference() && session.referenceControl->getIntroReferenceState().converged()},
             {"spp",settings.reference()?session.referenceControl->getIntroReferenceState().accumulatedSamples:0u},
-            {"scene_uploads",sceneUploads},{"mode_switches",modeSwitches},
+            {"deformed_nodes",request.deformations.size()},{"scene_uploads",sceneUploads},{"mode_switches",modeSwitches},
             {"revision",request.revision},{"frame_ms",elapsed.count()},
             {"nodes",asset.nodes.size()},{"primitives",asset.primitives.size()},
             {"materials",asset.materials.size()},{"textures",asset.textures.size()},

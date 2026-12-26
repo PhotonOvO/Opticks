@@ -52,6 +52,26 @@ float2 demoNdcToFramebufferUv(float2 ndc)
   return uv;
 }
 
+// HybridRT does not consume baked AO. Negative normal half values carry
+// two signed logarithmic 7-bit UV residuals in its place, without a fourth MRT.
+// Both positions use the previous camera, so camera motion is counted once.
+float motionAux(float ao,float4 stationary,float4 previous)
+{
+    if(stationary.w<=0 || previous.w<=0) return -8.0;
+    float2 delta=demoNdcToFramebufferUv(stationary.xy/stationary.w)
+                -demoNdcToFramebufferUv(previous.xy/previous.w);
+    if(all(abs(delta)<1e-6)) return ao;
+    uint2 q=uint2(63+round(sign(delta)*min(63.0,log2(1+abs(delta)*16383)*4.5)));
+    return -f16tof32(1024u+q.x+(q.y<<7));
+}
+float2 decodeMotionAux(float aux)
+{
+    if(aux==-8.0) return float2(2,2);
+    uint packed=f32tof16(-aux)-1024u;
+    float2 q=float2(packed&127u,packed>>7)-63;
+    return sign(q)*(exp2(abs(q)/4.5)-1)/16383;
+}
+
 #ifdef DEMO_METAL
 // Variadic so a caller can pass a HLSL register with the space qualifier, e.g.
 // DEMO_REGISTER(b0, space3). Metal drops the annotation and places the resource
@@ -193,6 +213,7 @@ struct CameraUniforms
   // Halton jitter mismatch under TAA / MetalFX (feature 002, T034).
   mat4 prevUnjitteredInverseViewProjection;
   mat4 prevJitteredViewProjection;
+  vec4 motionOptions;
   vec3 cameraPosition;
   float shadowConstantBias;
   vec4 shadowDirectionAndSlopeBias;

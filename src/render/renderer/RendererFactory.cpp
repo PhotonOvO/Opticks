@@ -44,7 +44,7 @@ namespace demo
 			};
 			switch (type)
 			{
-			case RendererType::frontier: return publish(std::make_unique<FrontierRenderer>(features));
+			case RendererType::frontier: return publish(std::make_unique<FrontierRenderer>(backend, features));
 			case RendererType::mobile: return publish(std::make_unique<MobileRenderer>(backend, features));
 			case RendererType::hmobile: return publish(std::make_unique<HMobileRenderer>(features));
 			default: return {nullptr, "Invalid renderer type"};

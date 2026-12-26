@@ -40,6 +40,7 @@ namespace demo
 		}
 		m_blases.clear();
 		m_instances.clear();
+        m_dynamicGeometry.clear();
 		m_instanceByDraw.clear();
 		m_tlasUpdateScratchBytes = 0;
 	}
@@ -156,6 +157,8 @@ namespace demo
 		{
 			rhi::RTTriangleGeometryDesc geometry{};
 			rhi::AccelerationStructureSizes sizes{};
+            rhi::AccelerationStructureBuildFlags flags{};
+            bool dynamic{};
 		};
 		std::vector<BlasEntry> blasEntries;
 		std::unordered_map<uint64_t, uint32_t> meshKeyToBlas;
@@ -207,14 +210,16 @@ namespace demo
 						? rhi::RTGeometryFlags::opaque
 						: rhi::RTGeometryFlags::noDuplicateAnyHitInvocation,
 				};
-				const rhi::AccelerationStructureBuildFlags blasFlags =
+				entry.dynamic = mesh->deformable;
+                entry.flags =
 					rhi::AccelerationStructureBuildFlags::preferFastTrace
-					| (caps.accelerationStructureCompaction
+					| (entry.dynamic ? rhi::AccelerationStructureBuildFlags::allowUpdate
+                       : caps.accelerationStructureCompaction
 						   ? rhi::AccelerationStructureBuildFlags::allowCompaction
 						   : rhi::AccelerationStructureBuildFlags::none);
 				const rhi::AccelerationStructureBuildDesc sizeDesc{
 					.type = rhi::AccelerationStructureType::bottomLevel,
-					.buildFlags = blasFlags,
+					.buildFlags = entry.flags,
 					.geometries = std::span{&entry.geometry, 1},
 				};
 				entry.sizes = device.queryAccelerationStructureSizes(sizeDesc);
@@ -244,12 +249,6 @@ namespace demo
 		}
 
 		// --- Step 1: Allocate uncompacted BLASes + scratch + compacted-size query buffer ---
-		const rhi::AccelerationStructureBuildFlags blasBuildFlags =
-			rhi::AccelerationStructureBuildFlags::preferFastTrace
-			| (caps.accelerationStructureCompaction
-				   ? rhi::AccelerationStructureBuildFlags::allowCompaction
-				   : rhi::AccelerationStructureBuildFlags::none);
-
 		uint64_t maxScratchBytes = 0u;
 		uint64_t totalUncompactedBytes = 0u;
 		std::vector<rhi::AccelerationStructureHandle> uncompactedBlases;
@@ -258,6 +257,7 @@ namespace demo
 		for (const BlasEntry& entry : blasEntries)
 		{
 			maxScratchBytes = std::max(maxScratchBytes, entry.sizes.buildScratchSize);
+            if (entry.dynamic) maxScratchBytes = std::max(maxScratchBytes, entry.sizes.updateScratchSize);
 			totalUncompactedBytes += entry.sizes.accelerationStructureSize;
 			uncompactedBlases.push_back(device.createAccelerationStructure(rhi::AccelerationStructureDesc{
 				.type = rhi::AccelerationStructureType::bottomLevel,
@@ -287,7 +287,7 @@ namespace demo
 			{
 				const rhi::AccelerationStructureBuildDesc buildDesc{
 					.type = rhi::AccelerationStructureType::bottomLevel,
-					.buildFlags = blasBuildFlags,
+					.buildFlags = blasEntries[i].flags,
 					.geometries = std::span{&blasEntries[i].geometry, 1},
 				};
 				enc->buildAccelerationStructure(uncompactedBlases[i], buildDesc, m_scratchBuffer, 0u);
@@ -295,7 +295,7 @@ namespace demo
 				cmd.barrier(rhi::StageFlags::accelerationStructureBuild,
 				            rhi::StageFlags::accelerationStructureBuild,
 				            rhi::HazardFlags::accelerationStructure);
-				if (caps.accelerationStructureCompaction && compactedSizeBuffer.isValid())
+				if (!blasEntries[i].dynamic && compactedSizeBuffer.isValid())
 				{
 					enc->writeCompactedAccelerationStructureSize(
 						uncompactedBlases[i], compactedSizeBuffer, i * sizeof(uint64_t));
@@ -325,7 +325,7 @@ namespace demo
 			for (size_t i = 0; i < blasEntries.size(); ++i)
 			{
 				const uint64_t origSize = blasEntries[i].sizes.accelerationStructureSize;
-				const uint64_t compSize = compactedSizes[i];
+				const uint64_t compSize = blasEntries[i].dynamic ? 0 : compactedSizes[i];
 				if (compSize > 0u && compSize < origSize)
 				{
 					m_blases[i] = device.createAccelerationStructure(rhi::AccelerationStructureDesc{
@@ -373,6 +373,7 @@ namespace demo
 
 		// --- Step 3: Pack RT instances and build TLAS (preferFastTrace | allowUpdate) ---
 		m_instances.resize(pendingInstances.size());
+        m_dynamicGeometry.resize(pendingInstances.size());
 		for (size_t i = 0; i < pendingInstances.size(); ++i)
 		{
 			const PendingInstance& src = pendingInstances[i];
@@ -386,6 +387,8 @@ namespace demo
 				? (rhi::RTInstanceFlags::forceOpaque | rhi::RTInstanceFlags::triangleCullDisable)
 				: (rhi::RTInstanceFlags::forceNonOpaque | rhi::RTInstanceFlags::triangleCullDisable);
 			dst.blas = m_blases[src.blasIndex];
+            if (blasEntries[src.blasIndex].dynamic)
+                m_dynamicGeometry[i] = blasEntries[src.blasIndex].geometry;
 		}
 
 		const uint32_t stride = device.getRTInstanceStride();
@@ -522,7 +525,8 @@ namespace demo
 		for (const auto& change : changes)
 		{
 			if (change.instance >= m_instances.size()) return false;
-			auto& record = records.emplace_back(m_instances[change.instance]);
+			if (change.verticesChanged && !m_dynamicGeometry[change.instance].vertexCount) return false;
+            auto& record = records.emplace_back(m_instances[change.instance]);
 			std::memcpy(record.transform, glm::value_ptr(change.world), sizeof(record.transform));
 		}
 		std::vector<std::byte> packed(records.size() * stride);
@@ -536,7 +540,28 @@ namespace demo
 			m_instances[index] = records[i];
 		}
 		device.unmapBuffer(m_instanceBuffer);
-		encodeRefit(cmd);
+        // Serialize updates sharing scratch, then rebuild the TLAS bounds.
+        std::vector<rhi::AccelerationStructureHandle> updated;
+        for (const auto& change : changes)
+        {
+            if (!change.verticesChanged) continue;
+            const auto blas = m_instances[change.instance].blas;
+            if (std::find(updated.begin(), updated.end(), blas) != updated.end()) continue;
+            updated.push_back(blas);
+            const rhi::AccelerationStructureBuildDesc desc{
+                .type = rhi::AccelerationStructureType::bottomLevel,
+                .buildFlags = rhi::AccelerationStructureBuildFlags::preferFastTrace
+                            | rhi::AccelerationStructureBuildFlags::allowUpdate,
+                .geometries = std::span{&m_dynamicGeometry[change.instance], 1},
+            };
+            bindResidency(cmd);
+            cmd.beginComputePass()->refitAccelerationStructure(blas, blas, desc, m_scratchBuffer, 0u);
+            cmd.endEncoding();
+            cmd.barrier(rhi::StageFlags::accelerationStructureBuild,
+                        rhi::StageFlags::accelerationStructureBuild,
+                        rhi::HazardFlags::accelerationStructure);
+        }
+        encodeRefit(cmd);
 		return true;
 	}
 

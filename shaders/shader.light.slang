@@ -1762,6 +1762,10 @@ float4 fragmentVelocityMain(VSOutput input) : SV_Target
     float2 previousUv = ndcToFramebufferUv(
         previousClip.xy / max(previousClip.w, 1.0e-5));
     float2 velocity = currentUnjitteredUv - previousUv;
+    if(camera.motionOptions.x>0){
+        float aux=combinedTextureLoad(getBindlessTexture(kGBufferPackedNormalMaterialIndex),int3(int2(input.position.xy),0)).a;
+        if(aux<0) velocity+=decodeMotionAux(aux);
+    }
     return float4(velocity, 0.0, 1.0);
 }
 

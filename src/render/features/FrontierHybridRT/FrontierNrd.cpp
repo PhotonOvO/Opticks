@@ -3,11 +3,20 @@
 #include <cstring>
 #include <stdexcept>
 
+#ifdef DEMO_METAL_NRD
+#include "_autogen/FrontierNrd.metallib.h"
+#include <algorithm>
+#else
 #define NOMINMAX
 #include <windows.h>
 #include <filesystem>
+#endif
 namespace demo::frontier {
 namespace {
+#ifdef DEMO_METAL_NRD
+struct Runtime {
+#define FRONTIER_API(name) decltype(&nrd::name) name = &nrd::name
+#else
 // Resolve the library next to this executable or Blender DLL. No PATH search and
 // no load-time dependency on NRD for raster or reference tracing.
 class Runtime {
@@ -32,6 +41,7 @@ class Runtime {
   }
 public:
 #define FRONTIER_API(name) decltype(&nrd::name) name=resolve<decltype(&nrd::name)>(#name)
+#endif
   FRONTIER_API(GetLibraryDesc);
   FRONTIER_API(CreateInstance);
   FRONTIER_API(GetInstanceDesc);
@@ -137,6 +147,33 @@ FrontierNrd::Pipeline &FrontierNrd::pipeline(uint32_t index) {
     return p;
   const auto &desc = *api().GetInstanceDesc(*instance);
   const auto &spec = desc.pipelines[index];
+#ifdef DEMO_METAL_NRD
+  const auto kernel = std::find_if(std::begin(nrdKernels), std::end(nrdKernels),
+      [&](const auto& entry) { return entry.name == spec.shaderIdentifier; });
+  if (kernel == std::end(nrdKernels))
+    throw std::runtime_error("Missing Metal REBLUR permutation");
+  // MSC uses separate descriptor tables for t, u, s and b registers.
+  unsigned counts[tableCount] = {0, 0, 2, 1};
+  for (unsigned i = 0; i < spec.resourceRangesNum; ++i) {
+    const auto &range = spec.resourceRanges[i];
+    counts[range.descriptorType == nrd::DescriptorType::TEXTURE ? 0 : 1] += range.descriptorsNum;
+  }
+  constexpr ArgumentType types[] = {ArgumentType::sampledTexture, ArgumentType::storageTexture,
+                                    ArgumentType::sampler, ArgumentType::uniformBuffer};
+  for (unsigned i = 0; i < tableCount; ++i) {
+    std::vector<ArgumentBinding> bindings;
+    for (unsigned j = 0; j < std::max(1u, counts[i]); ++j)
+      bindings.push_back({j, types[i], ShaderStage::compute});
+    p.layouts[i] = d.createArgumentLayout({.bindings = bindings});
+  }
+  p.library = d.createShaderLibrary({.format = ShaderIRFormat::metalLibrary,
+      .data = kernel->data, .debugName = spec.shaderIdentifier});
+  const PipelineBindingSchemaStorage schema{p.layouts};
+  p.handle = d.createComputePipeline({
+      .shaderStage = {.stage = ShaderStage::compute, .library = p.library, .entryPoint = "main"},
+      .bindingSchema = schema.view(), .threadgroupSize = kernel->group,
+      .bindingABI = ComputeBindingABI::mscRootSignature});
+#else
   const auto &blob = spec.computeShaderDXIL;
   if (!blob.bytecode || !blob.size)
     throw std::runtime_error("NRD is missing embedded DXIL");
@@ -167,6 +204,7 @@ FrontierNrd::Pipeline &FrontierNrd::pipeline(uint32_t index) {
                        .library = p.library,
                        .entryPoint = desc.shaderEntryPoint},
        .bindingSchema = schema.view()});
+#endif
   return p;
 }
 
@@ -198,7 +236,7 @@ void FrontierNrd::prepare(nrd::CommonSettings settings, Inputs &inputs, unsigned
     auto &item = dispatches[i];
     auto &p = pipeline(src.pipelineIndex);
     if (item.pipeline != &p) {
-      for (unsigned j = 0; j < 2; ++j) {
+      for (unsigned j = 0; j < tableCount; ++j) {
         if (!item.tables[j].isNull())
           d.destroyArgumentTable(item.tables[j]);
         item.tables[j] = {};
@@ -233,12 +271,32 @@ void FrontierNrd::prepare(nrd::CommonSettings settings, Inputs &inputs, unsigned
                                             ? ArgumentAccessIntent::sampledRead
                                             : ArgumentAccessIntent::readWrite});
     }
+#ifdef DEMO_METAL_NRD
+    const auto split = std::stable_partition(writes.begin(), writes.end(), [](const auto& w) {
+      return w.type == ArgumentType::sampledTexture;
+    });
+    unsigned index = 0;
+    for (auto it = split; it != writes.end(); ++it)
+      it->binding = index++;
+    index = 0;
+    for (auto it = writes.begin(); it != split; ++it)
+      it->binding = index++;
+    if (split != writes.begin())
+      d.updateArgumentTable(item.tables[0], std::span{writes.begin(), split});
+    if (split != writes.end())
+      d.updateArgumentTable(item.tables[1], std::span{split, writes.end()});
+#else
     d.updateArgumentTable(item.tables[0], writes);
+#endif
     writes.clear();
     for (unsigned j = 0; j < 2; ++j)
       writes.push_back({.binding = j,
                         .type = ArgumentType::sampler,
                         .sampler = samplers[j]});
+#ifdef DEMO_METAL_NRD
+    d.updateArgumentTable(item.tables[2], writes);
+    writes.clear();
+#endif
     const auto &desc = *api().GetInstanceDesc(*instance);
     if (desc.pipelines[src.pipelineIndex].hasConstantData) {
       if (!src.constantBufferData || !src.constantBufferDataSize ||
@@ -255,12 +313,13 @@ void FrontierNrd::prepare(nrd::CommonSettings settings, Inputs &inputs, unsigned
         throw std::runtime_error("Cannot map NRD constants");
       std::memcpy(dst, src.constantBufferData, src.constantBufferDataSize);
       d.unmapBuffer(item.constants);
-      writes.push_back({.binding = 2,
+      writes.push_back({.binding = uint32_t(writes.size()),
                         .type = ArgumentType::uniformBuffer,
                         .buffer = item.constants,
                         .size = bytes});
     }
-    d.updateArgumentTable(item.tables[1], writes);
+    if (!writes.empty())
+      d.updateArgumentTable(item.tables[tableCount - 1], writes);
   }
   currentSlot=slot;
   pending = true;
@@ -276,7 +335,7 @@ void FrontierNrd::record(CommandBuffer &cmd) {
       cmd.resourceBarrier(item.barriers, {});
     auto *enc = cmd.beginComputePass();
     enc->setPipeline(item.pipeline->handle);
-    for (unsigned j = 0; j < 2; ++j)
+    for (unsigned j = 0; j < tableCount; ++j)
       enc->setArgumentTable(j, item.tables[j]);
     enc->dispatch({item.x, item.y, 1});
     cmd.endEncoding();

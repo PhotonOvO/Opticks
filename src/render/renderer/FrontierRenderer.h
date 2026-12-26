@@ -6,7 +6,13 @@ namespace demo
 {
 	class FrontierRenderer final : public IRenderer
 	{
-		static constexpr auto backend = rhi::BackendType::d3d12;
+		static rhi::BackendType checkedBackend(rhi::BackendType selected)
+		{
+			if (!supportsBackend(RendererType::frontier, selected))
+				throw std::invalid_argument("Frontier requires D3D12 or Metal 4");
+			return selected;
+		}
+		const rhi::BackendType backend;
 		DeviceSession m_device;
 		SceneDevice m_sceneDevice;
 		FrontierPipeline m_pipeline;
@@ -17,12 +23,25 @@ namespace demo
 
 	public:
 		explicit FrontierRenderer(ScreenFeatures features = {})
-			: FrontierRenderer(nullptr, features) {}
+			: FrontierRenderer(backendFor(RendererType::frontier, rhi::defaultBackend()), features) {}
+
+		explicit FrontierRenderer(rhi::BackendType selected, ScreenFeatures features)
+			: backend(checkedBackend(selected)), m_sceneDevice(m_device, backend),
+			  m_pipeline(features),
+			  m_frame(m_sceneDevice, m_pipeline) {
+            m_sceneDevice.m_sceneTargets.m_requireMaterialAlpha = true;
+            m_pipeline.lighting = &m_frame.m_giOps;
+        }
 
 		explicit FrontierRenderer(std::unique_ptr<rhi::Device> source, ScreenFeatures features = {})
-			: m_sceneDevice(m_device, backend, std::move(source)),
+			: backend(checkedBackend(source ? source->getBackendInfo().type :
+			                         backendFor(RendererType::frontier, rhi::defaultBackend()))),
+			  m_sceneDevice(m_device, backend, std::move(source)),
 			  m_pipeline(features),
-			  m_frame(m_sceneDevice, m_pipeline) { m_pipeline.lighting = &m_frame.m_giOps; }
+			  m_frame(m_sceneDevice, m_pipeline) {
+            m_sceneDevice.m_sceneTargets.m_requireMaterialAlpha = true;
+            m_pipeline.lighting = &m_frame.m_giOps;
+        }
 
 		[[nodiscard]] RendererServices services() noexcept { return m_display.services(); }
 		[[nodiscard]] const RendererSupport& support() const noexcept override { return m_display.support(); }
@@ -70,26 +89,62 @@ namespace demo
 			}
 			auto& hybrid=m_pipeline.hybrid;
             const auto* product=m_settings?std::get_if<FrontierSettings>(&m_settings->pipeline):nullptr;
+            const auto previous=hybrid.settings;
             hybrid.settings=product?product->hybrid:FrontierHybridSettings{};
             hybrid.cameraCut=input.params->cameraCutSerial;
+            options.frontierMaterials=product && product->tvb2 && product->materialBins;
             if(hybrid.settings.enabled){
+                // The split traversal consumes the per-lobe scheduling queues.
+                if(hybrid.settings.wavefront){
+                    hybrid.settings.adaptive=true;
+                    hybrid.settings.compact=true;
+                }
+                // Raster offsets exceeding the ray bias cause self-shadowing
+                // against the shared BLAS. Only use nearly lossless refinements.
+                options.frontierLodWorldLimit=std::max(1.e-7f,.25f*hybrid.settings.bias);
+                options.frontierObjectMotion=hybrid.settings.objectMotion;
+                options.frontierCompact=options.frontierMaterials;
+                if(hybrid.settings.frameBudgetMs>0)hybrid.settings.resolutionBudgetMs=hybrid.settings.frameBudgetMs;
+                if(hybrid.settings.resolutionBudgetMs>0) hybrid.settings.upscale=true;
+                options.renderScale=hybrid.selectScale(options.renderScale);
+                const auto view=hybrid.settings.view;
+                options.frontierUpscale=hybrid.settings.upscale && (view==0 || view==12 || view==13)
+                    && options.renderScale<1.f;
+                if(options.frontierUpscale) options.renderScale=std::max(.5f,options.renderScale);
                 options.enableTAA=false;
                 options.enableSSR=false;
                 options.enableAO=false;
                 options.upscalingMode=0;
             }
             const auto path = m_pipeline.requestedPath();
+#ifdef DEMO_FRONTIER_VB2
+            m_pipeline.m_surfaceFeature.frontierVisibilityEnabled = product && product->tvb2;
+#else
             m_pipeline.m_surfaceFeature.tvb2Enabled = product && product->tvb2;
+#endif
             m_pipeline.m_policy.externalRayLighting = path == RenderPath::hybridRT;
             if (path != RenderPath::hybridRT) hybrid.deactivate();
-            m_frame.m_lifeOps.selectGraph(path);
+            const bool storageChanged=previous.worldCache!=hybrid.settings.worldCache ||
+                previous.adaptive!=hybrid.settings.adaptive || previous.pathReuse!=hybrid.settings.pathReuse ||
+                previous.guiding!=hybrid.settings.guiding;
+            if(path==RenderPath::hybridRT && storageChanged && m_frame.m_lifeOps.activePath==path)
+                m_frame.m_lifeOps.buildGraph(path);
+            else m_frame.m_lifeOps.selectGraph(path);
 			m_frame.m_giOps.prepareLightingFrame();
             auto& surface = m_pipeline.m_surfaceFeature.gbufferPass;
-            if (surface) surface->frontierVisibilityRecorded = surface->asyncVisibility = false;
+            if (surface)
+            {
+                surface->frontierVisibilityRecorded = surface->asyncVisibility = false;
+                surface->tvb2Triangles = 0;
+                surface->frontierSurface={};
+                hybrid.surface=surface.get();
+            }
             auto& atlas = m_pipeline.m_shadowFeature.shadowAtlasPass;
             if (atlas) atlas->computeRecorded = false;
 			output.recorded = m_frame.m_frameOps.render(m_frame.m_lifeOps, *input.params,
 			                                             m_settings ? &options : nullptr, &output);
+            if (output.recorded && surface) output.tvb2Triangles = surface->tvb2Triangles;
+            if (output.recorded && hybrid.settings.enabled) output.denoiser = hybrid.denoiser;
             output.frontierVisibilityRecorded = output.recorded && surface && surface->frontierVisibilityRecorded;
             output.computeAtlas = output.recorded && atlas && atlas->computeRecorded;
             output.asyncVisibility = output.frontierVisibilityRecorded && surface->asyncVisibility;

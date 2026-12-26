@@ -3,6 +3,7 @@
 #include "../../graph/PassExecutor.h"
 #include "../../renderer/RendererSettings.h"
 #include <array>
+#include "../../../rhi/RHIDevice.h"
 #include <functional>
 #include <stdexcept>
 #include <memory>
@@ -10,6 +11,7 @@
 
 namespace demo {
 class IndirectLighting;
+class GBufferPass;
 
 // Owned by the Frontier pipeline. Only the SDK's internal dispatches remain
 // encapsulated in one graph node. The graph sees the inter-pass signals.
@@ -20,12 +22,30 @@ public:
     static bool available() noexcept;
     FrontierHybridSettings settings{};
     uint32_t cameraCut{};
+    const GBufferPass* surface{};
+    // Changes apply at the next safe resize, never during graph recording.
+    float resolutionScale{1.f};
+    float resolutionLimit{1.f};
+    float selectScale(float maximum) {
+        if (!settings.enabled || settings.resolutionBudgetMs<=0 || settings.view!=0) {
+            resolutionLimit=resolutionScale=maximum;
+            return maximum;
+        }
+        if (resolutionLimit!=maximum) resolutionScale=resolutionLimit=maximum;
+        return resolutionScale;
+    }
+    const char* denoiser{"none"};
     void schedule(PassExecutor&, IndirectLighting&);
     void deactivate();
-    void shutdown() { state.reset(); retired.clear(); }
+    void shutdown() { state.reset(); retired.clear(); scalerPool.clear(); }
 
 private:
     struct State;
+    struct CachedScaler {
+        rhi::Extent2D input,output;
+        std::unique_ptr<rhi::Device::TemporalDenoiser> value;
+    };
+    std::vector<CachedScaler> scalerPool;
     std::shared_ptr<State> state;
     std::vector<std::shared_ptr<State>> retired;
     std::array<HybridStagePass,count> nodes;

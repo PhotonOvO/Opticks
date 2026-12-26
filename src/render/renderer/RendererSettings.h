@@ -26,7 +26,7 @@ namespace demo
 	{
 		switch (type)
 		{
-		case RendererType::frontier: return rhi::BackendType::d3d12;
+		case RendererType::frontier: return fallback == rhi::BackendType::metal ? fallback : rhi::BackendType::d3d12;
 		case RendererType::mobile: return fallback == rhi::BackendType::metal ? fallback : rhi::BackendType::vulkan;
 		case RendererType::hmobile: return rhi::BackendType::metal;
 		default: return fallback;
@@ -36,7 +36,7 @@ namespace demo
 	[[nodiscard]] constexpr bool supportsBackend(RendererType type, rhi::BackendType backend) noexcept
 	{
 		return type != RendererType::automatic && (type == rendererFor(backend) ||
-		       (type == RendererType::mobile && backend == rhi::BackendType::metal));
+		       ((type == RendererType::mobile || type == RendererType::frontier) && backend == rhi::BackendType::metal));
 	}
 
 	enum class RenderPath { raster, hybridRT, pathTracing };

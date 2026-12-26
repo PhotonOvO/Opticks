@@ -37,6 +37,7 @@ namespace demo
 		bool usedRasterFallback{};
         // CPU submission count, before clip and coverage rejection. Zero on hardware raster.
         uint32_t tvb2Triangles{};
+        const char* denoiser{"none"};
         bool frontierVisibilityRecorded{};
         bool computeAtlas{}, asyncVisibility{};
 		// Borrowed final color before presentation/UI. Query metadata only until

@@ -16,7 +16,7 @@ namespace demo
 			if (row.instance != geometryMaterialDB.instanceForDraw(draw)) return "Stale RT draw mapping";
 			if (row.instance == UINT32_MAX) continue;
 			shading.push_back(row);
-			if (row.transform) refits.push_back({row.instance, *row.transform});
+			if (row.transform) refits.push_back({row.instance, *row.transform, bool(row.areas)});
 		}
 		if (shading.empty()) return nullptr;
 		auto& queue = scheduler.queue();
@@ -31,8 +31,11 @@ namespace demo
 			});
 			return encoded;
 		})) return "RT update failed: invalid transform, unavailable buffer or TLAS packing failure";
-		lastUpdate = {lastUpdate.revision + 1, refits.size() * device.getRTInstanceStride(),
+		for(const auto& row:shading)
+            if(row.baseColor || row.emissive){ ++materialRevision; break; }
+        lastUpdate = {lastUpdate.revision + 1, refits.size() * device.getRTInstanceStride(),
 		              asManager.scratchBytes(), 0, 0, refits.empty() ? 0u : 1u};
+        for (const auto& change : refits) lastUpdate.blasRefits += change.verticesChanged;
 		return nullptr;
 	}
 }

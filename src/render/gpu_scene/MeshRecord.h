@@ -53,5 +53,6 @@ namespace demo
 		float worldBoundsRadius = 0.0f;
         // Shared by instances so material edits may turn any triangle mesh into an emitter.
         std::shared_ptr<const std::vector<glm::vec3>> triangleAreaVectors;
+        bool deformable{};
 	};
 } // namespace demo

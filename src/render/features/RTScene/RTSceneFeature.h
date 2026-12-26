@@ -24,7 +24,11 @@ namespace demo
 			uint32_t blasBuilds{};
 			uint32_t tlasBuilds{};
 			uint32_t tlasUpdates{};
+            uint32_t blasRefits{};
+            bool hasDirtyBounds{};
+            glm::vec3 dirtyMin{},dirtyMax{};
 		} lastUpdate;
+        uint64_t materialRevision{};
 		rhi::SubmissionToken refitToken{};
 		using PatchRows = std::unordered_map<uint32_t, GPUGeometryMaterialDB::Patch>;
 		[[nodiscard]] const char* applyPatches(rhi::Device&, FrameScheduler&, UploadManager&, PatchRows&);
@@ -59,7 +63,8 @@ namespace demo
 				if (asManager.instanceForDraw(draw) != geometryMaterialDB.instanceForDraw(draw)) return false;
 			rtgiInstanceCount = geometryMaterialDB.getInstanceCount();
 			refitToken = {};
-			lastUpdate = {lastUpdate.revision + 1, uint64_t(rtgiInstanceCount) * device.getRTInstanceStride(),
+			++materialRevision;
+            lastUpdate = {lastUpdate.revision + 1, uint64_t(rtgiInstanceCount) * device.getRTInstanceStride(),
 			              asManager.scratchBytes(), asManager.getBlasCount(), 1, 0};
 			return true;
 		}
@@ -68,6 +73,7 @@ namespace demo
 		{
 			refitToken = {};
 			lastUpdate = {};
+            materialRevision=0;
 			topology = 0;
 			asManager.shutdown(device);
 			geometryMaterialDB.shutdown(device);

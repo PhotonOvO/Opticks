@@ -18,6 +18,7 @@ namespace demo
 	struct SurfaceFeature
 	{
         bool tvb2Enabled{};
+        bool frontierVisibilityEnabled{};
         void setVisibilityInputs(const VisibilityFrameData& frame)
         {
             depthPrepass->setFrameInputs(&frame);

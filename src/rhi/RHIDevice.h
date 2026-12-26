@@ -182,6 +182,22 @@ namespace demo::rhi
 
 		virtual void destroySampler(SamplerHandle) = 0;
 
+        // Per-view history for native-resolution, reverse-Z ray-traced HDR.
+        struct DenoiseInputs {
+            TextureHandle color, depth, motion, normal, roughness, diffuse, specular, output, specularDistance;
+            float view[16]{}, projection[16]{};
+            float jitterX{}, jitterY{};
+            bool reset{};
+        };
+        struct TemporalDenoiser {
+            virtual ~TemporalDenoiser() = default;
+            virtual void encode(CommandBuffer&, const DenoiseInputs&) = 0;
+        };
+        virtual std::unique_ptr<TemporalDenoiser> createTemporalDenoiser(Extent2D, Extent2D, TextureFormat)
+        {
+            return {};
+        }
+
 		// --- Temporal upscaling (MetalFX on Metal; unsupported elsewhere) --------
 		// Reconstructs a display-resolution image from input-resolution color +
 		// depth + motion + sub-pixel jitter. The backend owns the output texture;

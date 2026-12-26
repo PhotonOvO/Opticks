@@ -137,6 +137,7 @@ if(APPLE AND DEMO_ENABLE_METAL4)
     src/rhi/metal/MetalSwapchain.cpp
     src/rhi/metal/MetalFXTemporalUpscaler.h
     src/rhi/metal/MetalFXTemporalUpscaler.cpp
+    src/rhi/metal/MetalFXDenoiser.cpp
     src/rhi/metal/MetalFXFrameGeneration.h
     src/rhi/metal/MetalFXFrameGeneration.cpp
     src/rhi/metal/MetalAccelerationStructureUtils.h
@@ -435,7 +436,11 @@ if(WIN32 AND DEMO_ENABLE_D3D12 AND USE_SLANG)
   set_property(SOURCE src/render/frame/FrameOperations.cpp src/render/pipelines/ReferenceResources.cpp
     src/render/pipelines/ReferenceRecording.cpp APPEND PROPERTY COMPILE_DEFINITIONS DEMO_FRONTIER_DXIL_PT=1)
 else()
-  list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_vb.slang")
+  if(APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS AND USE_SLANG)
+    add_compile_definitions(DEMO_FRONTIER_VB2=1)
+  else()
+    list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_vb.slang")
+  endif()
   list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_pt.slang")
 endif()
 file(GLOB SHADER_GLSL_FILES CONFIGURE_DEPENDS
@@ -605,6 +610,26 @@ if(USE_SLANG)
     endif()
     list(APPEND GENERATED_SHADER_METAL_HEADERS
       "${DEMO_INTRO_REFERENCE_KERNEL_HEADER}")
+    set(frontier_flags -DFRONTIER_METAL_PREVIEW=1)
+    if(DEMO_INTRO_REFERENCE_KERNEL_AVAILABLE AND NOT DEMO_PLATFORM_IOS AND NOT CMAKE_CROSSCOMPILING)
+      option(MGIP_METAL_NRD "Build optional Frontier REBLUR comparison kernels for macOS" OFF)
+      if(MGIP_METAL_NRD)
+        include(cmake/FrontierMetalNRD.cmake)
+      endif()
+    endif()
+    compile_slang_metal_rt_kernel(
+      NAME frontier_hybrid
+      SHADER_FILE "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_hybrid.slang"
+      ENTRY frontierHybridMain
+      OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
+      HEADER_VAR FRONTIER_METAL_HEADER
+      AVAILABLE_VAR FRONTIER_METAL_AVAILABLE
+      EXTRA_FLAGS -DFRONTIER_METAL_FX=1 ${frontier_flags}
+      SRV 529 UAV 19 SMP 2)
+    if(FRONTIER_METAL_AVAILABLE)
+      add_compile_definitions(DEMO_FRONTIER_METAL_HYBRID=1)
+    endif()
+    list(APPEND GENERATED_SHADER_METAL_HEADERS "${FRONTIER_METAL_HEADER}")
     # ReSTIR DI temporal reuse for Step 8 (feature 002, T031).
     compile_slang_metal_rt_kernel(
       NAME intro_restir_di
@@ -1234,6 +1259,15 @@ if(DEMO_ENABLE_VULKAN)
 endif()
 
 if(APPLE AND DEMO_ENABLE_METAL4)
+  if(TARGET frontier_scheduler)
+    target_link_libraries(opticks_rendering PRIVATE frontier_scheduler)
+    target_link_libraries(opticks_renderer PRIVATE frontier_scheduler)
+    target_compile_definitions(opticks_rendering PRIVATE MGIP_FRONTIER_NRD=1 DEMO_METAL_NRD=1)
+    target_sources(opticks_rendering PRIVATE src/render/features/FrontierHybridRT/FrontierNrd.cpp)
+  endif()
+  if(FRONTIER_METAL_AVAILABLE)
+    target_sources(opticks_rendering PRIVATE src/render/features/FrontierHybridRT/HybridStagePass.cpp)
+  endif()
   target_compile_definitions(opticks_rendering PUBLIC DEMO_HAS_TVB2=1)
   set(tvb2_lib "${SHADER_OUTPUT_DIR}/HMobileTVB2.metallib")
   set(tvb2_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/hmobile_tvb2.metal")
@@ -1493,6 +1527,17 @@ if(WIN32 OR (APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS))
       "$<TARGET_FILE_DIR:MGIPNative>/addon/mgip_live/NRD.dll"
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${MGIP_NRD_ROOT}/LICENSE.txt"
       "$<TARGET_FILE_DIR:MGIPNative>/addon/mgip_live/NRD-LICENSE.txt")
+  elseif(TARGET frontier_scheduler)
+    foreach(lib nrd mathlib sm neon)
+      set(license "LICENSE.txt")
+      if(lib STREQUAL "neon")
+        set(license "LICENSE")
+      endif()
+      list(APPEND nrd_addon_files "mgip_live/${lib}-LICENSE.txt")
+      list(APPEND nrd_stage COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${frontier_${lib}_SOURCE_DIR}/${license}"
+        "$<TARGET_FILE_DIR:MGIPNative>/addon/mgip_live/${lib}-LICENSE.txt")
+    endforeach()
   endif()
   set(mgip_env resources/texture/environment/lilienstein_4k.ktx2)
   set(MGIP_BLENDER_ENVIRONMENT "${CMAKE_CURRENT_SOURCE_DIR}/${mgip_env}" CACHE FILEPATH
@@ -1601,6 +1646,11 @@ if(BUILD_TESTING AND NOT ANDROID)
       demo_apply_d3d12_agility(frontier_nrd_tests)
       add_custom_command(TARGET frontier_nrd_tests POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${MGIP_NRD_ROOT}/_Bin/NRD.dll" "$<TARGET_FILE_DIR:frontier_nrd_tests>")
+      add_test(NAME frontier_nrd COMMAND frontier_nrd_tests)
+  elseif(TARGET frontier_scheduler)
+      add_executable(frontier_nrd_tests tests/render/frontier_nrd.cpp)
+      target_compile_definitions(frontier_nrd_tests PRIVATE DEMO_METAL_NRD=1)
+      target_link_libraries(frontier_nrd_tests PRIVATE opticks_renderer frontier_scheduler)
       add_test(NAME frontier_nrd COMMAND frontier_nrd_tests)
 
   endif()

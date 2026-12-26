@@ -26,6 +26,7 @@ namespace demo
 		rhi::TextureFormat depth{rhi::TextureFormat::undefined};
 		rhi::SamplerHandle linearSampler{};
 		float renderScale{1.0f};
+        bool displayHdr{};
 	};
 
 	// Renderer-supplied creation parameters for coarse light-culling buffers.
@@ -47,6 +48,7 @@ namespace demo
 		rhi::Extent2D displayExtent{};
 		rhi::Extent2D renderExtent{};
 		float renderScale{1.0f};
+        bool displayHdr{};
 
 		std::array<rhi::TextureHandle, 3> colorImages{};
 		std::array<rhi::TextureViewHandle, 3> colorViews{};
@@ -169,7 +171,7 @@ namespace demo
 
 		virtual void create(rhi::Device& device, rhi::CommandBuffer& cmd,
 		                    const SceneCreateParams& params) = 0;
-		virtual void update(rhi::CommandBuffer& cmd, rhi::Extent2D size, float renderScale) = 0;
+		virtual void update(rhi::CommandBuffer& cmd, rhi::Extent2D size, float renderScale, bool displayHdr) = 0;
 		virtual void destroy() = 0;
 		[[nodiscard]] virtual SceneTargetView getTargetView() const = 0;
 	};

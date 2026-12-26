@@ -132,8 +132,22 @@ namespace demo
 		ASSERT(frame.isValid(), "FramePreparation::recordPassGraph requires a valid FrameContext");
 		const uint32_t currentFrameIndex = frame.frameIndex;
 		const auto* activeScene = params.visibilityInputs == &m_peerVisibility.m_visibilityInputs ? &m_data.m_sceneView : nullptr;
+        // The frame scheduler has retired this slot. Collect its old queries
+        // before resetting them. Measure the graphics queue through composite,
+        // post-processing and UI, including waits on async visibility.
+        rhi::QueryPoolHandle graphTimer{};
+        if(m_policy.externalRayLighting && m_policy.graphTimer){
+            graphTimer=m_policy.graphTimer(currentFrameIndex);
+            if(!graphTimer.isNull()){
+                frame.commandBuffer->resetQueryPool(graphTimer,0,2);
+                frame.commandBuffer->writeTimestamp(graphTimer,0,false);
+            }
+        }
 		const PreparedFrameRecording prepared =
 			m_submission.prepareFrameRecording(frame, params, activeScene);
+		// updateGPUCullingBuffers publishes this slot's command range during preparation.
+		// Earlier publication would reuse the previous topology (zero on first use).
+		m_peerVisibility.publishVisibilityFrame(currentFrameIndex);
 
 		const FrameExecutor execution{executor(), profiler()};
 		executor().bindBuffer({
@@ -263,6 +277,7 @@ namespace demo
 			execution.record(context, *frame.queue, m_data.presentation.present.get(), [this] { m_submission.acquireSwapchainImageForPresent(); });
 		}
 
+        if(!graphTimer.isNull())frame.commandBuffer->writeTimestamp(graphTimer,1,true);
 		m_submission.setRecordingStats(recordingStats.slot,
 		                             recordingStats.frameNumber,
 		                             recordingStats.cullInputs,
@@ -284,15 +299,16 @@ namespace demo
 		// rebuilds scene targets AND refreshes HiZ / pass bindings), never mid-recording.
 		const float requestedRenderScale = std::clamp(options ? options->renderScale : params.debugOptions.renderScale, 0.1f, 1.0f);
 		const bool renderScaleChanged =
-			requestedRenderScale != m_peerScene.m_sceneResources.getRenderScale();
-		m_sceneTargets.setSceneRenderScale(requestedRenderScale);
+			requestedRenderScale != m_peerScene.m_sceneResources.getRenderScale() ||
+            m_peerScene.m_sceneResources.displayHdr() != bool(options && options->frontierUpscale);
+		m_sceneTargets.setSceneRenderScale(requestedRenderScale, options && options->frontierUpscale);
 		// PipelineLifecycle resizes feature targets before refreshing scene handles or
 		// preparing temporal state. Viewport resize compares against the DISPLAY extent
 		// (window size), not the render extent, which is scaled by renderScale.
 		const rhi::Extent2D currentDisplayExtent = m_sceneTargets.getDisplayExtent();
 		if (renderScaleChanged)
 		{
-			life.resize(currentDisplayExtent);
+			life.resize(params.viewportSize.width && params.viewportSize.height ? params.viewportSize : currentDisplayExtent);
 		}
 		else if (params.viewportSize.width > 0u && params.viewportSize.height > 0u
 			&& (params.viewportSize.width != currentDisplayExtent.width
@@ -509,7 +525,7 @@ namespace demo
 			const rhi::Extent2D temporalExtent = m_sceneTargets.getSceneExtent();
 			if (m_policy.introSchedule.mode != IntroMode::Reference
 				&& gpuParams.debugOptions.enablePostProcessing
-				&& (gpuParams.debugOptions.enableTAA || m_reconstructionFeature.history.frame.metalFxTemporalActive)
+				&& (gpuParams.debugOptions.enableTAA || gpuParams.debugOptions.frontierUpscale || m_reconstructionFeature.history.frame.metalFxTemporalActive)
 				&& temporalExtent.width > 0u && temporalExtent.height > 0u)
 			{
 				const uint64_t jitterIndex = m_reconstructionFeature.history.frame.temporalFrameCounter + 1u;
@@ -518,6 +534,10 @@ namespace demo
 				const glm::vec2 jitterNdc = glm::vec2(jitter.x / static_cast<float>(temporalExtent.width),
 				                                      jitter.y / static_cast<float>(temporalExtent.height));
 				m_reconstructionFeature.history.frame.currentTAAJitterUv = jitterNdc * 0.5f;
+                if (gpuParams.debugOptions.frontierUpscale) {
+                    gpuParams.debugOptions.frontierJitterX = -jitter.x * .5f;
+                    gpuParams.debugOptions.frontierJitterY = jitter.y * .5f;
+                }
 				if (clipspace::isOrthographicProjection(m_reconstructionFeature.history.frame.temporalCameraUniforms.projection))
 				{
 					m_reconstructionFeature.history.frame.temporalCameraUniforms.projection[3][0] += jitterNdc.x;
@@ -537,16 +557,23 @@ namespace demo
 			// MetalFX frame generation: interpolate an extra frame between rendered
 			// frames and dual-present. Only meaningful alongside temporal upscaling.
 			const bool frameGenRequested =
-				gpuParams.debugOptions.frameGeneration && m_reconstructionFeature.history.frame.metalFxTemporalActive;
+				gpuParams.debugOptions.frameGeneration &&
+                (m_reconstructionFeature.history.frame.metalFxTemporalActive ||
+                 (gpuParams.debugOptions.frontierUpscale &&
+                  m_submission.getRHIDevice().getBackendInfo().type == rhi::BackendType::metal &&
+                  !clipspace::isOrthographicProjection(unjitteredCamera.projection)));
 			if (frameGenRequested)
 			{
 				rhi::Swapchain::FrameGenerationDesc fgDesc{};
-				fgDesc.depth = m_sceneTargets.getSceneDepthImage();
+				fgDesc.reset = !m_reconstructionFeature.history.frame.previousCameraValid;
+                fgDesc.depth = m_sceneTargets.getSceneDepthImage();
 				fgDesc.motion = m_sceneTargets.getVelocityImage();
 				// Match MetalFXTemporalUpscaler: velocity is (currentUv - previousUv) in
 				// framebuffer UV (Y-down), so X negates and Y keeps +height.
 				fgDesc.motionScaleX = -static_cast<float>(temporalExtent.width);
 				fgDesc.motionScaleY = static_cast<float>(temporalExtent.height);
+                if (gpuParams.debugOptions.frontierUpscale)
+                    fgDesc.motionScaleY = -fgDesc.motionScaleY;
 				fgDesc.jitterX = -m_reconstructionFeature.history.frame.currentTAAJitterUv.x * static_cast<float>(temporalExtent.width);
 				// Match MetalFXTemporalUpscale's jitter sign convention:
 				// projection[2][0/1] += jitterNdc shifts NDC by -jitterNdc -> fb X shift is
@@ -672,11 +699,6 @@ namespace demo
 		{
 			m_peerLighting.publishShadowLightingSnapshot();
 		}
-		// A301: scene-derived visibility inputs are only final after m_peerScene.refreshSceneView().
-		// This callback is not resize-only: RasterTypes::renderWithPassExecutor calls
-		// onFrameSlotReady() once per recorded frame, after prepareFrameResources(), so
-		// every frame republishes both the scene view and these visibility inputs.
-		m_peerVisibility.publishVisibilityFrame(frameIndex);
 		for (size_t gbufferIndex = 0; gbufferIndex < images.gBufferImages.size(); ++gbufferIndex)
 		{
 			images.gBufferImages[gbufferIndex] = m_data.m_frameTargets.surface.gbufferImages[gbufferIndex];

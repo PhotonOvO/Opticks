@@ -8,7 +8,7 @@ namespace demo {
     struct HybridStagePass final : ComputePassNode {
         enum class Stage : unsigned { candidates, direct, diffuse, tiles, reflection, denoise, composite, count };
         void declare(Stage step, const std::array<TextureHandle,12>& images,
-                     const std::array<BufferHandle,5>& buffers);
+                     const std::array<BufferHandle,5>& buffers, bool native);
         const char* name{};
         std::vector<PassResourceDependency> inputs;
         std::function<void(const PassContext&)> record;

@@ -24,6 +24,7 @@ namespace demo
 	public:
 		mutable uint32_t tvb2Triangles{};
         mutable bool frontierVisibilityRecorded{}, asyncVisibility{};
+        mutable rhi::BufferHandle frontierSurface{};
         void setFrameInputs(const VisibilityFrameData* visibility) noexcept
 		{
 			m_visibility = visibility;

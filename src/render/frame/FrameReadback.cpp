@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 namespace demo {
 using namespace frame_detail;
 	void SceneTargetAccess::requestOutputTextureDump(const char* path)
@@ -29,7 +30,7 @@ using namespace frame_detail;
 		// Linear source: the scene colour the final pass samples, *before* the display transform.
 		const rhi::TextureHandle image = getSceneColorHdrImage();
 		const rhi::TextureFormat format = getSceneColorHdrFormat();
-		const rhi::Extent2D extent = getSceneExtent();
+		const rhi::Extent2D extent = hdrExtent();
 		if (image.isNull() || extent.width == 0u || extent.height == 0u)
 		{
 			LOGW("flushPendingOutputTextureHdrDump: scene colour image or extent unavailable");
@@ -128,7 +129,24 @@ using namespace frame_detail;
 			};
 
 			const auto* half = static_cast<const uint16_t*>(mapped.value.data);
-			std::FILE* file = std::fopen(m_pendingFrameHdrDumpPath.c_str(), "wb");
+			// Check the original RGB16F before the exporter's finite-value fallback.
+            bool valid = true;
+            if (const char* strict = std::getenv("MGIP_STRICT_HDR"); strict && std::strcmp(strict, "1") == 0)
+            {
+                const size_t pixels = size_t(extent.width) * extent.height;
+                for (size_t i = 0; i < pixels && valid; ++i)
+                {
+                    for (unsigned c = 0; c < 3; ++c)
+                    {
+                        if ((half[i * 4 + c] & 0x7c00u) != 0x7c00u) continue;
+                        LOGW("Nonfinite HDR pixel (%u, %u), channel %u", unsigned(i % extent.width),
+                             unsigned(i / extent.width), c);
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            std::FILE* file = valid ? std::fopen(m_pendingFrameHdrDumpPath.c_str(), "wb") : nullptr;
 			if (file != nullptr)
 			{
                 if (m_pendingFrameHdrDumpPath.ends_with(".exr"))

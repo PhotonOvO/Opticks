@@ -151,7 +151,7 @@ namespace demo
 			return "Stale runtime scene binding";
 		if (m_submission.m_runtime.frameScheduler.isRecording()) return "Runtime updates require a frame boundary";
 		const auto patch = m_scene.upload.index->prepare(asset, changes);
-		if (patch.poses.empty() && patch.materials.empty()) return nullptr;
+		if (patch.poses.empty() && patch.materials.empty() && changes.deformations.empty()) return nullptr;
 
 		if (gi.needsRayTracingScene()) gi.ensureRayTracingScene();
 		const bool hybrid = m_data.m_useHybridGraph && m_rays && m_rays->scene.topology == m_scene.topology &&
@@ -160,6 +160,55 @@ namespace demo
 			return "Requested RT scene is not ready";
 		if (hybrid && m_rays->scene.asManager.getInstanceCount() != m_rays->scene.geometryMaterialDB.getInstanceCount())
 			return "RT geometry and shading tables disagree";
+        struct VertexPatch {
+            uint32_t draw;
+            std::vector<float> vertices;
+            bool settle;
+        };
+        std::vector<VertexPatch> vertexPatches;
+        bool geometryChanged=false, promote=false;
+        for(const auto& pose:changes.deformations){
+            if(!hybrid || pose.node>=asset.nodes.size() || pose.positions.empty() ||
+               pose.positions.size()!=pose.normals.size() ||
+               (!pose.previous.empty() && pose.previous.size()!=pose.positions.size()))
+                return "Invalid evaluated mesh pose";
+            const auto instances=m_scene.upload.index->instances(pose.node);
+            if(instances.empty())return "Evaluated mesh has no instances";
+            for(auto instance:instances){
+                const auto draw=live.instanceToDrawRecord.at(instance);
+                if(draw>=live.drawRecords.size())return "Evaluated mesh has no draw";
+                const auto& rec=live.drawRecords[draw];
+                const auto* mesh=getMeshPool().tryGet(rec.meshHandle);
+                const auto& src=asset.meshes.at(rec.meshIndex);
+                if(!mesh || mesh->vertexStride!=48 || mesh->vertexCount!=src.vertexCount ||
+                   pose.positions.size()!=size_t(src.vertexCount)*3 || mesh->normalTextureIndex>=0 ||
+                   src.vertexOffset+size_t(src.vertexCount)*48>asset.totalVertexBytes() ||
+                   src.indexOffset+size_t(src.indexCount)*4>asset.totalIndexBytes())
+                    return "Incompatible Blender corner layout";
+                auto& rt=m_rays->scene;
+                auto index=rt.geometryMaterialDB.instanceForDraw(draw);
+                if(index>=rt.geometryMaterialDB.getCpuInstanceShading().size() ||
+                   index!=rt.asManager.instanceForDraw(draw))return "Missing evaluated RT mesh";
+                promote |= !pose.settle && !mesh->deformable;
+                vertexPatches.push_back({draw,{},pose.settle});
+                auto& data=vertexPatches.back().vertices;
+                data.resize(size_t(src.vertexCount)*12);
+                std::memcpy(data.data(),asset.vertexDataPtr()+src.vertexOffset,data.size()*sizeof(float));
+                for(size_t i=0;i<src.vertexCount;++i){
+                    auto* v=data.data()+12*i;
+                    // Blender supplies split corners without tangent-space normal
+                    // maps. Reserve tangent.w=-4 for previous local positions.
+                    if(!pose.settle){
+                        std::copy_n(pose.previous.empty()?v:pose.previous.data()+3*i,3,v+8);
+                        v[11]=-4.f;
+                    }
+                    std::copy_n(pose.positions.data()+3*i,3,v);
+                    std::copy_n(pose.normals.data()+3*i,3,v+3);
+                    for(unsigned k=0;k<12;k++)if(!std::isfinite(v[k]))return "Nonfinite evaluated vertex";
+                }
+                geometryChanged|=!pose.settle;
+            }
+        }
 		RTSceneFeature::PatchRows rows;
 		std::vector<std::pair<uint32_t, const glm::mat4*>> transforms;
 		for (const auto& [node, pose] : patch.poses)
@@ -200,7 +249,19 @@ namespace demo
 				}
 		}
 
-		if (!rows.empty())
+        // Capture both ends of a runtime edit. Multiple unobserved revisions
+        // or a whole-scene replacement still force a full invalidation.
+        glm::vec3 dirtyMin{},dirtyMax{};
+        bool dirty=false;
+        auto collectBounds=[&]{
+            for(const auto& [draw,row]:rows)
+                includeBoundsSphere(dirtyMin,dirtyMax,dirty,live.drawRecords[draw].boundsSphere);
+            for(const auto& pose:vertexPatches)
+                if(!pose.settle)includeBoundsSphere(dirtyMin,dirtyMax,dirty,live.drawRecords[pose.draw].boundsSphere);
+        };
+        if(hybrid)collectBounds();
+        if(!vertexPatches.empty())waitForRuntimeSceneReaders();
+        if (!rows.empty() && !geometryChanged)
 		{
 			auto& runtime = m_submission.m_runtime;
 			if (const auto* error = m_rays->scene.applyPatches(
@@ -219,7 +280,58 @@ namespace demo
 				throw std::logic_error("Runtime material invalidated during publication");
 			for (const auto draw : m_scene.upload.materialDraws[slot]) markRuntimeDrawDirty(draw);
 		}
-		m_scene.upload.index->publish(asset, patch);
+        if(!vertexPatches.empty()){
+            auto& uploader=m_submission.m_runtime.uploadManager;
+            for(const auto& item:vertexPatches){
+                const auto& rec=live.drawRecords[item.draw];
+                const auto& src=asset.meshes[rec.meshIndex];
+                const auto& mesh=*getMeshPool().tryGet(rec.meshHandle);
+                auto bytes=std::as_bytes(std::span(item.vertices));
+                auto token=uploader.stageAndExecuteTransfer(bytes,[&](rhi::CommandBuffer& cmd,const auto& slice){
+                    auto* copy=cmd.beginComputePass();
+                    copy->copyBuffer(slice.buffer,slice.offset,mesh.vertexBuffer,mesh.vertexBufferOffset,slice.size);
+                    if(!promote){
+                        auto& db=m_rays->scene.geometryMaterialDB;
+                        auto offset=db.getCpuInstanceShading()[db.instanceForDraw(item.draw)].geometry.x;
+                        copy->copyBuffer(slice.buffer,slice.offset,db.getVertexArena(),offset,slice.size);
+                    }
+                    cmd.endEncoding();
+                });
+                if(!token.isValid())throw std::runtime_error("Failed to upload mesh pose");
+                if(item.settle)continue;
+                getMeshPool().updateDeformedBounds(rec.meshHandle,
+                    {reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size()},
+                    {reinterpret_cast<const uint32_t*>(asset.indexDataPtr()+src.indexOffset),src.indexCount});
+                updateInstanceTransform(rec.instanceIndex,rec.worldTransform);
+                auto& row=rows[item.draw];
+                row.transform=&rec.worldTransform;
+                row.areas=mesh.triangleAreaVectors;
+            }
+            uploader.flush(true);
+            if(geometryChanged)refreshSceneView();
+            if(geometryChanged && !promote){
+                auto& runtime=m_submission.m_runtime;
+                if(auto error=m_rays->scene.applyPatches(m_submission.getRHIDevice(),
+                    runtime.frameScheduler,uploader,rows))throw std::runtime_error(error);
+            }
+            if(promote){
+                auto& rt=m_rays->scene;
+                const auto revision=rt.materialRevision;
+                // Existing BLAS are compacted static builds. Rebuild the ray
+                // scene after updating geometry, retaining the raster binding.
+                if(!gi.rebuildRayTracingScene(live,"evaluated mesh"))
+                    throw std::runtime_error("Failed to rebuild evaluated mesh acceleration structures");
+                if(patch.materials.empty())rt.materialRevision=revision;
+            }
+        }
+		if(hybrid && dirty){
+            collectBounds();
+            auto& revision=m_rays->scene.lastUpdate;
+            revision.hasDirtyBounds=true;
+            revision.dirtyMin=dirtyMin;
+            revision.dirtyMax=dirtyMax;
+        }
+        m_scene.upload.index->publish(asset, patch);
 		if (!patch.materials.empty() || !transforms.empty())
 		{
 			m_reconstructionFeature.history.frame.reference.restartedThisFrame = true;

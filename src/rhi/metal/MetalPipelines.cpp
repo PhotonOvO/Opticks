@@ -490,12 +490,12 @@ MetalPipelineRecord compileMetalGraphicsPipeline(
   result.supportsGpuGeneratedCommands = desc.supportsGpuGeneratedCommands && !validateShaders;
 
   FunctionDescriptorOwner vertexFunction = makeFunctionDescriptor(
-    *vertex, resources, desc.supportsGpuGeneratedCommands);
+    *vertex, resources, useNestedMaterialBuffer);
   FunctionDescriptorOwner fragmentFunction;
   if(fragment != nullptr)
   {
     fragmentFunction = makeFunctionDescriptor(
-      *fragment, resources, desc.supportsGpuGeneratedCommands);
+      *fragment, resources, useNestedMaterialBuffer);
   }
 
   auto* pipelineDesc = MTL4::RenderPipelineDescriptor::alloc()->init();
@@ -594,7 +594,7 @@ MetalPipelineRecord compileMetalGraphicsPipeline(
     std::string functionError;
     auto function = NS::TransferPtr(makeMetalFunction(
       argumentEntry, argumentDescriptor, resources,
-      desc.supportsGpuGeneratedCommands, functionError));
+      useNestedMaterialBuffer, functionError));
     if(!function)
     {
       result.nativeDepthStencilState->release();
@@ -629,7 +629,7 @@ MetalPipelineRecord compileMetalComputePipeline(
   result.debugName = std::string(desc.shaderStage.entryPoint);
   const bool mscGrsBinding = (desc.bindingABI == ComputeBindingABI::mscRootSignature);
   result.bindingLayout = buildMetalPipelineBindingLayout(
-    desc.bindingSchema, {}, resources, false, mscGrsBinding);
+    desc.bindingSchema, {}, resources, desc.bindingABI == ComputeBindingABI::materialArgumentBuffer, mscGrsBinding);
   result.specializationVariant = desc.specializationVariant;
   result.computeThreadsPerThreadgroup = desc.threadgroupSize;
 
@@ -655,6 +655,20 @@ MetalPipelineRecord compileMetalComputePipeline(
   pipelineDesc->release();
   if(result.nativeComputePipeline == nullptr)
     throw std::runtime_error(errorMessage("MTL4::Compiler compute pipeline", error));
+  if(result.bindingLayout.nestedArgumentBufferIndex != kInvalidMetalBinding)
+  {
+    std::string message;
+    auto kernel = NS::TransferPtr(makeMetalFunction(
+      desc.shaderStage, function, resources, false, message));
+    if(kernel)
+      result.nestedArgumentEncoder = kernel->newArgumentEncoder(
+        result.bindingLayout.nestedArgumentBufferIndex);
+    if(!result.nestedArgumentEncoder)
+    {
+      result.nativeComputePipeline->release();
+      throw std::runtime_error("Metal compute material argument buffer unavailable: " + message);
+    }
+  }
   result.computeThreadExecutionWidth =
     static_cast<uint32_t>(result.nativeComputePipeline->threadExecutionWidth());
   result.computeMaxThreadsPerThreadgroup =

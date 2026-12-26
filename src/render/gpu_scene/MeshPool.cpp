@@ -459,6 +459,18 @@ namespace demo
 		}
 	}
 
+    void MeshPool::updateDeformedBounds(MeshHandle handle, std::span<const uint8_t> vertices,
+                                        std::span<const uint32_t> indices)
+    {
+        auto& mesh=*m_pool.tryGet(handle);
+        mesh.localBoundsMin=glm::vec3(std::numeric_limits<float>::max());
+        mesh.localBoundsMax=glm::vec3(std::numeric_limits<float>::lowest());
+        updateLocalBoundsFromInterleavedVertices(mesh,vertices);
+        updateWorldBounds(mesh);
+        mesh.deformable=true;
+        mesh.triangleAreaVectors=triangleAreas(indices,mesh.vertexCount,vertices.data(),kInterleavedVertexStride);
+    }
+
 	void MeshPool::updateTransform(MeshHandle handle, const glm::mat4& transform)
 	{
 		MeshRecord* record = m_pool.tryGet(handle);

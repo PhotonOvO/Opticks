@@ -21,6 +21,7 @@ namespace demo
 	{
         // Product-provided ray lighting owns its own scheduling and history.
         bool externalRayLighting{};
+        std::function<rhi::QueryPoolHandle(uint32_t)> graphTimer;
         std::function<void(rhi::Queue&, rhi::SubmissionToken)> onSubmission;
 		HybridRTTargets targets{};
 		FeatureSchedule rtSchedule{};

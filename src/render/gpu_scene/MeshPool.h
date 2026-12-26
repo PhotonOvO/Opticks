@@ -38,6 +38,7 @@ namespace demo
 		MeshHandle uploadMesh(const SceneMeshData& meshData, rhi::CommandBuffer& cmd,
 		                      BatchUploadContext* batchUpload = nullptr);
 		void destroyMesh(MeshHandle handle);
+        void updateDeformedBounds(MeshHandle, std::span<const uint8_t>, std::span<const uint32_t>);
 		void updateTransform(MeshHandle handle, const glm::mat4& transform);
 		void setMeshAlphaMode(MeshHandle handle, int32_t alphaMode, float alphaCutoff);
 		void setMeshMaterialData(MeshHandle handle,

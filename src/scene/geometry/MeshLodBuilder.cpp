@@ -143,7 +143,8 @@ namespace demo
 
 		// One derived level alone costs a lookup and saves no draw work, so require at least two
 		// before the chain is worth carrying.
-		if (chain.levels.size() < 2u)
+		// A single-step cluster reduction consumes its result immediately.
+		if (maxLevels > 1u && chain.levels.size() < 2u)
 		{
 			chain.levels.clear();
 			chain.indices.clear();

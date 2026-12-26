@@ -32,7 +32,7 @@ namespace demo
     // representable in both DrawUniforms (int) and RT alphaAndWorkflow (float).
     static int32_t gpuWorkflow(int32_t workflow,glm::vec3 specular)
     {
-#ifdef DEMO_FRONTIER_VB2
+#if defined(DEMO_FRONTIER_VB2) || defined(DEMO_FRONTIER_METAL_HYBRID)
         if(workflow==1){
             auto encode=[](float v){
                 return std::isfinite(v) ? int32_t(std::sqrt(std::clamp(v,0.f,1.f))*127.f+.5f) : 0;

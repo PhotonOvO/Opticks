@@ -242,7 +242,7 @@ fragment SurfaceOutput tvbResolve(float4 position [[position]],
         else hi = mid;
     }
     device const SurfaceDraw& draw = draws[lo];
-    float3 x,y,w;
+    float3 x,y,z,w;
     float3x3 normals, tangents;
     float3 handed;
     float3x2 uv;
@@ -253,6 +253,7 @@ fragment SurfaceOutput tvbResolve(float4 position [[position]],
         float4 clip = draw.clipFromLocal * float4(float3(v.position),1);
         x[i] = clip.x;
         y[i] = clip.y;
+        z[i] = clip.z;
         w[i] = clip.w;
         uv[i] = v.uv;
         normals[i] = normalize((draw.model * float4(float3(v.normal),0)).xyz);
@@ -293,8 +294,16 @@ fragment SurfaceOutput tvbResolve(float4 position [[position]],
     if (sum < 0) n = -n;
     float4 mr = 1;
     if (t.z >= 0) mr = materials.maps[t.z].sample(materials.materialSampler,st,grad);
-    float2 material = draw.workflow == 1 ? float2(0,saturate(1-draw.factors.y*mr.a))
+    float2 material = draw.workflow != 0 ? float2(0,saturate(1-draw.factors.y*mr.a))
                                          : saturate(draw.factors.xy*mr.bg);
+    // Match surfaceAux in material_surface.h for Frontier's signed FP16 MRT.
+    float aux = draw.emissive.w;
+    if (draw.workflow >= 0x200000 && aux == 0) {
+        uint tag = uint(draw.workflow);
+        float3 f = float3(tag & 127u, (tag >> 7) & 127u, (tag >> 14) & 127u) / 127.0f;
+        uint3 q = uint3(round(sqrt(saturate(mr.rgb*f*f))*float3(31,31,15)));
+        aux = -float(as_type<half>(ushort(1024u + q.r + (q.g << 5) + (q.b << 10))));
+    }
     float ao = 1;
     if (t.w >= 0) ao = mix(1.0f,materials.maps[t.w].sample(materials.materialSampler,st,grad).r,draw.factors.w);
     float3 emission = draw.emissive.rgb;
@@ -305,6 +314,12 @@ fragment SurfaceOutput tvbResolve(float4 position [[position]],
     float roughness = sqrt(sqrt(saturate(r2*r2 + min(.5f*(dot(nx,nx)+dot(ny,ny)),.4f))));
     n /= max(dot(abs(n),float3(1)),1e-6f);
     float2 oct = n.z >= 0 ? n.xy : (1-abs(n.yx))*select(float2(-1),float2(1),n.xy >= 0);
+    // The clipped polygon can extend thousands of pixels offscreen. Its
+    // interpolated depth loses precision near grazing angles. Re-evaluate
+    // the winning triangle at the sample in homogeneous coordinates.
+    float depth = dot(z,b) / dot(w,b);
+    if (!isfinite(depth) || depth < 0 || depth > 1)
+        depth = as_type<float>(uint(packed >> 32));
     return {float4(color,roughness),float4(oct*.5f+.5f,material.x,ao),
-            float4(emission,0),as_type<float>(uint(packed>>32))};
+            float4(emission,aux),depth};
 }

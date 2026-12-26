@@ -13,7 +13,9 @@ struct RenderScene {
   std::vector<std::string> paths;
   std::map<int,std::vector<uint8_t>> packed;
 };
+struct EvaluatedMesh { std::vector<float> positions, normals; };
 struct Frame {
+  std::map<int,EvaluatedMesh> deformations;
   std::unique_ptr<RenderScene> scene;
   std::map<int,RuntimeNodeUpdate> nodes;
   std::map<int,RuntimeMaterialUpdate> materials;

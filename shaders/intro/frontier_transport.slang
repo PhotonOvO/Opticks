@@ -24,7 +24,7 @@ void introLobes(IntroHit h, float3 F0, float3 V, float3 L, float alpha, out floa
     float nh = saturate(dot(N,H));
     float q = nh*nh*(alpha*alpha-1.0f)+1.0f;
     float D = alpha*alpha/max(kIntroPi*q*q,1e-15f);
-    diffuse = (1.0f-F)*(1.0f-h.metallic)*h.albedo*(nl/kIntroPi);
+    diffuse = (1.0f-F)*(1.0f-h.metallic)*(1-h.transmission)*h.albedo*(nl/kIntroPi);
     specular = D*introSmithGGXG2(alpha,nv,nl)*F/(4.0f*nv);
 }
 
@@ -57,6 +57,40 @@ float3 introLobeDirection(IntroHit h,float3 V,bool spec,float2 u)
     float3 localV=float3(dot(V,T),dot(V,B),max(1e-4f,dot(N,V)));
     float3 m=introSampleVNDF(u,localV,N,introAlpha(h));
     return reflect(-V,normalize(T*m.x+B*m.y+N*m.z));
+}
+
+// The discrete transmission mass never enters the solid-angle density.
+// A stratified primary samples one lobe with unit probability.
+float surfacePdf(IntroHit h,float3 V,float3 L,float alpha,float pSpec)
+{
+    float mass=pSpec+(1-pSpec)*(1-h.transmission);
+    if(mass<=0)return 0;
+    return mass*continuationPdf(V,L,h.shadingNormal,alpha,pSpec/mass);
+}
+
+struct SurfaceSample {
+    float3 weight;
+    float pdf;
+    bool transmitted;
+};
+
+SurfaceSample sampleSurface(IntroHit h,float3 V,float3 F0,float pSpec,bool spec,
+                            bool stratified,bool transmit,float3 L,float guidePdf,float guideMix)
+{
+    SurfaceSample s=(SurfaceSample)0;
+    s.transmitted=transmit;
+    if(transmit){
+        float3 F=introSchlickFresnel(F0,saturate(dot(h.shadingNormal,V)));
+        s.weight=h.albedo*(1-h.metallic)*(1-F)/max(1-pSpec,1e-5);
+        return s;
+    }
+    if(dot(L,h.geoNormal)<=0 || dot(L,h.shadingNormal)<=0)return s;
+    float3 d,g;
+    introLobes(h,F0,V,L,introAlpha(h),d,g);
+    s.pdf=surfacePdf(h,V,L,introAlpha(h),pSpec);
+    if(guideMix>0)s.pdf=lerp(s.pdf,guidePdf,guideMix);
+    if(s.pdf>0)s.weight=(stratified?(spec?g:d):d+g)/s.pdf;
+    return s;
 }
 
 float3 introSunDirection(float radius,inout IntroRng rng)

@@ -1089,7 +1089,8 @@ using namespace frame_detail;
 		                                     (meshletCulling && params.debugOptions.enableGPUMeshletConeCulling)
 			                                     ? 1.0f
 			                                     : 0.0f);
-		uniforms.cameraPositionAndMeshletInfo = glm::vec4(camera.cameraPosition, 0.0f);
+		uniforms.cameraPositionAndMeshletInfo = glm::vec4(camera.cameraPosition, params.debugOptions.frontierLodWorldLimit);
+        uniforms.cameraRight.w=params.debugOptions.frontierLodPixels;
 		if (std::getenv("MGIP_CAM_TRACE") != nullptr)
 		{
 			static int logged = 0;

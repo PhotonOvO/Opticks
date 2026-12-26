@@ -51,13 +51,14 @@ namespace demo
 			rhi::CommandBuffer& cmd,
 			std::span<const glm::mat4> worldTransforms);
 
-		struct TransformPatch { uint32_t instance; glm::mat4 world; };
+		struct TransformPatch { uint32_t instance; glm::mat4 world; bool verticesChanged{}; };
 		// The caller must establish completion of previous readers before mapping.
 		bool refitChanged(rhi::Device& device, rhi::CommandBuffer& cmd,
 		                  std::span<const TransformPatch> changes);
 		[[nodiscard]] uint32_t instanceForDraw(uint32_t draw) const noexcept
 		{ return draw < m_instanceByDraw.size() ? m_instanceByDraw[draw] : UINT32_MAX; }
 
+        [[nodiscard]] std::span<const rhi::RTInstanceDesc> instances() const noexcept { return m_instances; }
 		void bindResidency(rhi::CommandBuffer& cmd) const;
 
 		[[nodiscard]] bool isValid() const noexcept { return !m_tlas.isNull(); }
@@ -86,6 +87,7 @@ namespace demo
 		void encodeRefit(rhi::CommandBuffer& cmd);
 		std::vector<uint32_t> m_instanceByDraw;
 		std::vector<rhi::RTInstanceDesc> m_instances;
+        std::vector<rhi::RTTriangleGeometryDesc> m_dynamicGeometry;
 		uint64_t m_tlasUpdateScratchBytes{0};
 	};
 } // namespace demo
