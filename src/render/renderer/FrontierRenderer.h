@@ -132,12 +132,12 @@ namespace demo
             else m_frame.m_lifeOps.selectGraph(path);
 			m_frame.m_giOps.prepareLightingFrame();
             auto& surface = m_pipeline.m_surfaceFeature.gbufferPass;
+            hybrid.compactSurfaceSlot = surface ? &surface->frontierSurface : nullptr;
             if (surface)
             {
                 surface->frontierVisibilityRecorded = surface->asyncVisibility = false;
                 surface->tvb2Triangles = 0;
                 surface->frontierSurface={};
-                hybrid.surface=surface.get();
             }
             auto& atlas = m_pipeline.m_shadowFeature.shadowAtlasPass;
             if (atlas) atlas->computeRecorded = false;

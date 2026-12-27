@@ -11,7 +11,6 @@
 
 namespace demo {
 class IndirectLighting;
-class GBufferPass;
 
 // Owned by the Frontier pipeline. Only the SDK's internal dispatches remain
 // encapsulated in one graph node. The graph sees the inter-pass signals.
@@ -22,7 +21,8 @@ public:
     static bool available() noexcept;
     FrontierHybridSettings settings{};
     uint32_t cameraCut{};
-    const GBufferPass* surface{};
+    // Published during GBuffer recording, valid through this frame's composite.
+    const rhi::BufferHandle* compactSurfaceSlot{};
     // Changes apply at the next safe resize, never during graph recording.
     float resolutionScale{1.f};
     float resolutionLimit{1.f};

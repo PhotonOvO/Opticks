@@ -10,7 +10,6 @@ void FrontierHybridFeature::schedule(PassExecutor&, IndirectLighting&) {
 #else
 #include "../../frame/FrameOperations.h"
 #include "HybridStageBindings.h"
-#include "../Surface/GBufferPass.h"
 #ifdef DEMO_FRONTIER_METAL_HYBRID
 #include "_autogen/frontier_hybrid.metallib.h"
 #else
@@ -361,6 +360,14 @@ void FrontierHybridFeature::schedule(PassExecutor& graph,IndirectLighting& light
                  view.filter,view.inputs
 #endif
                 });
+            // The graphics queue published the VB2 scratch buffer as an SRV.
+            // Release it here after its last reader. The next async clear cannot
+            // transition from a state that includes PIXEL_SHADER_RESOURCE.
+            if(step==Stage::composite && compactSurfaceSlot && compactSurfaceSlot->isValid()){
+                const rhi::BufferBarrier release{*compactSurfaceSlot,rhi::ResourceState::ShaderRead,
+                                                 rhi::ResourceState::General};
+                context.commandBuffer->resourceBarrier({},std::span{&release,1});
+            }
         };
         graph.addPass(node);
     }
@@ -442,7 +449,8 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
     uint64_t key=scene.topology;
     auto mix=[&](uint64_t x){key=(key^x)*1099511628211ull;};
     // Rigid refits retain motion history. Known single revisions permit local cache invalidation.
-    mix(options.frontierCompact && surface && surface->frontierSurface.isValid());
+    const bool compactSurface=options.frontierCompact && compactSurfaceSlot && compactSurfaceSlot->isValid();
+    mix(compactSurface);
     mix(cfg.objectMotion?scene.materialRevision:scene.lastUpdate.revision);mix(m_peerLighting.getLightContentKey());
     for(unsigned j=0;j<4;++j){
         mix(std::bit_cast<uint32_t>(pc.sun[j]));
@@ -525,8 +533,7 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
         for(const auto& instance:instances)newInstances.push_back(glm::make_mat4(instance.transform));
     }
     buffer(8,f.previousInstances);
-    const bool compactSurface=options.frontierCompact && surface && surface->frontierSurface.isValid();
-    buffer(15,compactSurface ? surface->frontierSurface:lighting.getRTGeometryVertexArena());
+    buffer(15,compactSurface ? *compactSurfaceSlot : lighting.getRTGeometryVertexArena());
     if(compactSurface)pc.params0.z+=8192.f;
     buffer(1,lighting.getRTGIInstanceBuffer());
     // With sky disabled, t2 still needs a live, shader-readable 2D descriptor.
