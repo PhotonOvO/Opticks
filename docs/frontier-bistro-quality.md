@@ -98,6 +98,24 @@ P0 为三条路径同时交付的基础画质。P1 为写实版验收前必须�
 |时域与切换|锁曝光测试静止抖动、平移、快速遮挡与模式切换，检查速度、反射命中距离、历史权重和曝光曲线。连续帧无黑帧、明显残影或无原因的全屏亮度阶跃|
 |性能|先逐项记录几何、阴影、GI、反射、透明、重建与合成的耗时。若选 60 fps 档，整帧预算为 16.67 ms，需在目标机器单独验证持续运行|
 
+## 使用 Bistro 静帧预设
+
+用下文的烘焙步骤生成包含 `local_depth.ktx2` 和 `irradiance.ktx2` 的目录。检查用的环境图和场景版本应和烘焙时一致。未指定烘焙目录时仍可运行，Raster 会缺少局部灯遮挡和烘焙反弹光。
+
+```powershell
+$env:MGIP_ENVIRONMENT_PATH = (Resolve-Path 'resources/texture/environment/lilienstein_4k.ktx2').Path
+$env:MGIP_FRONTIER_LIGHTING = (Resolve-Path 'build/west/lighting').Path
+build/MGIPViewer.exe build/west/west.gltf --scene-camera --bistro-quality --output raster.png
+build/MGIPViewer.exe build/west/west.gltf --scene-camera --bistro-quality frontier_mode=HybridRT tvb2=1 --output hybrid-vb.png --hdr hybrid-vb.exr
+python tests/render/frontier_bistro_preset.py build/MGIPViewer.exe build/west/west.gltf build/bistro-check
+```
+
+`--bistro-quality` 选择 Frontier。用 `frontier_mode=DiagnosticRaster` 或 `frontier_mode=HybridRT` 指定光照，用 `tvb2=0/1` 切换可见性。命令行中单独指定的参数始终优先。预设采用原生尺寸、固定曝光 1、AgX、天空强度 0.3、灯光倍率 1、Bloom 和视锥剔除。Raster 使用 GTAO、SSR、TAA。HybridRT 使用每个波瓣 2 个样本、3 次反弹、物体运动向量与降噪后的时域重建。静帧预热均为 32 帧，分别用 `raster_frames` 和 `rt_frames` 调整。多帧导出的 `frame_ms` 包含预热和读回，不能用来推算持续帧率。
+
+`rt_upscale=1` 在原生尺寸做抗锯齿，在较低尺寸做时域放大。已提供重建的原生降噪器不再叠加全帧滤波。检查 JSON 的 `rt_reconstruction_active` 判断本次 HybridRT 是否使用了重建。分项输出强制关闭全帧重建。PNG 用于比较最终显示，线性导出取 SceneColor HDR，在 Raster 中位于 TAA 之前，在 HybridRT 中包含已启用的重建。两者都在 Bloom 和显示变换之前。
+
+四组合回归额外检查一次开启预设的 HybridRT + VB2 法线输出，并报告两组显示差异。对同光照切换 VB2 暂设 RGB MAE 0.005 的回归上限。切换光照只记录数值，写实程度仍需逐镜头检查。
+
 ## 07　复现分项测试
 
 使用支持 HybridRT 的 MGIPViewer、固定相机的 West 场景和同一张 HDR 环境图。离线测试需要 Python、NumPy、OpenEXR 和 Pillow。

@@ -274,6 +274,9 @@ public:
           const bool multiBounce = probes && rt->probeMultiBounce.value_or(true);
           if(probes && warmup>1 && !request.interactiveViewport)
             warmup=multiBounce ? 30 : 16;
+          const bool frontierRaster=type==RendererType::frontier && !settings.reference() && !settings.hybrid();
+          if(frontierRaster && !request.interactiveViewport && warmup>1)
+            warmup=int(settings[Parameter::rasterFrames]);
           const uint32_t target = settings.reference()?uint32_t(request.settings[Parameter::samples]):0;
           const int hybridFrames=request.interactiveViewport ? 8 : int(settings[Parameter::rayFrames]);
           const int limit = settings.reference()?int(target):(settings.hybrid() && warmup>1 ? hybridFrames : warmup);
@@ -362,7 +365,7 @@ public:
             {"vg_clusters",pages.clusters},{"vg_shared_edges",pages.sharedEdges},
             {"proxy_meshes",pages.reducedMeshes},{"resident_base_triangles",pages.triangles},
             {"texture_bytes",asset.texturePayload.size()},{"reduced_textures",pages.reducedTextures},
-            {"rt_frames",settings.hybrid()?limit:0},
+            {"rt_frames",settings.hybrid()?limit:0},{"raster_frames",frontierRaster?limit:0},
             {"render_width",renderSize.width},{"render_height",renderSize.height},
             {"rt_upscale",bool(settings[Parameter::rayUpscale]) || settings[Parameter::resolutionBudget]>0 || settings[Parameter::frameBudget]>0},
             {"rt_reconstruction_active",reconstruction},

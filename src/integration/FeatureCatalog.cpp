@@ -91,6 +91,7 @@ constexpr FeatureParameter entries[]{
   {P::texturePages,"vt_pages","Paged base color","Renderer",K::toggle,0,0,1,"Frontier"},
   {P::frontierAov,"frontier_aov","Frontier linear output","Debug",K::choice,0,0,
       float(std::size(frontierOutputs)-1),"Frontier","",frontierOutputs},
+  {P::rasterFrames,"raster_frames","Raster still frames","Renderer",K::scalar,3,1,128,"Frontier"},
 };
 static_assert(std::size(entries)==size_t(P::count));
 static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
@@ -128,10 +129,29 @@ RenderSettings::RenderSettings()
 {
   for(auto& p:entries) values[size_t(p.id)]=p.initial;
 }
+void RenderSettings::applyBistroQuality()
+{
+  set("pipeline","Frontier");
+  set("frustum","1");
+  set("pt_sky","0.3");
+  set("point_power","1");
+  set("tonemap","AgX");
+  set("gtao","1");
+  set("ssr","1");
+  set("taa","1");
+  set("bloom","1");
+  set("raster_frames","32");
+  set("rt_samples","2");
+  set("rt_bounces","3");
+  set("rt_frames","32");
+  set("rt_motion","1");
+  set("rt_upscale","1");
+}
 void RenderSettings::set(const FeatureParameter& p,float value)
 {
   if(!std::isfinite(value) || value<p.low || value>p.high ||
-     ((p.kind!=K::scalar || p.id==P::samples || p.id==P::bounces || p.id==P::seed || p.id==P::block || p.id==P::raySamples || p.id==P::rayBounces) && std::floor(value)!=value))
+     ((p.kind!=K::scalar || p.id==P::samples || p.id==P::bounces || p.id==P::seed || p.id==P::block || p.id==P::raySamples || p.id==P::rayBounces ||
+       p.id==P::rasterFrames || p.id==P::rayFrames) && std::floor(value)!=value))
     throw std::invalid_argument(std::string("Invalid parameter: ")+p.key);
   values[size_t(p.id)]=value;
 }

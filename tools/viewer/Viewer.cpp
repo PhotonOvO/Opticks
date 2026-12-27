@@ -9,6 +9,7 @@
 #include <fstream>
 #include <json.hpp>
 #include <thread>
+#include <vector>
 
 using namespace demo::host;
 
@@ -43,7 +44,7 @@ int main(int argc,char** argv)
   {
     if(argc<2 || std::string_view(argv[1])=="--help")
     {
-      std::cout<<"MGIPViewer --list | scene.gltf [--output frame.png] [--benchmark-seconds N] [key=value ...]\n"
+      std::cout<<"MGIPViewer --list | scene.gltf [--bistro-quality] [--scene-camera] [--output frame.png] [--hdr frame.exr] [--benchmark-seconds N] [key=value ...]\n"
                  "Drag to orbit, wheel to zoom, D to cycle debug views, Esc to exit\n";
       return argc<2?1:0;
     }
@@ -53,9 +54,11 @@ int main(int argc,char** argv)
     bool sceneCamera=false;
     bool once=false;
     int benchmarkSeconds=0;
+    std::vector<std::string_view> overrides;
     for(int i=2;i<argc;++i)
     {
       std::string_view arg=argv[i];
+      if(arg=="--bistro-quality") {settings.applyBistroQuality();continue;}
       if(arg=="--scene-camera") {sceneCamera=true;continue;}
       if(arg=="--hdr" && i+1<argc) {linearOutput=argv[++i];continue;}
       if(arg=="--benchmark-seconds" && i+1<argc) {
@@ -68,6 +71,11 @@ int main(int argc,char** argv)
       }
       if(arg=="--once") {once=true; continue;}
       if(arg=="--output" && i+1<argc) {output=argv[++i]; continue;}
+      overrides.push_back(arg);
+    }
+    // Explicit controls always win, including those before the preset.
+    for(auto arg:overrides)
+    {
       auto split=arg.find('=');
       if(split==arg.npos) throw std::runtime_error("Expected key=value");
       settings.set(arg.substr(0,split),arg.substr(split+1));
