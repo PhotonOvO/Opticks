@@ -31,12 +31,18 @@ def write_hdr(path, image):
                       0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0)
     for i, channel in enumerate((0, 1, 2, 15)):
         dfd += struct.pack("<HBBIff", i*16, 15, 0xc0 | channel, 0, -1., 1.)
+    write_ktx2(path, w, h, 97, 2, dfd, mips)
+
+
+def write_ktx2(path, w, h, vk_format, type_size, dfd, mips):
+    """Uncompressed RGBA levels, largest first in the index, smallest first on disk."""
     count = len(mips)
     header = b"\xabKTX 20\xbb\r\n\x1a\n" + struct.pack(
-        "<13I2Q", 97, 2, w, h, 0, 0, 1, count, 0, 80+24*count, len(dfd), 0, 0, 0, 0)
+        "<13I2Q", vk_format, type_size, w, h, 0, 0, 1, count, 0, 80+24*count, len(dfd), 0, 0, 0, 0)
     out = bytearray(header + bytes(24*count) + dfd)
     out.extend(bytes(-len(out) % 8))
     for level in reversed(range(count)):
+        out.extend(bytes(-len(out) % (4 * type_size)))
         size = len(mips[level])
         struct.pack_into("<QQQ", out, 80+24*level, len(out), size, size)
         out.extend(mips[level])
@@ -57,7 +63,7 @@ def transform(node):
     return m
 
 
-def capture(path, center, sky):
+def scene_triangles(path, *, static_opaque=False):
     doc = json.loads(path.read_bytes())
 
     def external(uri):
@@ -82,9 +88,11 @@ def capture(path, center, sky):
     def visit(idx, parent):
         node = doc["nodes"][idx]
         world = parent @ transform(node)
-        if "mesh" in node:
+        if "mesh" in node and not (static_opaque and ("skin" in node or node.get("name") == "DanceActor")):
             for p in doc["meshes"][node["mesh"]]["primitives"]:
                 if p.get("mode", 4) != 4 or "material" not in p:
+                    continue
+                if static_opaque and doc["materials"][p["material"]].get("alphaMode", "OPAQUE") != "OPAQUE":
                     continue
                 attr = p["attributes"]
                 v = read(attr["POSITION"])
@@ -99,6 +107,11 @@ def capture(path, center, sky):
     for root in doc["scenes"][doc.get("scene", 0)]["nodes"]:
         visit(root, np.eye(4))
     tri, uv, mids = map(np.concatenate, (triangles, mapping, materials))
+    return doc, external, tri, uv, mids
+
+
+def capture(path, center, sky):
+    doc, external, tri, uv, mids = scene_triangles(path)
     scene = EmbreeScene()
     mesh = TriangleMesh(scene, tri)
     h, w = sky.shape[:2]
