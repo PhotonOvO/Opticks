@@ -108,7 +108,7 @@ STATIC_CONST int kBloomUpsampleQuarterIndex        = 18;
 STATIC_CONST int kBloomOutputIndex                 = 19;
 STATIC_CONST int kColorGradingLutIndex             = 20;
 STATIC_CONST int kDDGIIrradianceAtlasIndex         = 21;
-STATIC_CONST int kDDGIDepthAtlasIndex              = 22;
+STATIC_CONST int kLocalDepthAtlasIndex             = 22;
 // Flax DDGI (FGI-061): additional textures for cascaded probe sampling
 STATIC_CONST int kFlaxDDGIProbesDataIndex          = 23;
 STATIC_CONST int kFlaxDDGIProbesDistanceIndex      = 24;
@@ -542,7 +542,42 @@ DirectionalLightEvaluation evaluateDirectionalLight(
     return result;
 }
 
-vec3 evaluateLocalLight(LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+float3 readLocalDepth(int2 pixel)
+{
+    return combinedTextureLoad(getBindlessTexture(kLocalDepthAtlasIndex), int3(pixel, 0)).rgb;
+}
+
+// Radial depths use the same octahedral mapping as tools/frontier_bake.py.
+// Compare four depths before filtering. Interpolating depths leaks through walls.
+float localShadowVisibility(uint index, LightData light, float3 N, float3 toLight)
+{
+    int tile = int(lightCoarseCulling.lightCountInfo.z);
+    if(tile == 0 || index >= 256u) return 1.0;
+    int2 origin = int2(index & 15u, index >> 4) * tile;
+    float3 metadata = readLocalDepth(origin + int2(2, 0));
+    if(metadata.x != 1 || metadata.y != tile || metadata.z != (light.lightType == LLightTypeSpot ? 2 : 1))
+        return 1.0;
+    float3 source = readLocalDepth(origin) - readLocalDepth(origin + int2(1, 0));
+    if(any(abs(source - light.positionOrDirection) > max(0.002, abs(source) * 0.0006))) return 1.0;
+
+    float distance = length(toLight);
+    float3 direction = -toLight / distance;
+    float3 oct = direction / dot(abs(direction), float3(1));
+    if(oct.z < 0.0)
+        oct.xy = (1.0 - abs(oct.yx)) * float2(oct.x < 0 ? -1 : 1, oct.y < 0 ? -1 : 1);
+    float2 xy = clamp((oct.xy * 0.5 + 0.5) * (tile - 2) - 0.5, 0.0, float(tile - 3));
+    int2 p = min(int2(xy), int2(tile - 4));
+    float2 f = xy - float2(p);
+    p += origin + 1;
+    float4 depth = float4(readLocalDepth(p).x, readLocalDepth(p + int2(1,0)).x,
+                          readLocalDepth(p + int2(0,1)).x, readLocalDepth(p + 1).x);
+    float slope = 1.0 - saturate(dot(N, -direction));
+    float receiver = distance - 0.008 - distance * (0.7 + 4.0 * slope) / (tile - 2);
+    float4 visible = step(float4(receiver), depth);
+    return lerp(lerp(visible.x, visible.y, f.x), lerp(visible.z, visible.w, f.x), f.y);
+}
+
+vec3 evaluateLocalLight(uint index, LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
     const vec3 toLight = light.positionOrDirection - worldPos;
 #ifdef MGIP_COMPACT_RASTER
@@ -580,18 +615,19 @@ vec3 evaluateLocalLight(LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 bas
         spotAttenuation = smoothstep(outerCos, innerCos, spotCos);
     }
 
-    const vec3 radiance = light.color * light.intensity * invDistanceSq * rangeAttenuation * spotAttenuation;
+    const float visibility = localShadowVisibility(index, light, N, toLight);
+    const vec3 radiance = light.color * light.intensity * invDistanceSq * rangeAttenuation * spotAttenuation * visibility;
     return evaluateDirectBRDF(N, V, L, radiance, baseColor, metallic, roughness);
 }
 
 vec3 evaluatePointLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
-    return evaluateLocalLight(pointLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(lightIndex, pointLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
 }
 
 vec3 evaluateSpotLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
-    return evaluateLocalLight(spotLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(uint(clusteredLight.clusterZAndLightInfo.z) + lightIndex, spotLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
 }
 
 vec3 evaluateFlaxEmissiveAreaLights(

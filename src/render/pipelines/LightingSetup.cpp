@@ -61,10 +61,9 @@ namespace demo
 		constexpr uint32_t kLightPassBloomUpsampleQuarterIndex = kPackedGBufferTargetCount + 15u;
 		constexpr uint32_t kLightPassBloomOutputIndex = kPackedGBufferTargetCount + 16u;
 		constexpr uint32_t kLightPassColorGradingLutIndex = kPackedGBufferTargetCount + 17u;
-		// DDGI (Wave D3-1): probe atlas SRVs for the lighting SampleProbe path
-		// (shader.light.slang kDDGIIrradianceAtlasIndex / kDDGIDepthAtlasIndex).
+		// Baked lighting uses the two previously unbound slots preceding FlaxGI.
 		constexpr uint32_t kLightPassDDGIIrradianceIndex = kPackedGBufferTargetCount + 18u;
-		constexpr uint32_t kLightPassDDGIDepthIndex = kPackedGBufferTargetCount + 19u;
+		constexpr uint32_t kLightPassLocalDepthIndex = kPackedGBufferTargetCount + 19u;
 		constexpr uint32_t kLightPassFlaxProbesDataIndex = kPackedGBufferTargetCount + 20u;
 		constexpr uint32_t kLightPassFlaxProbesDistanceIndex = kPackedGBufferTargetCount + 21u;
 		constexpr uint32_t kLightPassFlaxProbesIrradianceIndex = kPackedGBufferTargetCount + 22u;
@@ -597,10 +596,9 @@ namespace demo
 			(m_rays ? m_rays->passes.stochasticDirectLightFeature.getDirectDiffuseResolvedView() : rhi::TextureViewHandle{}), fallbackColor);
 		texViews[kLightPassRTDirectSpecularIndex] = viewOr(
 			(m_rays ? m_rays->passes.stochasticDirectLightFeature.getDirectSpecularResolvedView() : rhi::TextureViewHandle{}), fallbackColor);
-		// Slots 21-22 remain placeholder-bound until the lighting table is decoupled;
 		// FlaxGI binds its published atlases at slots 23-25.
 		texViews[kLightPassDDGIIrradianceIndex] = fallbackColor;
-		texViews[kLightPassDDGIDepthIndex] = fallbackColor;
+		texViews[kLightPassLocalDepthIndex] = viewOr(m_lightingFeature.localShadowView, fallbackColor);
 		const rhi::TextureViewHandle flaxDataView = m_radianceCacheFeature.hasProbes() && flaxOutput.isValid()
 			? m_radianceCacheFeature.probeData() : rhi::TextureViewHandle{};
 		const rhi::TextureViewHandle flaxDistanceView = m_radianceCacheFeature.hasProbes() && flaxOutput.isValid()

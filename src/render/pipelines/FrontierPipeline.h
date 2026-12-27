@@ -2,6 +2,7 @@
 #include "../features/PathTracing/PathTracingFeature.h"
 #include "../frame/FrameSetup.h"
 #include "../features/FrontierHybridRT/FrontierHybridFeature.h"
+#include <cstdlib>
 
 namespace demo
 {
@@ -10,6 +11,8 @@ namespace demo
 		explicit FrontierPipeline(ScreenFeatures features)
 		{
 			connectScreenFeatures(features, m_screenSpaceFeature, m_postProcessFeature);
+            if (const char* folder = std::getenv("MGIP_FRONTIER_LIGHTING"))
+                m_lightingFeature.bakedLightingPath = folder;
 		}
 
 		PipelineResources m_pipelineResources;

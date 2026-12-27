@@ -10,6 +10,7 @@
 #include "LightPass.h"
 #include "SkyboxPass.h"
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace demo
@@ -77,7 +78,11 @@ namespace demo
 		PipelineHandle clusteredLightCullingPipeline{};
 		std::vector<shaderio::LightData> pointLights;
 		std::vector<shaderio::LightData> spotLights;
-		rhi::TextureHandle localProbeImage{};
+		std::string bakedLightingPath;
+        rhi::TextureHandle localShadowImage{};
+        rhi::TextureViewHandle localShadowView{};
+        uint32_t localShadowTileSize{};
+        rhi::TextureHandle localProbeImage{};
         rhi::TextureViewHandle localProbeView{};
         uint32_t localProbeMips{};
         rhi::TextureHandle iblEnvironmentImage{};

@@ -193,6 +193,17 @@ namespace demo
             initFallbackSplitSumResources();
             return;
         }
+        if (!m_lightingFeature.bakedLightingPath.empty())
+        {
+            const auto depthPath = std::filesystem::path(m_lightingFeature.bakedLightingPath) / "local_depth.ktx2";
+            Ktx2Loader::Ktx2Texture depth{};
+            if (!loader.load(depthPath, depth) || depth.format != rhi::TextureFormat::rgba16Sfloat ||
+                depth.width != depth.height || (depth.width != 1024 && depth.width != 2048 && depth.width != 4096) ||
+                !uploadPanorama(depth, "Frontier.LocalDepth", m_lightingFeature.localShadowImage,
+                                m_lightingFeature.localShadowView) || m_lightingFeature.localShadowView.isNull())
+                throw std::runtime_error("Invalid Frontier local shadow atlas: " + depthPath.string());
+            m_lightingFeature.localShadowTileSize = depth.width / 16;
+        }
 #ifdef MGIP_TILE_DEFERRED
         const auto probePath = path.parent_path() / "probe.ktx2";
         if(std::filesystem::is_regular_file(probePath)) {
@@ -243,6 +254,13 @@ namespace demo
 	void LightingSetup::shutdownIBLResources()
 	{
 		m_lightingFeature.iblResources.deinit();
+        if (!m_lightingFeature.localShadowView.isNull())
+            m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.localShadowView);
+        if (!m_lightingFeature.localShadowImage.isNull())
+            m_submission.getRHIDevice().destroyTexture(m_lightingFeature.localShadowImage);
+        m_lightingFeature.localShadowView = {};
+        m_lightingFeature.localShadowImage = {};
+        m_lightingFeature.localShadowTileSize = 0;
         if(!m_lightingFeature.localProbeView.isNull())
             m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.localProbeView);
         if(!m_lightingFeature.localProbeImage.isNull())

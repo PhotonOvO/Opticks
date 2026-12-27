@@ -121,6 +121,20 @@ python tests/render/frontier_quality.py build/MGIPViewer.exe build/west/west.glt
 
 测试检查实际可见性前端、相机矩阵、天空、材质范围、静态速度、法线差异和光照合成。不同分项来自独立进程，报告同时记录跨帧相对绝对误差与超出半精度舍入范围的通道数。默认要求合成的相对 L1 误差不超过 0.2%，且超出舍入范围的通道比例不超过 0.3%。添加 `--strict` 可以要求所有通道均在半精度容差内。添加 `--check-only` 可以复核已有数据。
 
+### 静态局部灯遮挡
+
+在能加载环境图的 Frontier 会话中，可选用静态灯光目录。用与渲染完全相同的 West glTF 烘焙，另需安装 embreex。
+
+```powershell
+python tools/frontier_bake.py build/west/west.gltf build/west-lighting
+$env:MGIP_FRONTIER_LIGHTING = (Resolve-Path build/west-lighting).Path
+build/MGIPViewer.exe build/west/west.gltf --scene-camera pipeline=Frontier frontier_mode=DiagnosticRaster frustum=1 tvb2=1 pt_sky=0.3 point_power=1 gtao=1 ssr=1 taa=1 bloom=1 tonemap=AgX --output build/west-vb2.png
+```
+
+设为 `tvb2=0` 可检查相同光照下的硬件路径。删除该环境变量并重新启动 Viewer 可对比无图集的结果。HybridRT 和 PathTracing 仍自行发射阴影射线。
+
+图集按点光源、聚光灯两组排列，组内按 glTF 节点遍历顺序存储。每块默认 128²，使用八面体方向映射和四次深度比较。着色器会核对灯位和类型，若不匹配则跳过对应遮挡。源场景的网格、变换、遮罩或灯序改变后需要重新烘焙。适用范围为 West 外部缓冲区、普通三角形和 UV0 遮罩。当前跳过透明混合和蒙皮几何，对灯泡附近使用起点偏移，尚未计算动态投影和玻璃透射。
+
 ## 08　对照依据与范围
 本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。页面为设计和现状记录，所有目标及建议门槛均待实现与复核。
 
