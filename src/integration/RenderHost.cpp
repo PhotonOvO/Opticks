@@ -285,6 +285,7 @@ public:
           const char* denoiser = "none";
           bool frontierVisibility = false, computeAtlas = false, asyncVisibility = false;
           bool reconstruction = false;
+          int rasterHistoryFrames = 0;
           bool superseded=false;
           for(int i=0;i<limit;++i)
           {
@@ -298,6 +299,7 @@ public:
             computeAtlas = output.computeAtlas;
             asyncVisibility = output.asyncVisibility;
             reconstruction = output.frontierReconstruction;
+            rasterHistoryFrames += output.frontierHistoryWritten;
             if(!output.recorded) throw std::runtime_error(output.diagnostic && *output.diagnostic ? output.diagnostic : "Record failed");
             if(!output.contentValid || !output.submission.isValid() || output.color.isNull()
                || output.outputExtent.width != width || output.outputExtent.height != height)
@@ -368,7 +370,7 @@ public:
             {"rt_frames",settings.hybrid()?limit:0},{"raster_frames",frontierRaster?limit:0},
             {"render_width",renderSize.width},{"render_height",renderSize.height},
             {"rt_upscale",bool(settings[Parameter::rayUpscale]) || settings[Parameter::resolutionBudget]>0 || settings[Parameter::frameBudget]>0},
-            {"rt_reconstruction_active",reconstruction},
+            {"rt_reconstruction_active",reconstruction},{"raster_history_frames",rasterHistoryFrames},
             {"rt_resolution_ms",settings[Parameter::resolutionBudget]},{"rt_frame_ms",settings[Parameter::frameBudget]},
             {"rt_guiding",bool(settings[Parameter::guiding])},{"rt_wavefront",bool(settings[Parameter::wavefront])},
             {"rt_light_tree",bool(settings[Parameter::lightTree])},{"rt_reuse",int(settings[Parameter::pathReuse])},

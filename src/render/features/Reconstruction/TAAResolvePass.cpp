@@ -248,7 +248,7 @@ namespace demo
 			// params2.xy = 当前帧 jitter（render-res 像素单位），filterInput 的 Lanczos 核中心
 			.params2 = glm::vec4(taa.currentJitterUvX * static_cast<float>(renderExtent.width),
 			                     taa.currentJitterUvY * static_cast<float>(renderExtent.height),
-			                     0.0f, 0.0f),
+			                     options.frontierNativeAA ? 1.0f : 0.0f, 0.0f),
 			.params3 = glm::vec4(1.0f, 1.0f, 1.0f, 0.0f),
 			// params4 = TAA 特性开关：filterInput / varianceBox / lottes / catmullRom
 			.params4 = glm::vec4(options.taaFilterInput ? 1.0f : 0.0f,

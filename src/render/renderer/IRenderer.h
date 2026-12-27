@@ -40,7 +40,7 @@ namespace demo
         const char* denoiser{"none"};
         bool frontierVisibilityRecorded{};
         bool computeAtlas{}, asyncVisibility{};
-        bool frontierReconstruction{};
+        bool frontierReconstruction{}, frontierHistoryWritten{};
 		// Borrowed final color before presentation/UI. Query metadata only until
 		// the next record, resize or shutdown. No transfer of resource ownership.
 		rhi::TextureHandle color{};

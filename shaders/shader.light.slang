@@ -1963,7 +1963,13 @@ float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
     const bool useVarianceBox = postProcess.params4.y > 0.5;
     const bool useLottes      = postProcess.params4.z > 0.5;
     const bool useCatmullRom  = postProcess.params4.w > 0.5;
-    const float2 jitterPx     = postProcess.params2.xy;
+    // Native Frontier raster uses the same pixel-center convention as HybridRT.
+    // Projection jitter shifts perspective geometry opposite the NDC offset.
+    const bool nativeAA = postProcess.params2.z > 0.5;
+    const float2 jitterNdc = 2.0 * postProcess.params2.xy;
+    const float2 jitterPx = nativeAA
+        ? (ndcToFramebufferUv(jitterNdc) - 0.5) * (abs(camera.projection[3][3]) > 0.5 ? -1.0 : 1.0)
+        : postProcess.params2.xy;
     const float2 inputTexel   = postProcess.params1.xy;
     const float2 historyTexel = postProcess.params1.zw;
     const float2 jitterUv     = jitterPx * inputTexel;
@@ -2041,7 +2047,11 @@ float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
             // 而面积型高光（多像素一致亮）权重同比缩放、归一化后不受影响。
             const float3 c = rgbS[i];
             const float luma = dot(c, float3(0.299, 0.587, 0.114));
-            const float w = taaLanczos(length(kOffsets[i] + jitterPx), 1.0) / (1.0 + luma);
+            // A positive footprint keeps thin wires and masked edges covered
+            // even when the jittered sample falls near the filter boundary.
+            const float2 delta = kOffsets[i] + jitterPx;
+            const float w = nativeAA ? exp2(-3.5 * dot(delta,delta))
+                                     : taaLanczos(length(delta), 1.0) / (1.0 + luma);
             acc  += c * w;
             wsum += w;
         }

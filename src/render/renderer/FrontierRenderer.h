@@ -118,6 +118,7 @@ namespace demo
                 options.upscalingMode=0;
             }
             const auto path = m_pipeline.requestedPath();
+            options.frontierNativeAA=path==RenderPath::raster && options.enableTAA && options.renderScale==1.f;
 #ifdef DEMO_FRONTIER_VB2
             m_pipeline.m_surfaceFeature.frontierVisibilityEnabled = product && product->tvb2;
 #else
@@ -148,6 +149,8 @@ namespace demo
             if (output.recorded && hybrid.settings.enabled) output.denoiser = hybrid.denoiser;
             output.frontierVisibilityRecorded = output.recorded && surface && surface->frontierVisibilityRecorded;
             output.computeAtlas = output.recorded && atlas && atlas->computeRecorded;
+            output.frontierHistoryWritten = output.recorded && path==RenderPath::raster &&
+                m_pipeline.m_reconstructionFeature.history.frame.taaHistoryWrittenThisFrame;
             output.frontierReconstruction = output.recorded && path==RenderPath::hybridRT && options.frontierUpscale;
             output.asyncVisibility = output.frontierVisibilityRecorded && surface->asyncVisibility;
 			m_display.publishSubmittedOutput(output);

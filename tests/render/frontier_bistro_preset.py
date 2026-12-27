@@ -31,6 +31,8 @@ def capture(args, name, mode, vb, guide=False):
                     raster_frames=0 if hybrid else 32, rt_frames=(3 if guide else 32) if hybrid else 0)
     if hybrid:
         expected.update(rays_per_lobe=2, max_bounces=3, rt_motion=True)
+    else:
+        expected.update(raster_history_frames=32)
     for key, value in expected.items():
         if meta[key] != value:
             raise ValueError(f"{name} {key} expected {value}, got {meta[key]}")
