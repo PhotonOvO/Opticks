@@ -38,17 +38,19 @@ def apk_assets(path):
     import zipfile
     with zipfile.ZipFile(path) as archive:
         names = [name for name in archive.namelist() if name.startswith("assets/") and name.endswith(".gltf")]
-        if len(names) != 1:
+        if len(names) != 1 and sorted(names) != ["assets/Bistro/bistro-grass.gltf", "assets/Bistro/bistro.gltf"]:
             raise ValueError("Expected exactly one M60 scene")
-        model = json.loads(archive.read(names[0]))
+        models = [json.loads(archive.read(name)) for name in names]
         prefix = names[0].rsplit("/", 1)[0]
-        files = {names[0]} | {p for p in archive.namelist() if p.startswith('assets/Lighting/') and not p.endswith('/')}
+        files = set(names) | {p for p in archive.namelist() if p.startswith('assets/Lighting/') and not p.endswith('/')}
         if prefix == "assets/Bistro":
             files.add(f"{prefix}/camera.bin")
+            if f"{prefix}/grass-patches.bin" in archive.namelist():
+                files.update(f"{prefix}/{name}" for name in ("grass-patches.bin", "grass-bed.ktx2", "grass-tuft.ktx2"))
             if f"{prefix}/actor.skin" in archive.namelist():
                 files.update(f"{prefix}/{name}" for name in ("actor.skin", "skeleton.ozz", "dance.ozz"))
         for group in ("images", "buffers"):
-            for item in model[group]:
+            for item in (item for model in models for item in model[group]):
                 name = item["uri"]
                 if Path(name).name != name:
                     raise ValueError(f"Unsupported packaged asset: {name}")
@@ -107,9 +109,14 @@ def score(stamps, period, duration=1200):
     p99 = gaps[math.ceil(.99 * len(gaps)) - 1]
     within_limits = (59.5 <= fps <= 60.6 and tail >= 59.5 and worst >= 59
                      and p99 <= 1.1 * target and late <= .005 and gaps[-1] <= 3 * target)
-    return dict(frames=len(stamps), fps=fps, last_5m=tail, worst_60s=worst, worst_start_s=at,
+    slow = gaps[-math.ceil(len(gaps) / 100):]
+    low = 1e9 * len(slow) / sum(slow)
+    head10 = window(0, min(duration, 600))
+    tail10 = window(max(0, duration - 600), min(duration, 600))
+    return dict(one_percent_low=low, first_10m=head10, last_10m=tail10, frames=len(stamps),
+                fps=fps, last_5m=tail, worst_60s=worst, worst_start_s=at,
                 p99_ms=p99 / 1e6, max_ms=gaps[-1] / 1e6, late_ratio=late,
-                within_limits=within_limits, cadence_pass=duration == 1200 and within_limits)
+                within_limits=within_limits, cadence_pass=duration in (1200, 3600) and within_limits)
 
 
 @contextmanager
@@ -123,6 +130,21 @@ def renderer_log(out, pid):
             process.wait(timeout=10)
 
 
+def match_timestamp(times, stamp, period):
+    """Prefer exact timestamps, even for two presents inside the tolerance."""
+    right = bisect_left(times, stamp)
+    index = right
+    if right and (right == len(times) or stamp - times[right - 1] < times[right] - stamp):
+        index -= 1
+    if index == len(times) or abs(times[index] - stamp) > period // 8:
+        return None
+    distance = abs(times[index] - stamp)
+    if ((index and abs(times[index - 1] - stamp) == distance) or
+            (index + 1 < len(times) and abs(times[index + 1] - stamp) == distance)):
+        return None  # Equidistant or duplicate timestamps are ambiguous.
+    return index
+
+
 def correlate(stamps, lines, period):
     pairs = [(int(i), int(t)) for i, t in re.findall(r"present_id=(\d+) actual_ns=(\d+)", lines) if int(t)]
     pairs.sort(key=lambda pair: pair[1])
@@ -130,8 +152,8 @@ def correlate(stamps, lines, period):
     times = [t for _, t in pairs]
     matched = []
     for stamp in stamps:
-        i = bisect_left(times, stamp - period // 8)
-        if i < len(times) and abs(times[i] - stamp) <= period // 8:
+        i = match_timestamp(times, stamp, period)
+        if i is not None:
             matched.append(pairs[i][0])
     consecutive = all(b == a + 1 for a, b in zip(matched, matched[1:]))
     return dict(matched=len(matched), consecutive=consecutive and bool(matched),
@@ -141,6 +163,7 @@ def correlate(stamps, lines, period):
 def frame_metrics(out, stamps, lines, period):
     presents = sorted((int(t), int(i)) for i, t in re.findall(r"present_id=(\d+) actual_ns=(\d+)", lines)
                       if int(t) > 0)
+    times = [t for t, _ in presents]
     recorded = {int(i): (int(f), float(ms)) for i, f, ms in
                 re.findall(r"serial=(\d+) frame_id=(\d+) cpu_record_ms=([0-9.]+)", lines)}
     gpu = {int(f): float(ms) for f, ms in re.findall(r"frame_id=(\d+) gpu_span_ms=([0-9.]+)", lines)}
@@ -149,8 +172,8 @@ def frame_metrics(out, stamps, lines, period):
         writer = csv.writer(f)
         writer.writerow(["surface_ns", "present_id", "actual_ns", "frame_id", "cpu_record_ms", "gpu_span_ms"])
         for stamp in stamps:
-            index = bisect_left(presents, (stamp - period // 8, 0))
-            if index == len(presents) or abs(presents[index][0] - stamp) > period // 8:
+            index = match_timestamp(times, stamp, period)
+            if index is None:
                 writer.writerow([stamp, None, None, None, None, None])
                 continue
             actual, serial = presents[index]
@@ -172,6 +195,8 @@ def frame_metrics(out, stamps, lines, period):
 
 
 def capture(out, warmup, duration, package):
+    if adb("shell", "getprop", "debug.mgip.pose"):
+        raise ValueError("Clear debug.mgip.pose before a moving benchmark")
     collect(out)
     pid = adb("shell", "pidof", PACKAGE)
     if not pid.isdecimal():
@@ -189,6 +214,10 @@ def capture(out, warmup, duration, package):
         if adb("shell", "pidof", PACKAGE) != pid:
             raise RuntimeError("Application restarted")
     adb("pull", f"/sdcard/Android/data/{PACKAGE}/files/frame-{pid}.log", str(out / "timings.log"))
+    summarize(out, warmup, duration, result, stamps)
+
+
+def summarize(out, warmup, duration, result, stamps):
     lines = (out / "renderer.log").read_text(encoding="utf-8", errors="replace")
     lines += "\n" + (out / "timings.log").read_text(encoding="utf-8")
     result["correlation"] = correlate(stamps, lines, result["period_ns"])
@@ -198,8 +227,13 @@ def capture(out, warmup, duration, package):
     result["validation_off"] = "validation=0" in lines and "validation=1" not in lines
     result["screen_pass"] = (duration >= 300 and result["validation_off"] and
                              result["correlation"]["complete"] and result["within_limits"])
-    result["evidence_complete"] = (result["screen_pass"] and warmup >= 120 and duration == 1200
+    result["evidence_complete"] = (result["screen_pass"] and warmup >= 120 and duration in (1200, 3600)
                                    and all(m["count"] == len(stamps) for m in result["metrics"].values()))
+    gpu = result["metrics"]["gpu_span_ms"]
+    result["hour_performance_pass"] = (
+        duration == 3600 and "fixed_time=-1.0" in lines and result["evidence_complete"] and result["fps"] >= 59.9
+        and result["one_percent_low"] >= 58 and result["last_10m"] >= .95 * result["first_10m"]
+        and gpu["p95"] <= 14 and gpu["p99"] <= 16.67)
     save(out / "summary.json", result)
     print(result)
 
@@ -262,9 +296,13 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("probe", "capture"))
     parser.add_argument("out", type=Path)
     parser.add_argument("--warmup", type=int, default=120)
-    parser.add_argument("--seconds", type=int, default=1200)
+    parser.add_argument("--seconds", type=int, default=3600)
     parser.add_argument("--apk", type=Path)
+    parser.add_argument("--package", default=PACKAGE)
     args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", args.package):
+        parser.error("Invalid Android package")
+    PACKAGE = args.package
     if args.out.exists():
         parser.error("Choose a new evidence directory")
     if args.action == "probe":

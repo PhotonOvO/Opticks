@@ -4,3 +4,4 @@
 *.cpp text eol=lf
 *.h text eol=lf
 *.png binary
+tools/android/m60_device.sh text eol=lf

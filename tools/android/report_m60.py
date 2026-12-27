@@ -7,7 +7,7 @@ import re
 from bisect import bisect_left
 from pathlib import Path
 
-from m60 import correlate, frame_metrics, save, score
+from m60 import correlate, frame_metrics, match_timestamp, save, score
 
 
 def distribution(values):
@@ -29,8 +29,8 @@ def audit(root, duration, period, destination):
     pairs = [(int(i), int(t)) for i, t in re.findall(r"present_id=(\d+) actual_ns=(\d+)", raw) if int(t)]
     pairs.sort(key=lambda pair: pair[1])
     times = [t for _, t in pairs]
-    start = bisect_left(times, surface[0] - period // 8)
-    if start >= len(times) or abs(times[start] - surface[0]) > period // 8:
+    start = match_timestamp(times, surface[0], period)
+    if start is None:
         raise ValueError("No matching application timestamp at the start")
     end = bisect_left(times, times[start] + duration * 10**9)
     if end == len(times):
@@ -42,10 +42,13 @@ def audit(root, duration, period, destination):
         raise ValueError("Application IDs contain a gap, reset or duplicate")
     if any(a >= b for a, b in zip(surface, surface[1:])):
         raise ValueError("Non-monotonic compositor timestamps")
-    observed = surface[:bisect_left(surface, times[-1] + period // 8)]
+    last = match_timestamp(surface, times[-1], period)
+    observed = surface[:last + 1 if last is not None else bisect_left(surface, times[-1])]
     matches = correlate(observed, raw, period)
     if matches["matched"] != len(observed):
         raise ValueError("Unmatched compositor timestamp")
+    if len(observed) == len(ids) and not matches["complete"]:
+        raise ValueError("Non-consecutive matched presentation IDs")
     result = score(times, period, duration)
     first_end = bisect_left(times, times[0] + min(300, duration) * 10**9)
     result["first_5m"] = first_end * 1e9 / (times[first_end] - times[0])
@@ -130,13 +133,36 @@ def audit(root, duration, period, destination):
                                  for name, entry in passes.items()}
     with (destination / "culling.csv").open("x", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["frame_id", "total", "visible", "frustum", "occlusion", "lod", "saved_indices"])
-        for row in re.findall(r"profile=(\d+) cull total=(\d+) visible=(\d+) frustum=(\d+) occlusion=(\d+)(?: lod=(\d+) saved_indices=(\d+))?", raw):
+        writer.writerow(["frame_id", "total", "visible", "frustum", "occlusion", "lod", "saved_indices",
+                         "actors", "actor_visible"])
+        actor_samples = []
+        for row in re.findall(r"profile=(\d+) cull total=(\d+) visible=(\d+) frustum=(\d+) occlusion=(\d+)"
+                              r"(?: lod=(\d+) saved_indices=(\d+))?(?: actors=(\d+) actor_visible=(\d+))?", raw):
             if int(row[0]) in frames:
                 writer.writerow(row)
+                if row[7]:
+                    actor_samples.append((int(row[7]), int(row[8])))
+        if actor_samples:
+            result["actor_samples"] = dict(count=len(actor_samples),
+                                           present=sum(n > 0 for n, _ in actor_samples),
+                                           visible=sum(v > 0 for _, v in actor_samples))
     thermal = (root / "thermal.txt").read_text(encoding="utf-8", errors="replace")
     result["thermal_status"] = [int(t) for t in re.findall(r"Thermal Status:\s*(\d+)", thermal)]
     result["battery_celsius"] = [int(t) / 10 for t in re.findall(r"(?m)^\s*temperature:\s*(-?\d+)", thermal)]
+    result["pss_kib"] = [int(x) for x in re.findall(r"TOTAL PSS:\s*(\d+)", thermal)]
+    result["graphics_kib"] = [int(x) for x in re.findall(r"(?m)^\s*Graphics:\s*(\d+)", thermal)]
+    result["render_extents"] = sorted({size for frame, size in re.findall(
+        r"frame=(\d+) elapsed=[0-9.]+ render=(\d+x\d+)", raw) if ids[0] <= int(frame) <= ids[-1]})
+    modes = set(re.findall(r"resolve=(sgsr2|taau) vectors=(\w+) visualize=([01])", raw))
+    if len(modes) > 1:
+        raise ValueError("Multiple resolve modes in one capture")
+    if modes:
+        mode, vectors, visualize = modes.pop()
+        if visualize != "0":
+            raise ValueError("Motion visualization is not a normal playback capture")
+        result["temporal_resolve"] = mode
+        result["motion_format"] = vectors
+    result["late_frames"] = round(result["late_ratio"] * (len(ids) - 1))
     result["installed"] = json.loads((root / "installed.json").read_text(encoding="utf-8"))
     save(destination / "audit.json", result)
     with (destination / "report.md").open("x", encoding="utf-8") as f:
@@ -157,6 +183,10 @@ def audit(root, duration, period, destination):
         line("| 统计量 | 实测 |")
         line("| --- | ---: |")
         line(f"| 平均 FPS | {result['fps']:.3f} |")
+        line(f"| 最慢 1% 帧的等效 FPS | {result['one_percent_low']:.3f} |")
+        if duration >= 1200:
+            line(f"| 首 10 分钟 FPS | {result['first_10m']:.3f} |")
+            line(f"| 尾 10 分钟 FPS | {result['last_10m']:.3f} |")
         if duration >= 300:
             line(f"| 首 5 分钟 FPS | {result['first_5m']:.3f} |")
             line(f"| 尾 5 分钟 FPS | {result['last_5m']:.3f} |")
@@ -164,7 +194,24 @@ def audit(root, duration, period, destination):
         line(f"| 最差窗口开始秒数 | {result['worst_start_s']} |")
         line(f"| P99 帧间隔 ms | {result['p99_ms']:.3f} |")
         line(f"| 最长间隔 ms | {result['max_ms']:.3f} |")
-        line(f"| 超过 1.5 个目标周期 | {result['late_ratio']:.3%} |")
+        line(f"| 超过 1.5 个目标周期 | {result['late_frames']} 帧（{result['late_ratio']:.5%}） |")
+        line()
+        if "temporal_resolve" in result:
+            line(f"时域重建 {result['temporal_resolve']}，运动向量 {result['motion_format']}。")
+            line()
+        if result["render_extents"]:
+            line("采样到的内部分辨率为 " + "、".join(result["render_extents"]) + "。")
+            line()
+        if "actor_samples" in result:
+            actor = result["actor_samples"]
+            line(f"角色进入剔除流程 {actor['present']} / {actor['count']} 次，"
+                 f"其中 {actor['visible']} 次在视野内且未被遮挡剔除。")
+            line()
+        for key, label in (("thermal_status", "系统热状态"), ("battery_celsius", "电池温度（℃）"),
+                           ("pss_kib", "应用 PSS（KiB）"), ("graphics_kib", "Graphics（KiB）")):
+            values = result[key]
+            if values:
+                line(f"- {label}首样本 {values[0]}，末样本 {values[-1]}，峰值 {max(values)}")
         line()
         line("## 计时分布")
         line()
@@ -214,7 +261,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("capture", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--seconds", type=int, default=1200)
+    parser.add_argument("--seconds", type=int, default=3600)
     parser.add_argument("--period-ns", type=int, required=True)
     args = parser.parse_args()
     report = audit(args.capture, args.seconds, args.period_ns, args.destination)

@@ -5,7 +5,79 @@ import unittest
 from pathlib import Path
 
 from m60 import correlate, frame_metrics, score
+from m60_device import parse
 from report_m60 import audit
+
+
+class CaptureTests(unittest.TestCase):
+    def test_small_missing_object_in_letterboxed_view(self):
+        from PIL import Image
+        from compare_m60 import compare
+        with tempfile.TemporaryDirectory() as directory:
+            a, b = Path(directory) / "a.png", Path(directory) / "b.png"
+            scene = Image.new("L", (256, 160), 60)
+            scene.paste(140, (0, 8, 128, 152))
+            scene.save(a)
+            scene.paste(255, (0, 0, 256, 8))
+            scene.save(b)
+            self.assertEqual(compare(a, b)["max_block_mae"], 0)
+            scene.paste(200, (168, 32, 176, 40))
+            scene.save(b)
+            result = compare(a, b)
+            self.assertGreater(result["ssim_8x8"], .98)
+            self.assertEqual(result["max_block_mae"], 140)
+            self.assertEqual(result["worst_block_xy"], [168, 32])
+
+
+class DeviceTests(unittest.TestCase):
+    @staticmethod
+    def batch(*stamps, period=16666666):
+        return ["BATCH", str(period)] + [f"0 {t} 0" for t in stamps]
+
+    def test_deduplicate_and_clip_start(self):
+        lines = self.batch(11, 12, 13) + self.batch(14, 13, 15, 0, 2**63-1) + ["DONE"]
+        self.assertEqual(parse(lines), (16666666, [13, 14, 15]))
+
+    def test_reject_missing_evidence(self):
+        for tail in (self.batch(3, 4) + ["DONE"], self.batch(2, 3, period=8333333) + ["DONE"],
+                     self.batch(2, 3), self.batch() + ["DONE"]):
+            with self.assertRaises(ValueError):
+                parse(self.batch(1, 2) + tail)
+
+
+class HourTests(unittest.TestCase):
+    def test_resolve_metadata_and_diagnostic_captures(self):
+        period = 16_666_667
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            times = [i * period for i in range(1, 3602)]
+            (root / "present.csv").write_text("actual_present_ns\n" + "\n".join(map(str, times)))
+            (root / "timings.log").write_text("\n".join(
+                f"present_id={i} actual_ns={t}" for i, t in enumerate(times, 1)))
+            (root / "thermal.txt").write_text("")
+            (root / "installed.json").write_text("{}")
+            for mode in ("sgsr2", "taau"):
+                marker = f"resolve={mode} vectors=rg16f visualize=0\n"
+                (root / "renderer.log").write_text(marker)
+                result = audit(root, 60, period, root / mode)
+                self.assertEqual(result["temporal_resolve"], mode)
+                self.assertEqual(result["motion_format"], "rg16f")
+            (root / "renderer.log").write_text(marker.replace("=0", "=1"))
+            with self.assertRaisesRegex(ValueError, "visualization"):
+                audit(root, 60, period, root / "debug")
+            (root / "renderer.log").write_text(marker + marker.replace("taau", "sgsr2"))
+            with self.assertRaisesRegex(ValueError, "Multiple resolve"):
+                audit(root, 60, period, root / "mixed")
+
+    def test_hour(self):
+        period = 16666667
+        frames = list(range(0, 3601 * 10**9, period))
+        result = score(frames, period, 3600)
+        self.assertTrue(result["cadence_pass"])
+        self.assertAlmostEqual(result["one_percent_low"], 60, places=4)
+        self.assertFalse(score(frames[:108000] + frames[108010:], period, 3600)["cadence_pass"])
+        with self.assertRaises(ValueError):
+            score(frames[:-120], period, 3600)
 
 
 class CameraTests(unittest.TestCase):
@@ -59,6 +131,19 @@ class CadenceTests(unittest.TestCase):
         self.assertFalse(correlate([1000, 1100], log.replace("id=9", "id=10"), 100)["complete"])
         self.assertFalse(correlate([1000, 1200], log, 100)["complete"])
 
+    def test_two_close_presents_match_distinct_frames(self):
+        log = ("present_id=8 actual_ns=1000\npresent_id=9 actual_ns=1008\n"
+               "serial=8 frame_id=18 cpu_record_ms=1.25\nserial=9 frame_id=19 cpu_record_ms=2.5\n"
+               "frame_id=18 gpu_span_ms=11.0\nframe_id=19 gpu_span_ms=12.0\n")
+        self.assertTrue(correlate([1000, 1008], log, 100)["complete"])
+        self.assertTrue(correlate([999, 1007], log, 100)["complete"])
+        self.assertFalse(correlate([1004], log, 100)["complete"])
+        self.assertFalse(correlate([1000, 1001], log, 100)["complete"])
+        with tempfile.TemporaryDirectory() as folder:
+            result = frame_metrics(Path(folder), [1000, 1008], log, 100)
+            self.assertEqual(result["gpu_span_ms"]["p99"], 12.0)
+            self.assertEqual(result["cpu_record_ms"]["p99"], 2.5)
+
     def test_metrics_join_by_id_and_do_not_fill_missing_times(self):
         log = ("present_id=5 actual_ns=1000\npresent_id=6 actual_ns=1100\n"
                "serial=5 frame_id=4 cpu_record_ms=1.25\n"
@@ -86,6 +171,9 @@ class CadenceTests(unittest.TestCase):
                          "fragment_frame=17 surface=150 lighting=100",
                          "fragment_frame=77 surface=1 lighting=0"]
             counters += ["csm rendered=4 requested=600 end=300", "csm rendered=7 requested=600 end=600",
+                         "profile=298 cull total=13 visible=10 frustum=2 occlusion=1 actors=1 actor_visible=1",
+                         "profile=299 cull total=13 visible=9 frustum=3 occlusion=1 actors=1 actor_visible=0",
+                         "profile=400 cull total=13 visible=9 frustum=3 occlusion=1 actors=0 actor_visible=0",
                          "profile=297 cull total=12 visible=9 frustum=2 occlusion=1 lod=2 saved_indices=90"]
             (root / "timings.log").write_text("\n".join(counters))
             (root / "thermal.txt").write_text("Thermal Status: 0\n  temperature: 257\n")
@@ -98,6 +186,7 @@ class CadenceTests(unittest.TestCase):
             self.assertEqual(result["tile_estimate_ms"]["Lighting marginal"]["p50"], 3.0)
             self.assertEqual(result["fragment_invocations"]["ratio"]["p50"], 1.5)
             self.assertEqual(result["csm_samples"], {"rendered": 4, "requested": 600})
+            self.assertEqual(result["actor_samples"], {"count": 2, "present": 2, "visible": 1})
             self.assertIn("297,12,9,2,1,2,90", (root / "report/culling.csv").read_text())
             del lines[10]
             (root / "renderer.log").write_text("\n".join(lines))
