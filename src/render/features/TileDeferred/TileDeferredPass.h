@@ -22,6 +22,10 @@ public:
                 if(dep.textureHandle==kPassGBuffer0Handle || dep.textureHandle==kPassGBuffer1Handle ||
                    dep.textureHandle==kPassGBuffer2Handle)
                     dep.discardAfter=true;
+#ifdef HMOBILE_CINEMATIC
+                if(dep.textureHandle==kPassGBuffer0Handle || dep.textureHandle==kPassGBuffer1Handle)
+                    dep.discardAfter=false;
+#endif
             }
             edges.push_back(dep);
         }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace demo
@@ -39,6 +40,10 @@ namespace demo
 			}
 		}
 		m_blases.clear();
+#ifdef HMOBILE_CINEMATIC
+        m_actorBlas=m_actorInstance=UINT32_MAX;
+        m_actorGeometry={};
+#endif
 		m_instances.clear();
 		m_instanceByDraw.clear();
 		m_tlasUpdateScratchBytes = 0;
@@ -156,6 +161,7 @@ namespace demo
 		{
 			rhi::RTTriangleGeometryDesc geometry{};
 			rhi::AccelerationStructureSizes sizes{};
+			rhi::AccelerationStructureBuildFlags flags{};
 		};
 		std::vector<BlasEntry> blasEntries;
 		std::unordered_map<uint64_t, uint32_t> meshKeyToBlas;
@@ -173,7 +179,9 @@ namespace demo
 
 		for (const auto& rec : drawRecords)
 		{
+#ifndef HMOBILE_CINEMATIC
 			if (rec.skinned) continue;
+#endif
 			const MeshRecord* mesh = meshLookup(rec.meshHandle);
 			if (mesh == nullptr || mesh->indexCount < 3u || mesh->vertexCount == 0u)
 			{
@@ -208,14 +216,21 @@ namespace demo
 						? rhi::RTGeometryFlags::opaque
 						: rhi::RTGeometryFlags::noDuplicateAnyHitInvocation,
 				};
-				const rhi::AccelerationStructureBuildFlags blasFlags =
+				entry.flags =
 					rhi::AccelerationStructureBuildFlags::preferFastTrace
 					| (caps.accelerationStructureCompaction
 						   ? rhi::AccelerationStructureBuildFlags::allowCompaction
 						   : rhi::AccelerationStructureBuildFlags::none);
-				const rhi::AccelerationStructureBuildDesc sizeDesc{
+#ifdef HMOBILE_CINEMATIC
+                // Skinning changes positions but never indices. Keep this BLAS
+                // uncompressed so the posed vertices can refit it in place.
+                if (rec.skinned)
+                    entry.flags = rhi::AccelerationStructureBuildFlags::preferFastTrace
+                                | rhi::AccelerationStructureBuildFlags::allowUpdate;
+#endif
+                const rhi::AccelerationStructureBuildDesc sizeDesc{
 					.type = rhi::AccelerationStructureType::bottomLevel,
-					.buildFlags = blasFlags,
+					.buildFlags = entry.flags,
 					.geometries = std::span{&entry.geometry, 1},
 				};
 				entry.sizes = device.queryAccelerationStructureSizes(sizeDesc);
@@ -236,6 +251,15 @@ namespace demo
 			inst.customIndex = static_cast<uint32_t>(pendingInstances.size());
 			inst.opaque = (rec.alphaMode == 0u);
 			m_instanceByDraw[static_cast<size_t>(&rec - drawRecords.data())] = inst.customIndex;
+#ifdef HMOBILE_CINEMATIC
+            if(rec.skinned)
+            {
+                if(m_actorBlas!=UINT32_MAX) throw std::runtime_error("Expected one Bistro actor");
+                m_actorBlas=blasIndex;
+                m_actorInstance=inst.customIndex;
+                m_actorGeometry=blasEntries[blasIndex].geometry;
+            }
+#endif
 			pendingInstances.push_back(inst);
 		}
 
@@ -245,12 +269,6 @@ namespace demo
 		}
 
 		// --- Step 1: Allocate uncompacted BLASes + scratch + compacted-size query buffer ---
-		const rhi::AccelerationStructureBuildFlags blasBuildFlags =
-			rhi::AccelerationStructureBuildFlags::preferFastTrace
-			| (caps.accelerationStructureCompaction
-				   ? rhi::AccelerationStructureBuildFlags::allowCompaction
-				   : rhi::AccelerationStructureBuildFlags::none);
-
 		uint64_t maxScratchBytes = 0u;
 		uint64_t totalUncompactedBytes = 0u;
 		std::vector<rhi::AccelerationStructureHandle> uncompactedBlases;
@@ -258,7 +276,7 @@ namespace demo
 
 		for (const BlasEntry& entry : blasEntries)
 		{
-			maxScratchBytes = std::max(maxScratchBytes, entry.sizes.buildScratchSize);
+			maxScratchBytes = std::max({maxScratchBytes, entry.sizes.buildScratchSize, entry.sizes.updateScratchSize});
 			totalUncompactedBytes += entry.sizes.accelerationStructureSize;
 			uncompactedBlases.push_back(device.createAccelerationStructure(rhi::AccelerationStructureDesc{
 				.type = rhi::AccelerationStructureType::bottomLevel,
@@ -288,7 +306,7 @@ namespace demo
 			{
 				const rhi::AccelerationStructureBuildDesc buildDesc{
 					.type = rhi::AccelerationStructureType::bottomLevel,
-					.buildFlags = blasBuildFlags,
+					.buildFlags = blasEntries[i].flags,
 					.geometries = std::span{&blasEntries[i].geometry, 1},
 				};
 				enc->buildAccelerationStructure(uncompactedBlases[i], buildDesc, m_scratchBuffer, 0u);
@@ -296,8 +314,9 @@ namespace demo
 				cmd.barrier(rhi::StageFlags::accelerationStructureBuild,
 				            rhi::StageFlags::accelerationStructureBuild,
 				            rhi::HazardFlags::accelerationStructure);
-				if (caps.accelerationStructureCompaction && compactedSizeBuffer.isValid())
-				{
+				if (caps.accelerationStructureCompaction && compactedSizeBuffer.isValid()
+                    && rhi::any(blasEntries[i].flags & rhi::AccelerationStructureBuildFlags::allowCompaction))
+                {
 					enc->writeCompactedAccelerationStructureSize(
 						uncompactedBlases[i], compactedSizeBuffer, i * sizeof(uint64_t));
 				}
@@ -327,7 +346,8 @@ namespace demo
 			{
 				const uint64_t origSize = blasEntries[i].sizes.accelerationStructureSize;
 				const uint64_t compSize = compactedSizes[i];
-				if (compSize > 0u && compSize < origSize)
+                if (rhi::any(blasEntries[i].flags & rhi::AccelerationStructureBuildFlags::allowCompaction)
+                    && compSize > 0u && compSize < origSize)
 				{
 					m_blases[i] = device.createAccelerationStructure(rhi::AccelerationStructureDesc{
 						.type = rhi::AccelerationStructureType::bottomLevel,
@@ -541,7 +561,7 @@ namespace demo
 		return true;
 	}
 
-	void AccelerationStructureManager::encodeRefit(rhi::CommandBuffer& cmd)
+	void AccelerationStructureManager::encodeRefit(rhi::CommandBuffer& cmd) const
 	{
 		const rhi::AccelerationStructureBuildDesc tlasDesc{
 			.type = rhi::AccelerationStructureType::topLevel,
@@ -562,4 +582,32 @@ namespace demo
 		            rhi::StageFlags::compute,
 		            rhi::HazardFlags::accelerationStructure);
 	}
+
+#ifdef HMOBILE_CINEMATIC
+    void AccelerationStructureManager::updateActor(rhi::CommandBuffer& cmd,rhi::BufferHandle buffer,
+                                                   uint64_t offset,uint32_t bytes) const
+    {
+        if (m_actorBlas>=m_blases.size() || m_actorGeometry.vertexStride!=48 ||
+            bytes!=uint64_t(m_actorGeometry.vertexCount)*48)
+            throw std::runtime_error("Invalid posed Bistro BLAS input");
+        auto geometry=m_actorGeometry;
+        geometry.vertexBuffer=buffer;
+        geometry.vertexOffset=offset;
+        const rhi::AccelerationStructureBuildDesc desc{
+            .type=rhi::AccelerationStructureType::bottomLevel,
+            .buildFlags=rhi::AccelerationStructureBuildFlags::preferFastTrace |
+                rhi::AccelerationStructureBuildFlags::allowUpdate,
+            .geometries=std::span{&geometry,1}
+        };
+        bindResidency(cmd);
+        cmd.barrier(rhi::StageFlags::all,rhi::StageFlags::accelerationStructureBuild,
+                    rhi::HazardFlags::accelerationStructure);
+        auto* enc=cmd.beginComputePass();
+        enc->refitAccelerationStructure(m_blases[m_actorBlas],m_blases[m_actorBlas],desc,m_scratchBuffer,0u);
+        cmd.endEncoding();
+        cmd.barrier(rhi::StageFlags::accelerationStructureBuild,rhi::StageFlags::accelerationStructureBuild,
+                    rhi::HazardFlags::accelerationStructure);
+        encodeRefit(cmd);
+    }
+#endif
 } // namespace demo

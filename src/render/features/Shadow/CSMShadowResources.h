@@ -69,7 +69,18 @@ namespace demo
 		CSMShadowResources() = default;
 		~CSMShadowResources() { assert((std::uncaught_exceptions() > 0 || m_device == nullptr) && "Missing deinit()"); }
 
-		[[nodiscard]] static constexpr uint32_t getMinimumCascadeResolution()
+		[[nodiscard]] uint32_t getDynamicResolution() const
+        {
+#ifdef HMOBILE_CINEMATIC
+            // Only the static cascades need whole-scene coverage. Match
+            // the actor footprint in shader.light.slang.
+            return std::min(m_cascadeResolution, 1536u);
+#else
+            return m_cascadeResolution;
+#endif
+        }
+
+        [[nodiscard]] static constexpr uint32_t getMinimumCascadeResolution()
 		{
 			static_assert(shaderio::LCascadePcfGuardTexels >= 0, "Cascade PCF guard must be non-negative");
 			return static_cast<uint32_t>(2 * shaderio::LCascadePcfGuardTexels + 1);

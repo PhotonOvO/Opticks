@@ -62,6 +62,19 @@ namespace demo
 			return;
 		}
 
+#if defined(DEMO_PLATFORM_IOS)
+		// The final Metal copy can read FinalColor directly. Keep composition
+		// for a UI overlay, letterboxing, scaling or frame generation.
+		if (!context.params->renderUi && srcExtent.width == dstExtent.width
+			&& srcExtent.height == dstExtent.height
+			&& m_bindings.presentation->swapchain->trySetPresentSource(srcTex))
+		{
+			context.produced();
+			context.commandBuffer->endEvent();
+			return;
+		}
+#endif
+
 		const float srcAspect = static_cast<float>(srcExtent.width) / static_cast<float>(srcExtent.height);
 		const float dstAspect = static_cast<float>(dstExtent.width) / static_cast<float>(dstExtent.height);
 		int32_t dstY0 = 0;

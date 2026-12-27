@@ -153,7 +153,13 @@ public:
   // count, followed by priority/regular flags and deterministic priority and
   // regular probe-index lists in disjoint ranges.
   [[nodiscard]] rhi::BufferHandle getActiveProbes(uint32_t cascade) const {
-    return cascade < m_activeProbes.size() ? m_activeProbes[cascade] : rhi::BufferHandle{};
+    if (cascade >= m_cascadeCount || m_activeProbes.empty()) return {};
+    return m_activeProbes[m_activeStride ? 0u : cascade];
+  }
+  // Nonzero when all lists share a single shader-addressable allocation.
+  [[nodiscard]] uint32_t activeStrideWords() const { return m_activeStride; }
+  [[nodiscard]] uint64_t activeOffset(uint32_t cascade) const {
+    return uint64_t(cascade) * m_activeStride * sizeof(uint32_t);
   }
 
   // Indirect args: cascade x IndirectPass plus one shared slack counter.
@@ -197,6 +203,7 @@ private:
   rhi::TextureHandle m_probesDistance{};
   rhi::TextureHandle m_probesDistanceHistory{};
   std::vector<rhi::BufferHandle> m_activeProbes;
+  uint32_t m_activeStride{};
   rhi::BufferHandle m_updateProbesInitArgs{};
 };
 

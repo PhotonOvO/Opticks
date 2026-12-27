@@ -716,13 +716,44 @@ namespace demo
 			cascadeData.receiverRadius = boundingSphere.radius;
 
 			const float diameter = boundingSphere.radius * 2.0f;
-			const StableProjectionGrid projectionGrid =
-				makeStableProjectionGrid(diameter, m_cascadeResolution);
+			// More coverage at the original world-space density avoids frequent
+            // invalidation on camera pans. The normal receiver fit still applies.
+#ifdef HMOBILE_CINEMATIC
+            auto projectionGrid=makeStableProjectionGrid(diameter,std::min(m_cascadeResolution,1024u));
+            projectionGrid.halfExtent=projectionGrid.texelSize*float(m_cascadeResolution)*.5f;
+#else
+            const auto projectionGrid=makeStableProjectionGrid(diameter,m_cascadeResolution);
+#endif
 
 			// Position the cascade on a stable light-space texel grid. This keeps static shadows
 			// from swimming when the camera moves by sub-texel amounts.
 			glm::vec3 stableCenterLightSpace = glm::vec3(lightRotationView * glm::vec4(boundingSphere.center, 1.0f));
-			const glm::vec2 snappedCenterXY =
+#ifdef HMOBILE_CINEMATIC
+            const bool wind = cascadeIndex == 0 && camera.shadowDirectionAndSlopeBias.y == 1.f
+                              && camera.shadowDirectionAndSlopeBias.z > 0.f;
+            // Anchor the moving region to the eye, independent of the camera's yaw.
+            if (wind)
+                stableCenterLightSpace = glm::vec3(lightRotationView * glm::vec4(camera.cameraPosition, 1.f));
+            // On a bounded set, anchor the grid to the casters whenever all
+            // possible hits (plus the filter guard) fit at the original pitch.
+            // This makes both culling and shadow projection camera independent.
+            bool coversScene = false;
+            if (useCasterBounds && !wind)
+            {
+                const auto center = glm::vec3(lightRotationView *
+                    glm::vec4((casterBoundsMin + casterBoundsMax) * .5f, 1.f));
+                const float inner = projectionGrid.halfExtent -
+                    (float(shaderio::LCascadePcfGuardTexels)+1.f)*projectionGrid.texelSize;
+                coversScene = true;
+                for (const auto& corner : casterCorners)
+                {
+                    const auto d = glm::vec2(lightRotationView * glm::vec4(corner,1.f)) - glm::vec2(center);
+                    if (glm::any(glm::greaterThan(glm::abs(d), glm::vec2(inner)))) coversScene = false;
+                }
+                if (coversScene) stableCenterLightSpace = center;
+            }
+#endif
+            const glm::vec2 snappedCenterXY =
 				snapCenterToTexelGrid(glm::vec2(stableCenterLightSpace), projectionGrid.texelSize);
 			stableCenterLightSpace.x = snappedCenterXY.x;
 			stableCenterLightSpace.y = snappedCenterXY.y;
@@ -783,9 +814,13 @@ namespace demo
 			// A sun map remains valid while all receiver corners (including the
 			// blend overlap and PCF footprint) fit. Recenter only on a miss.
 			// Shadow content, version and texture invalidation stay in CSMShadowCache.
-			if (useCasterBounds)
-			{
-				const auto& old = previous.cascades[cascadeIndex];
+			if (useCasterBounds
+#ifdef HMOBILE_CINEMATIC
+                && !coversScene && !wind
+#endif
+            )
+            {
+                const auto& old = previous.cascades[cascadeIndex];
 				const float inner = projectionGrid.halfExtent
 					- (float(shaderio::LCascadePcfGuardTexels) + 0.5f) * projectionGrid.texelSize;
 				const glm::vec2 low = glm::vec2(maxLightSpace) - inner;
@@ -843,10 +878,15 @@ namespace demo
 				kCascadeCasterMinGuardWorld,
 				normalBiasWorld,
 			});
-			const float cullLeft = left - cullingGuard;
-			const float cullRight = right + cullingGuard;
-			const float cullBottom = bottom - cullingGuard;
-			const float cullTop = top + cullingGuard;
+			float cullHalf = halfSize;
+#ifdef HMOBILE_CINEMATIC
+			if (wind)
+				cullHalf = std::min(halfSize, .5f * texelSize * camera.shadowDirectionAndSlopeBias.z);
+#endif
+			const float cullLeft = -cullHalf - cullingGuard;
+			const float cullRight = cullHalf + cullingGuard;
+			const float cullBottom = -cullHalf - cullingGuard;
+			const float cullTop = cullHalf + cullingGuard;
 
 			// near/far use a fixed world-space span: static caster bounds when available,
 			// otherwise the rotation-stable receiver sphere. Receiver motion cannot rescale Z.
@@ -875,6 +915,31 @@ namespace demo
 			cascadeData.cullingPlanes = makeOrthoCullingPlanes(
 				lightView, cullLeft, cullRight, cullBottom, cullTop, nearPlane, farPlane);
 
+#ifdef HMOBILE_CINEMATIC
+			if (wind && useCasterBounds && !clipspace::isOrthographicProjection(camera.projection))
+			{
+				// The depth span already includes every caster. Use the two Z
+				// tests to bound the visible receiver cone extruded along the sun.
+				// Only the wind layer is rebuilt every frame. Never narrow a
+				// cached layer based on a transient camera orientation.
+				unsigned slot = 4;
+				const glm::vec3 eye(camera.cameraPosition);
+				const float pad = .12f + std::max(normalBiasWorld, .05f) + 14.f * texelSize;
+				for (unsigned j = 4; j < 8 && slot < 6; ++j)
+				{
+					const auto axis = glm::cross(lightDirection, sliceCorners[j] - eye);
+					if (glm::dot(axis,axis) < 1.e-8f) continue;
+					glm::vec3 inward = glm::normalize(axis);
+					if (glm::dot(inward,boundingSphere.center - eye) < 0.f) inward = -inward;
+					bool supports = true;
+					for (unsigned k = 4; k < 8; ++k)
+						supports &= glm::dot(inward,sliceCorners[k] - eye) >= -1.e-5f;
+					if (supports)
+						cascadeData.cullingPlanes[slot++] = glm::vec4(inward, pad - glm::dot(inward,eye));
+				}
+			}
+#endif
+
 			// Store cascade matrices
 			m_shadowUniformsData.cascadeViewProjection[cascadeIndex] = lightViewProjection;
 			m_shadowUniformsData.cascadeWorldToShadowTexture[cascadeIndex] = cascadeData.worldToShadowTexture;
@@ -888,12 +953,12 @@ namespace demo
 		const uint32_t layer = m_cascadeCount;
 		const glm::vec3 anchor(dynamicBounds);
 		const float extent = std::max(dynamicBounds.w + 0.5f, 2.f);
-		const auto actorView = glm::lookAt(anchor - lightDirection * 12.f, anchor, lightUp);
+        const auto actorView = glm::lookAt(anchor - lightDirection * 12.f, anchor, lightUp);
 		const auto actorProjection = clipspace::makeOrthographicProjection(
 			-extent, extent, -extent, extent, 0.1f, 24.f, m_projectionConvention);
 		m_shadowUniformsData.cascadeViewProjection[layer] = actorProjection * actorView;
 		m_shadowUniformsData.cascadeSplitDistances.invDepthRange[layer] = 1.f / 23.9f;
-		m_shadowUniformsData.cascadeSplitDistances.worldTexelSize[layer] = 2.f * extent / m_cascadeResolution;
+		m_shadowUniformsData.cascadeSplitDistances.worldTexelSize[layer] = 2.f * extent / getDynamicResolution();
 #endif
 		// Update light direction
 		m_shadowUniformsData.lightDirectionAndIntensity = glm::vec4(lightDirection, kShadowIntensity);

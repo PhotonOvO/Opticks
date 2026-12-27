@@ -251,6 +251,7 @@ AcquireResult MetalSwapchain::acquireNextImage()
     throw std::runtime_error("MetalSwapchain has no presentation composition image");
   }
   retireImagePresentation(image);
+  m_presentSource = {};
 
   // Frame generation: the present thread acquires drawables itself, so the RHI
   // acquire only provides the composition image and skips drawable acquisition.
@@ -301,6 +302,24 @@ AcquireResult MetalSwapchain::acquireNextImage()
   };
 }
 
+bool MetalSwapchain::trySetPresentSource(TextureHandle source)
+{
+  if(!m_hasAcquiredImage || m_presentEncoded || !m_currentDrawable || frameGenerationActive())
+    return false;
+  const auto* record = m_device->resourceTable().tryGetTexture(source);
+  if(!record || !record->nativeTexture)
+    return false;
+  const auto* texture = record->nativeTexture;
+  if(texture->width() != m_extent.width || texture->height() != m_extent.height ||
+     texture->pixelFormat() != MTL::PixelFormatBGRA8Unorm || texture->sampleCount() != 1 ||
+     texture->textureType() != MTL::TextureType2D)
+    return false;
+  // FinalColor already made this texture resident for the frame. Its last
+  // consumer is the same command buffer's metering and drawable copy.
+  m_presentSource = source;
+  return true;
+}
+
 void MetalSwapchain::encodePresent(CommandBuffer& commandBuffer)
 {
   if(frameGenerationActive())
@@ -347,7 +366,7 @@ void MetalSwapchain::encodePresent(CommandBuffer& commandBuffer)
             drawableResidencySet != nullptr,
           "MetalSwapchain requires live presentation textures and residency sets");
   metalCommandBuffer->encodeDrawablePresent(
-    image.texture, drawableTexture, image.presentResidencySet,
+    m_presentSource.isValid() ? m_presentSource : image.texture, drawableTexture, image.presentResidencySet,
     drawableResidencySet,
     reinterpret_cast<MTL::Drawable*>(m_currentDrawable));
   m_presentEncoded = true;
@@ -428,6 +447,7 @@ void MetalSwapchain::createImageResources()
     .dimension = TextureDimension::e2D,
     .format = TextureFormat::bgra8Unorm,
     .usage = TextureUsageFlags::colorAttachment |
+             TextureUsageFlags::sampled |
              TextureUsageFlags::transferSrc |
              TextureUsageFlags::transferDst,
     .extent = {m_extent.width, m_extent.height, 1},

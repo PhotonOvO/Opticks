@@ -41,6 +41,7 @@ if(DEMO_PLATFORM_IOS)
       endforeach()
     endif()
   endif()
+  option(HMOBILE_CINEMATIC "Bistro quality-first iOS lighting and post processing" OFF)
   option(HMOBILE_APPLE_TILE "Specialize this iOS build for HMobile probe-only tile lighting" OFF)
 endif()
 
@@ -568,6 +569,14 @@ if(USE_SLANG)
       "${SHADER_OUTPUT_DIR}/MetalShaderICBVariantCatalog.h")
     if(DEMO_PLATFORM_IOS AND HMOBILE_APPLE_TILE)
       set(hmobile_tile_flag "-DHMOBILE_APPLE_TILE=1")
+      if(HMOBILE_CINEMATIC)
+        list(APPEND hmobile_tile_flag -DHMOBILE_CINEMATIC=1)
+        # Only the optional atlas scene needs per-fragment depth in the mask pass.
+        # The scene asset glob below also reconfigures when this file appears/disappears.
+        if(EXISTS "${HMOBILE_SCENE_DIR}/GroveOcta0.png")
+          list(APPEND hmobile_tile_flag -DHMOBILE_GROVE_OCTA=1)
+        endif()
+      endif()
       if(HMOBILE_DANCE)
         list(APPEND hmobile_tile_flag -DMGIP_GPU_SKINNING=1 -DMGIP_DYNAMIC_CSM=1)
       endif()
@@ -726,16 +735,35 @@ if(USE_SLANG)
       "${DEMO_RT_DIRECT_LIGHT_KERNEL_HEADER}"
       "${DEMO_RTAO_KERNEL_HEADER}")
     # Flax DDGI hardware-RT probe trace: GPU scene at t11..14, bindless textures at t16..527
-    # (t10=TLAS, UAV u0..u1, CBV b0). The
+    # (t10=TLAS, t528=world-space light masks, UAV u0..u1, CBV b0). The
     # "sdfmatch" variant is the SDF-marching twin of the same kernel, used to
     # cross-check the TLAS trace against the Global SDF (flaxGIHardwareRTMatchSDF).
+    if(DEMO_PLATFORM_IOS AND HMOBILE_CINEMATIC)
+      compile_slang_metal_rt_kernel(
+        NAME hmobile_reflection
+        SHADER_FILE "${CMAKE_CURRENT_LIST_DIR}/shaders/ddgi_flax_trace_rays_rt.slang"
+        ENTRY CS_TraceRays
+        EXTRA_FLAGS -DHMOBILE_REFLECTION=1
+        OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
+        HEADER_VAR HMOBILE_REFLECTION_HEADER
+        SRV 529 UAV 2 SMP 5)
+      compile_slang_metal_rt_kernel(
+        NAME hmobile_resolve
+        SHADER_FILE "${CMAKE_CURRENT_LIST_DIR}/shaders/ddgi_flax_trace_rays_rt.slang"
+        ENTRY CS_TraceRays
+        EXTRA_FLAGS -DHMOBILE_REFLECTION=1 -DHMOBILE_RESOLVE=1
+        OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
+        HEADER_VAR HMOBILE_RESOLVE_HEADER
+        SRV 529 UAV 2 SMP 5)
+      list(APPEND GENERATED_SHADER_METAL_HEADERS "${HMOBILE_REFLECTION_HEADER}" "${HMOBILE_RESOLVE_HEADER}")
+    endif()
     compile_slang_metal_rt_kernel(
       NAME ddgi_flax_trace_rays_rt
       SHADER_FILE "${CMAKE_CURRENT_LIST_DIR}/shaders/ddgi_flax_trace_rays_rt.slang"
       ENTRY CS_TraceRays
       OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
       HEADER_VAR DEMO_FLAX_RT_TRACE_KERNEL_HEADER
-      SRV 528
+      SRV 529
       UAV 2
       SMP 5)
     compile_slang_metal_rt_kernel(
@@ -1288,6 +1316,21 @@ if(APPLE AND DEMO_ENABLE_METAL4)
     DEPENDS "${tvb2_source}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
     VERBATIM)
   target_sources(opticks_renderer PRIVATE src/render/features/Surface/TVB2Pass.cpp "${tvb2_lib}.h")
+  if(DEMO_PLATFORM_IOS AND HMOBILE_CINEMATIC)
+    set(grass_lib "${SHADER_OUTPUT_DIR}/HMobileGrass.metallib")
+    set(grass_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/hmobile_grass.metal")
+    add_custom_command(
+      OUTPUT "${grass_lib}.h"
+      BYPRODUCTS "${grass_lib}.air" "${grass_lib}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_OUTPUT_DIR}"
+      COMMAND ${tvb2_tools} metal ${DEMO_METAL_TARGET_FLAGS} -std=metal4.0 -c "${grass_source}" -o "${grass_lib}.air"
+      COMMAND ${tvb2_tools} metallib "${grass_lib}.air" -o "${grass_lib}"
+      COMMAND "${CMAKE_COMMAND}" "-DINPUT_FILE=${grass_lib}" "-DOUTPUT_FILE=${grass_lib}.h"
+        -DVARIABLE_NAME=grass_lib -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+      DEPENDS "${grass_source}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+      VERBATIM)
+    target_sources(opticks_renderer PRIVATE src/render/features/Surface/GrassRaster.cpp "${grass_lib}.h")
+  endif()
   target_sources(opticks_renderer PRIVATE ${DEMO_METAL4_SOURCES})
   demo_configure_metal4_target(opticks_renderer)
 endif()
@@ -1358,6 +1401,9 @@ if(DEMO_PLATFORM_IOS)
   target_compile_definitions(opticks_rendering PUBLIC DEMO_PLATFORM_IOS=1)
   if(HMOBILE_APPLE_TILE)
     target_compile_definitions(opticks_rendering PUBLIC HMOBILE_APPLE_TILE=1)
+    if(HMOBILE_CINEMATIC)
+      target_compile_definitions(opticks_rendering PUBLIC HMOBILE_CINEMATIC=1)
+    endif()
   endif()
 endif()
 if(APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_ENABLE_VULKAN)
@@ -1528,6 +1574,17 @@ if(DEMO_PLATFORM_IOS AND DEMO_ENABLE_METAL4)
     endforeach()
     target_sources(HMobileSoak PRIVATE ${soak_assets})
     set(HMOBILE_ENVIRONMENT "" CACHE FILEPATH "Path to lilienstein_4k.ktx2")
+    if(HMOBILE_CINEMATIC)
+      if(NOT HMOBILE_APPLE_TILE OR NOT HMOBILE_METALFX OR NOT HMOBILE_ENVIRONMENT)
+        message(FATAL_ERROR "Bistro quality needs Apple Tile, MetalFX and the environment")
+      endif()
+      set(HMOBILE_BAKED_DIR "${CMAKE_SOURCE_DIR}/build/QualityLighting" CACHE PATH "Baked Bistro lighting")
+      foreach(map street0 street1 local_depth)
+        set(file "${HMOBILE_BAKED_DIR}/${map}.ktx2")
+        set_source_files_properties("${file}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/Environment")
+        target_sources(HMobileSoak PRIVATE "${file}")
+      endforeach()
+    endif()
     if(HMOBILE_ENVIRONMENT)
       set_source_files_properties("${HMOBILE_ENVIRONMENT}" PROPERTIES
         MACOSX_PACKAGE_LOCATION "Resources/Environment")
@@ -1679,6 +1736,9 @@ if(BUILD_TESTING AND NOT ANDROID)
 
   add_executable(hmobile_sustained_tests tests/render/hmobile_sustained.cpp)
   add_test(NAME hmobile_sustained COMMAND hmobile_sustained_tests)
+  add_executable(probe_light_grid_tests tests/render/probe_light_grid.cpp)
+  target_link_libraries(probe_light_grid_tests PRIVATE opticks_renderer)
+  add_test(NAME probe_light_grid COMMAND probe_light_grid_tests)
   add_executable(runtime_gltf_source_tests tests/render/runtime_gltf_source.cpp)
   target_link_libraries(runtime_gltf_source_tests PRIVATE opticks_gltf_source)
   add_executable(runtime_scene_update_tests tests/render/runtime_scene_update.cpp)

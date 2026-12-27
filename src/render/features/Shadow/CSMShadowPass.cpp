@@ -230,6 +230,15 @@ namespace demo
 			hasShadowCasters && shadowData != nullptr
 				? m_cache.dirtyCascadeMask(csmFrameData, cacheIdentity)
 				: 0u;
+#ifdef HMOBILE_CINEMATIC
+		// Only the near cascade follows wind. The far cascades retain their
+		// stable rest pose. Keep updating past the trail entrance.
+		const auto* eye = context.params ? context.params->cameraUniforms : nullptr;
+		const bool wind = eye && eye->shadowDirectionAndSlopeBias.y == 1.f
+		                  && eye->shadowDirectionAndSlopeBias.z > 0.f;
+		if (wind && canDrawShadows && cascadeCount > 0)
+			dirtyCascadeMask |= 1u;
+#endif
 		if (commandWarmupRequired && hasShadowCasters && shadowData != nullptr)
 		{
 			dirtyCascadeMask |= activeCascadeMask;
@@ -367,15 +376,25 @@ namespace demo
 				});
 			}
 
-			rhi::RenderEncoder* enc =
-				beginCascadeDepthPass(
-					*context.commandBuffer, m_bindings.cascadeViews, csm.getCascadeImage(), cascadeExtent, cascadeIndex);
-			enc->setViewport(
-				rhi::Viewport{
-					0.0f, 0.0f, static_cast<float>(cascadeExtent.width), static_cast<float>(cascadeExtent.height),
-					0.0f, 1.0f
-				});
-			enc->setScissor(rhi::Rect2D{{0, 0}, cascadeExtent});
+			const uint32_t actorSize = csm.getDynamicResolution();
+			auto renderExtent = dynamicLayer ? rhi::Extent2D{actorSize, actorSize} : cascadeExtent;
+			const auto viewportExtent = renderExtent;
+			float origin = 0.f;
+#ifdef HMOBILE_CINEMATIC
+			if (wind && cascadeIndex == 0u)
+			{
+				// Translate the original viewport by an integer number of texels.
+				// Keep the projection, depth, and derivatives identical while
+				// limiting Metal's tile load/store to the old scissor footprint.
+				const auto side = std::min(renderExtent.width, uint32_t(eye->shadowDirectionAndSlopeBias.z));
+				origin = -float((renderExtent.width - side) / 2u);
+				renderExtent = {side, side};
+			}
+#endif
+			auto* enc = beginCascadeDepthPass(*context.commandBuffer, m_bindings.cascadeViews,
+											  csm.getCascadeImage(), renderExtent, cascadeIndex);
+			enc->setViewport({origin, origin, float(viewportExtent.width), float(viewportExtent.height), 0.f, 1.f});
+			enc->setScissor({{0, 0}, renderExtent});
 
 			enc->setPipeline(
 				opaqueShadowMeshCount > 0u ? csmOpaquePipeline : csmAlphaTestPipeline);
@@ -390,6 +409,13 @@ namespace demo
 			const glm::vec3 dirToLight = -csmFrameData.lightDirection;
 			cascadeCamera.shadowConstantBias = 0.0f; // Receiver depth bias is applied once in LightPass.
 			cascadeCamera.shadowDirectionAndSlopeBias = glm::vec4(dirToLight, casterNormalBias);
+#ifdef HMOBILE_CINEMATIC
+			if (wind && cascadeIndex == 0u)
+			{
+				cascadeCamera.cameraPosition.x = 1.f;
+				cascadeCamera.shadowConstantBias = eye->shadowConstantBias;
+			}
+#endif
 			const TransientAllocator::Allocation cameraAlloc = context.transientAllocator->allocateAndWrite(
 				cascadeCamera, 256);
 

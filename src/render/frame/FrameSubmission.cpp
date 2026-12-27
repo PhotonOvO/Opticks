@@ -608,7 +608,12 @@ using namespace frame_detail;
 		const SceneCreateParams createParams{
 			.size = m_swapchainDependent.windowSize,
 			.color = {
+#if defined(HMOBILE_APPLE_TILE) && defined(HMOBILE_CINEMATIC)
+				// Linear creek and wet asphalt albedos can span just a few UNORM8 codes.
+				rhi::TextureFormat::rgba16Sfloat,
+#else
 				rhi::TextureFormat::rgba8Unorm, // GBuffer0: BaseColor.rgb + roughness
+#endif
 				gbufferNormalFormat, // GBuffer1: oct normal.xy (16-bit on desktop) + metallic + AO
 				emissiveFormat, // GBuffer2: emissive.rgb (alpha is unused)
 			},
@@ -768,7 +773,11 @@ using namespace frame_detail;
 		}
 
 		#ifdef MGIP_GPU_SKINNING
+#ifdef HMOBILE_CINEMATIC
+        static_assert(sizeof(shaderio::SkinningUniforms) == 2 * 65 * 64);
+#else
         static_assert(sizeof(shaderio::SkinningUniforms) == 65 * 64);
+#endif
         static_assert(offsetof(shaderio::GPUCullingUniforms, dynamicBounds) == 368);
         if (params.skinning)
             writeHostVisibleBuffer(m_runtime.device(), frameUserData.skinningBuffer,

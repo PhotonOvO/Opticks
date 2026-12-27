@@ -321,6 +321,9 @@ using namespace frame_detail;
 		if (!frameUserData.shadowCullingIndirectBuffer.isNull()) m_runtime.device().destroyBuffer(frameUserData.shadowCullingIndirectBuffer);
 		if (!frameUserData.shadowCullingDrawDataBuffer.isNull()) m_runtime.device().destroyBuffer(frameUserData.shadowCullingDrawDataBuffer);
 
+#ifdef HMOBILE_CINEMATIC
+		frameUserData.shadowUpload = {};
+#endif
 		frameUserData.shadowCullingObjectBuffer = m_runtime.device().createBuffer(rhi::BufferDesc{
 			.size = sizeof(shaderio::ShadowCullObject) * requiredCapacity,
 			.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress,
@@ -675,6 +678,19 @@ using namespace frame_detail;
 			return;
 		}
 
+#ifdef HMOBILE_CINEMATIC
+		// Wind time and skin palettes are separate per-frame inputs. Only
+		// cache the caster records, never the culled stream or shadow depth.
+		using Upload = PerFrameResources::FrameUserData::ShadowUpload;
+		const Upload upload = sceneView ? Upload{
+			sceneView->shadowContentVersion, source.shadowPackedMeshes, source.meshHandles,
+			objectCount, source.meshHandleCount, sceneView->shadowPackedVertexBuffer,
+			sceneView->shadowPackedIndexBuffer} : Upload{};
+		if (upload.version && frameUserData.shadowUpload == upload)
+			return;
+		frameUserData.shadowUpload = {};
+		bool complete = true;
+#endif
 		frameUserData.shadowCullingScratchObjects.resize(objectCount);
 		frameUserData.shadowCullingScratchDrawData.resize(objectCount);
 		auto& objects = frameUserData.shadowCullingScratchObjects;
@@ -687,6 +703,9 @@ using namespace frame_detail;
 			const ShadowPackedMesh& packedMesh = source.shadowPackedMeshes[meshIndex];
 			if (packedMesh.meshIndex >= source.meshHandleCount)
 			{
+#ifdef HMOBILE_CINEMATIC
+				complete = false;
+#endif
 				continue;
 			}
 
@@ -696,6 +715,9 @@ using namespace frame_detail;
 				meshRecord = m_peerAssets.m_resourceBinding.mesh->tryGet(meshHandle);
 			if (meshRecord == nullptr)
 			{
+#ifdef HMOBILE_CINEMATIC
+				complete = false;
+#endif
 				continue;
 			}
 
@@ -710,9 +732,35 @@ using namespace frame_detail;
 				.vertexOffset = packedMesh.vertexOffset,
 				.firstInstance = meshIndex,
 			};
+#ifdef HMOBILE_CINEMATIC
+			// The fallback reads live mesh fields outside the versioned records.
+			complete &= packedMesh.boundsSphere.w > 0.f;
+#endif
 			drawData[meshIndex] = packedMesh.boundsSphere.w > 0.0f
 				                      ? packedMesh.drawData
 				                      : SceneAssetResources::buildShadowDrawUniforms(*meshRecord);
+#ifdef HMOBILE_CINEMATIC
+			// The shadow stream has one row per draw. Its index already gives
+			// firstInstance, so use that word for outward-rounded half extents.
+			// Keep the 32-byte layout and the original sphere as a fallback.
+			const auto half = (meshRecord->localBoundsMax - meshRecord->localBoundsMin) * .5f;
+			if (casterBounds.w > 0.f && glm::all(glm::greaterThanEqual(half, glm::vec3(0.f)))
+			    && glm::dot(half, half) > 0.f)
+			{
+				const auto& model = drawData[meshIndex].modelMatrix;
+				const auto center = glm::vec3(model * glm::vec4(meshRecord->localBoundsMin + half, 1.f));
+				const auto extent = glm::abs(center - glm::vec3(casterBounds))
+					+ glm::abs(glm::vec3(model[0])) * half.x
+					+ glm::abs(glm::vec3(model[1])) * half.y
+					+ glm::abs(glm::vec3(model[2])) * half.z;
+				const auto scaled = glm::ceil(extent * (1023.f / casterBounds.w));
+				if (glm::all(glm::lessThanEqual(scaled, glm::vec3(1023.f))))
+				{
+					const glm::uvec3 q(scaled);
+					objects[meshIndex].firstInstance = 0x80000000u | q.x | (q.y << 10) | (q.z << 20);
+				}
+			}
+#endif
 		}
 
 		if (objectCount > 0)
@@ -721,6 +769,9 @@ using namespace frame_detail;
 			                       sizeof(shaderio::ShadowCullObject) * objectCount);
 			writeHostVisibleBuffer(m_runtime.device(), frameUserData.shadowCullingDrawDataBuffer, drawData.data(),
 			                       sizeof(shaderio::DrawUniforms) * objectCount);
+#ifdef HMOBILE_CINEMATIC
+			if (complete) frameUserData.shadowUpload = upload;
+#endif
 		}
 	}
 
@@ -1026,7 +1077,9 @@ using namespace frame_detail;
 	                                                                   uint32_t objectCount) const
 	{
 		shaderio::GPUCullingUniforms uniforms{};
-		const rhi::Extent2D screenExtent = m_peerTargets.m_swapchainDependent.sceneTargets.displayExtent;
+		// Hi-Z is built from scene depth before upscaling. Project the
+		// footprint and its one-pixel guard into that same pixel grid.
+		const rhi::Extent2D screenExtent = m_peerTargets.m_swapchainDependent.sceneTargets.renderExtent;
 		const rhi::Extent2D pyramidExtent = m_peerTargets.m_swapchainDependent.sceneTargets.depthPyramidExtent;
 		const uint32_t mipCount =
 			std::min<uint32_t>(m_peerTargets.m_swapchainDependent.sceneTargets.depthPyramidMipCount,
@@ -1088,7 +1141,9 @@ using namespace frame_detail;
 		                                     (meshletCulling && params.debugOptions.enableGPUMeshletConeCulling)
 			                                     ? 1.0f
 			                                     : 0.0f);
-		uniforms.cameraPositionAndMeshletInfo = glm::vec4(camera.cameraPosition, 0.0f);
+		// Keep LOD error in display pixels even when Hi-Z uses a smaller raster.
+		const auto displayHeight = m_peerTargets.m_swapchainDependent.sceneTargets.displayExtent.height;
+		uniforms.cameraPositionAndMeshletInfo = glm::vec4(camera.cameraPosition, static_cast<float>(displayHeight));
 		if (std::getenv("MGIP_CAM_TRACE") != nullptr)
 		{
 			static int logged = 0;

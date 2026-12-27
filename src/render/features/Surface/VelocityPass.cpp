@@ -40,7 +40,11 @@ namespace demo
 			                                rhi::ResourceState::ColorAttachment).required(),
 		};
 #ifdef HMOBILE_APPLE_TILE
-		static const std::array tileDependencies{dependencies[0], dependencies[6]};
+		static const std::array tileDependencies{dependencies[0],
+#ifdef HMOBILE_CINEMATIC
+            dependencies[2],
+#endif
+            dependencies[6]};
 		return {tileDependencies.data(), static_cast<uint32_t>(tileDependencies.size())};
 #else
 		return {dependencies.data(), static_cast<uint32_t>(dependencies.size())};
@@ -164,7 +168,7 @@ namespace demo
 		const PipelineHandle pipelineHandle = m_bindings.velocityPipeline;
 		// The velocity target is written here and never sampled, so it comes from the table
 		// whose attachment-era slots are read-only substitutes.
-		const rhi::ArgumentTableHandle inputTable = bindings.lightingOpaqueInputArgumentTable;
+		const rhi::ArgumentTableHandle inputTable = bindings.velocityInputArgumentTable;
 		const rhi::ArgumentTableHandle sceneTable = bindings.lightingSceneArgumentTable;
 		if (!pipelineHandle.isNull() && !inputTable.isNull() && !sceneTable.isNull())
 		{

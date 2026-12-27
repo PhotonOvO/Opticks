@@ -572,7 +572,12 @@ void IndirectLighting::rebuildSurfaceAtlasObjects()
 
 	void IndirectLighting::rebuildFlaxRadianceSources()
 	{
-		constexpr size_t maxSources = static_cast<size_t>(shaderio::LFlaxDDGIMaxRadianceSources);
+		// Only the SDF path uses the legacy inline array. Hardware traces
+		// resolve all local sources through a separate world-space grid.
+		const bool hardware = getDDGIConfig().usesHardwareProbes();
+		const size_t maxSources = hardware
+		    ? m_lightingFeature.pointLights.size() + m_lightingFeature.spotLights.size()
+		    : static_cast<size_t>(shaderio::LFlaxDDGIMaxRadianceSources);
 		m_radianceCacheFeature.flaxRadianceSources.clear();
 		m_radianceCacheFeature.flaxRadianceSources.reserve(maxSources);
 
@@ -586,6 +591,8 @@ void IndirectLighting::rebuildSurfaceAtlasObjects()
 			source.positionAndRange = glm::vec4(light.positionOrDirection, std::max(light.range, 0.001f));
 			source.colorAndType = glm::vec4(light.color * light.intensity, static_cast<float>(sourceType));
 			source.directionAndCone = glm::vec4(light.spotDirection, std::cos(light.spotOuterAngle));
+			if (hardware && sourceType == shaderio::LFlaxRadianceSourceSpot)
+				source.shapeAxisXAndHalfWidth.w = std::cos(light.spotInnerAngle);
 			m_radianceCacheFeature.flaxRadianceSources.push_back(source);
 		};
 

@@ -258,6 +258,10 @@ namespace demo
 		m_surfaceFeature.hiZDepthPyramid.init(m_submission.getRHIDevice(), frameSlotCount, m_sceneTargets.getSceneExtent());
 
 		m_surfaceFeature.createPasses(DepthPrepass::Bindings{
+#ifdef HMOBILE_CINEMATIC
+            .device = &m_submission.getRHIDevice(),
+            .depthFormat = m_sceneTargets.getSceneDepthFormat(),
+#endif
 			.recordVisibilitySource = [this](bool usedPreviousFrameIndirect,
 			                                 bool usedSortedBootstrap,
 			                                 uint32_t previousObjectCount,
@@ -277,6 +281,14 @@ namespace demo
 		},
 			GBufferPass::Bindings{
 			.localReadSupported = m_submission.getRHIDevice().queryCapabilities().tileLocalRead,
+#ifdef HMOBILE_CINEMATIC
+            .device = &m_submission.getRHIDevice(),
+            .grassFormats = [this] {
+                const auto colors = m_sceneTargets.getGBufferFormats();
+                return std::array{colors[0], colors[1], colors[2], m_sceneTargets.getSceneColorHdrFormat(),
+                                  m_sceneTargets.getSceneDepthFormat()};
+            },
+#endif
 #ifdef DEMO_HAS_TVB2
             .collectTVB2 = [this](TVB2Target& target, std::vector<TVB2Instance>& instances)
             {
@@ -1085,6 +1097,13 @@ namespace demo
 			.alphaTestPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestPipelineHandle(),
 			.opaqueMDIPipeline = m_surfaceFeature.pipelines.getGBufferOpaqueMDIPipelineHandle(),
 			.alphaTestMDIPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestMDIPipelineHandle(),
+#ifdef HMOBILE_CINEMATIC
+			.classifiedCount = m_peerScene.isMeshletRenderingActive()
+				? static_cast<uint32_t>(opaqueDrawIndices.size() + alphaTestDrawIndices.size()
+					+ m_peerScene.getTransparentDrawIndices().size()) : 0u,
+			.opaqueCapacity = static_cast<uint32_t>(opaqueDrawIndices.size()),
+			.alphaCapacity = static_cast<uint32_t>(alphaTestDrawIndices.size()),
+#endif
 		});
 	}
 
@@ -1233,6 +1252,11 @@ namespace demo
 		m_passBindings.materialArgumentTable = m_assets.getGraphicsMaterialArgumentTable();
 		m_passBindings.lightingSceneArgumentTable = m_peerLighting.getLightingSceneArgumentTable(frameIndex);
 		m_passBindings.lightingOpaqueInputArgumentTable = m_peerLighting.getLightingOpaqueInputArgumentTable(frameIndex);
+        m_passBindings.velocityInputArgumentTable = m_passBindings.lightingOpaqueInputArgumentTable;
+#ifdef HMOBILE_CINEMATIC
+        // This table exposes the retained actor motion but never the live velocity target.
+        m_passBindings.velocityInputArgumentTable = m_postProcessFeature.bloomPrefilterArgumentTables.at(frameIndex);
+#endif
 		m_passBindings.sceneExtent = m_sceneTargets.getSceneExtent();
 		m_passBindings.displayExtent = m_sceneTargets.getDisplayExtent();
 		m_passBindings.screenColorDepthTargets = getScreenColorDepthTargets();

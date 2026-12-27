@@ -7,6 +7,9 @@
 
 #include "shader_io.h"
 #include "material_surface.h"
+#ifdef HMOBILE_CINEMATIC
+#include "hmobile_grove.h"
+#endif
 
 //------------------------------------------------------------------------------
 // Input Structures
@@ -27,6 +30,9 @@ struct VertexOutput
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
+#ifdef HMOBILE_CINEMATIC
+    float2 ground : TEXCOORD5;
+#endif
 };
 
 //------------------------------------------------------------------------------
@@ -101,6 +107,9 @@ VertexOutput vertexMain(VertexInput input)
     // Use mul(matrix, vector) for correct M×v transformation (column vector)
     float4 worldPos = mul(draw.modelMatrix, float4(input.position, 1.0));
     output.position = mul(camera.viewProjection, worldPos);
+#ifdef HMOBILE_CINEMATIC
+    output.ground=worldPos.xz;
+#endif
 
     // Pass UV
     output.uv = input.texCoord;
@@ -122,8 +131,18 @@ struct VertexOutputMdi
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
+#ifdef HMOBILE_CINEMATIC
+    float2 ground : TEXCOORD5;
+    // The cinematic grove and SKN1 actor use geometric normals. For these
+    // draws worldTangent.xy carries motion, with a positive tag above +1.
+    // Ordinary tangents retain their original sign. Octa uses -3.
+#endif
     nointerpolation uint drawIndex : TEXCOORD4;
 };
+
+#ifdef HMOBILE_GROVE_OCTA
+#include "hmobile_octa.h"
+#endif
 
 [shader("vertex")]
 #ifdef DEMO_D3D12
@@ -134,18 +153,73 @@ VertexOutputMdi vertexMdiMain(VertexInput input)
 VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INSTANCE_SEMANTIC)
 {
 #endif
+#if defined(HMOBILE_CINEMATIC) && defined(MGIP_GPU_SKINNING)
+    float4 influences=input.tangent;
+    float3 rest=input.position;
+#endif
 #ifdef MGIP_GPU_SKINNING
     skinVertex(input.position, input.normal, input.tangent);
 #endif
     const DrawUniformsStorage mdiDraw = drawData[drawIndex];
+#ifdef HMOBILE_GROVE_OCTA
+    if (octaTree(mdiDraw))
+        return octaVertex(input, drawIndex, mdiDraw);
+#endif
     VertexOutputMdi output;
 
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
-    output.position = mul(camera.viewProjection, worldPos);
+#ifdef HMOBILE_CINEMATIC
+    output.ground=worldPos.xz;
+    float3 actorMotion=0.;
+    if(camera.shadowDirectionAndSlopeBias.y==1. && grovePlant(mdiDraw.alphaMode,mdiDraw.alphaCutoff))
+    {
+        float3 prior=worldPos.xyz+groveWind(worldPos.xyz,input.position.y,input.texCoord,
+                                           mdiDraw.alphaCutoff,camera.shadowDirectionAndSlopeBias.x);
+        worldPos.xyz+=groveWind(worldPos.xyz,input.position.y,input.texCoord,
+                                mdiDraw.alphaCutoff,camera.shadowConstantBias);
+        float4 a=mul(camera.unjitteredViewProjection,worldPos);
+        float4 b=mul(camera.prevUnjitteredViewProjection,float4(prior,1.));
+        actorMotion=float3((a.xy/max(a.w,.001)-b.xy/max(b.w,.001))*float2(.5,-.5),2.);
+    }
+#ifdef MGIP_GPU_SKINNING
+    if(influences.w<=-2.)
+    {
+        float4 lanes=float4(influences.xyz,-influences.w-2.);
+        uint4 joints=uint4(lanes);
+        float4 weights=frac(lanes);
+        weights/=max(dot(weights,float4(1.)),1e-6);
+        float4x4 prior=skinning.previousPalette[joints.x]*weights.x
+                      +skinning.previousPalette[joints.y]*weights.y
+                      +skinning.previousPalette[joints.z]*weights.z
+                      +skinning.previousPalette[joints.w]*weights.w;
+        float4 previousWorld=mul(mdiDraw.modelMatrix,mul(prior,float4(rest,1.)));
+        float4 curr=mul(camera.unjitteredViewProjection,worldPos);
+        float4 prev=mul(camera.prevUnjitteredViewProjection,previousWorld);
+        float2 motion=(curr.xy/max(curr.w,.001)-prev.xy/max(prev.w,.001))*float2(.5,-.5);
+        actorMotion=float3(motion,1.);
+    }
+#endif
+#endif
     output.uv = input.texCoord;
     output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
-    output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
-    output.tangentW = input.tangent.w;
+    output.position = mul(camera.viewProjection, worldPos);
+#ifdef HMOBILE_CINEMATIC
+    if (actorMotion.z > 0.)
+    {
+        output.worldTangent = float3(actorMotion.xy, 0.);
+        output.tangentW = 1. + actorMotion.z;
+    }
+    else if (mdiDraw.normalTextureIndex < 0)
+    {
+        output.worldTangent = float3(0.);
+        output.tangentW = 1.;
+    }
+    else
+#endif
+    {
+        output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
+        output.tangentW = input.tangent.w;
+    }
     output.drawIndex = drawIndex;
     return output;
 }
@@ -205,6 +279,68 @@ struct GBufferOutput
 };
 
 #ifdef HMOBILE_APPLE_TILE
+#ifdef HMOBILE_CINEMATIC
+// Rain collects across blocks. World-space noise avoids seams at UV islands.
+float waterHash(float2 p)
+{
+    float3 v=frac(p.xyx*float3(.1031,.1030,.0973));
+    v+=dot(v,v.yzx+33.33);
+    return frac((v.x+v.y)*v.z);
+}
+float waterNoise(float2 p)
+{
+    float2 i=floor(p), f=frac(p);
+    f=f*f*(3.-2.*f);
+    return lerp(lerp(waterHash(i),waterHash(i+float2(1,0)),f.x),
+                lerp(waterHash(i+float2(0,1)),waterHash(i+1.),f.x),f.y);
+}
+void bistroFinish(float tag, float2 p, inout float3 n, inout float3 base,
+                  inout float metallic, inout float rough)
+{
+    if(tag==.375)
+    {
+        float t=camera.shadowConstantBias;
+        float phase=waterNoise(p*1.9+float2(.0,t*.22));
+        float wave=sin(5.1*p.x+6.4*p.y-1.4*t+2.7*phase);
+        float crossWave=sin(10.3*p.x-2.7*p.y+.86*t+wave+2.2*phase);
+        n=normalize(float3(.018*wave+.009*crossWave,1.,.014*crossWave+.012*sin(7.*p.y-t)));
+        // Keep the ripple normal in the hardware reflection pass.
+        metallic=.06;
+        rough=.105+.035*waterNoise(p*2.1);
+        base*=.46+.26*waterNoise(p*.58)+.28*phase;
+    }
+    if(tag==.34375)
+    {
+        float fine=waterNoise(p*44.);
+        float grit=waterNoise(p*12.6);
+        float grain=waterNoise(p*115.);
+        float stain=waterNoise(p*3.1);
+        base*=(.39+.59*fine+.23*grit+.37*grain)*(.62+.53*stain);
+        n=normalize(n+float3(fine-.5,0.,grit-.5)*.31);
+        rough=.39+.28*grit+.20*stain;
+    }
+    if(tag==.0625 || tag==.125)
+    {
+        float field=.57*waterNoise(p*.57)+.26*waterNoise(p*1.96)+
+                    .12*waterNoise(p*6.12)+.05*waterNoise(p*21.3);
+        float level=field+.11*(.65-rough)+(tag==.125 ? .14 : 0.);
+        float horizontal=smoothstep(.74,.99,n.y);
+        float damp=horizontal*smoothstep(.2,.60,level);
+        float pool=horizontal*smoothstep(.49,.595,level);
+        rough=lerp(clamp(rough,.42,.88),.30,damp);
+        rough=lerp(rough,.078,pool);
+        n=normalize(lerp(n,float3(0,1,0),pool*.96));
+        base*=lerp(float3(1.),float3(.48,.53,.59),damp)*(1.-pool*.52);
+        metallic=0.;
+    }
+    if(tag==.25)
+    {
+        metallic=max(metallic,.82);
+        base=max(base,float3(.28,.265,.24));
+        rough=clamp(rough*.8,.135,.46);
+    }
+}
+#endif
 // The fourth attachment becomes HDR during lighting. Three exact 8-bit
 // chunks survive the FP16 round trip without losing reverse-Z precision.
 float4 encodeTileDepth(float depth)
@@ -246,6 +382,11 @@ GBufferOutput fragmentMain(
         // and guard against degenerate tangents.
         uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
         float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
+#ifdef HMOBILE_CINEMATIC
+        // A second, filtered octave on near-horizontal surfaces.
+        float2 detail = sampleBindlessTexture(normalTextureIndex,input.uv*5.37+float2(.32,.71)).rg*2.-1.;
+        nXY += detail*.24*smoothstep(.55,.92,worldNormal.y);
+#endif
         float xy2 = dot(nXY, nXY);
         if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
         float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
@@ -278,8 +419,23 @@ GBufferOutput fragmentMain(
     }
     const float2 mr = materialMetalRough(uint(draw.materialWorkflow),
         float2(draw.metallicFactor, draw.roughnessFactor), mrSample);
+#ifdef HMOBILE_CINEMATIC
+    // Recover the coloured conductor response from the legacy specular workflow.
+    float3 specular = saturate(mrSample.rgb);
+    float metallic = mr.x;
+    if(draw.materialWorkflow==1 && draw.metallicRoughnessTextureIndex>=0)
+    {
+        metallic=smoothstep(.16,.66,max(specular.r,max(specular.g,specular.b)));
+        color.rgb=lerp(color.rgb,specular,metallic);
+    }
+#else
     const float metallic = mr.x;
-    const float roughness = mr.y;
+#endif
+    float roughness = mr.y;
+#ifdef HMOBILE_CINEMATIC
+    if(draw.alphaMode==0)
+        bistroFinish(draw.alphaCutoff,input.ground,worldNormal,color.rgb,metallic,roughness);
+#endif
 
     // Sample occlusion texture
     if(draw.occlusionTextureIndex >= 0)
@@ -299,6 +455,12 @@ GBufferOutput fragmentMain(
     // Pack outputs（roughness 经 Geometric Specular AA 调制）
     GBufferOutput output;
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
+#ifdef HMOBILE_CINEMATIC
+    // GBuffer1 is RGBA16F on iOS. Its AO sign identifies thin surfaces.
+    bool foliage=draw.alphaMode==1 && color.g>color.b*1.35 && color.g>.035;
+    if(foliage || (draw.alphaMode==0 && draw.alphaCutoff==.03125))
+        ao=-max(ao,.001);
+#endif
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, 0.0);
 #ifdef HMOBILE_APPLE_TILE
@@ -331,6 +493,11 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     {
         uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
         float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
+#ifdef HMOBILE_CINEMATIC
+        // A second, filtered octave on near-horizontal surfaces.
+        float2 detail = sampleBindlessTexture(normalTextureIndex,input.uv*5.37+float2(.32,.71)).rg*2.-1.;
+        nXY += detail*.24*smoothstep(.55,.92,worldNormal.y);
+#endif
         float xy2 = dot(nXY, nXY);
         if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
         float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
@@ -359,8 +526,23 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     }
     const float2 mr = materialMetalRough(uint(draw.materialWorkflow),
         float2(draw.metallicFactor, draw.roughnessFactor), mrSample);
+#ifdef HMOBILE_CINEMATIC
+    // Recover the coloured conductor response from the legacy specular workflow.
+    float3 specular = saturate(mrSample.rgb);
+    float metallic = mr.x;
+    if(draw.materialWorkflow==1 && draw.metallicRoughnessTextureIndex>=0)
+    {
+        metallic=smoothstep(.16,.66,max(specular.r,max(specular.g,specular.b)));
+        color.rgb=lerp(color.rgb,specular,metallic);
+    }
+#else
     const float metallic = mr.x;
-    const float roughness = mr.y;
+#endif
+    float roughness = mr.y;
+#ifdef HMOBILE_CINEMATIC
+    if(draw.alphaMode==0)
+        bistroFinish(draw.alphaCutoff,input.ground,worldNormal,color.rgb,metallic,roughness);
+#endif
     if(draw.occlusionTextureIndex >= 0)
     {
         uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.occlusionTextureIndex));
@@ -377,7 +559,29 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 
     GBufferOutput output;
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
+#ifdef HMOBILE_CINEMATIC
+    // GBuffer1 is RGBA16F on iOS. Its AO sign identifies thin surfaces.
+    bool foliage=draw.alphaMode==1 && color.g>color.b*1.35 && color.g>.035;
+    if(foliage || (draw.alphaMode==0 && draw.alphaCutoff==.03125))
+        ao=-max(ao,.001);
+#endif
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
+#ifdef HMOBILE_CINEMATIC
+    // Reserve [2,3] for soil contact occlusion in the grass resolve.
+    if(draw.alphaMode==0 && draw.alphaCutoff==.34375)
+        output.gbuffer1.a=2.;
+    // Bistro DanceSuit has fixed metallic=.1 and no AO map. Use the two
+    // free FP16 channels to transport motion to VelocityPass (B>1 tag).
+    if(input.tangentW>2.5)
+    {
+        // Foliage uses a distinct velocity band. The light pass restores
+        // dielectric reflectance and wrapped backlighting before shading.
+        output.gbuffer1.ba=float2(5.+clamp(input.worldTangent.x*16.,-.99,.99),input.worldTangent.y);
+        output.gbuffer0.rgb*=.78+.30*waterNoise(input.ground*.53);
+    }
+    else if(input.tangentW>1.5)
+        output.gbuffer1.ba=float2(2.+clamp(input.worldTangent.x*16.,-.99,.99),input.worldTangent.y);
+#endif
     output.gbuffer2 = float4(emissive, 0.0);
 #ifdef HMOBILE_APPLE_TILE
     output.tileDepth = encodeTileDepth(input.position.z);
@@ -391,11 +595,36 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     return output;
 }
 
+#ifdef HMOBILE_GROVE_OCTA
+#include "hmobile_octa_surface.h"
+
+struct MaskedOutput
+{
+    float4 gbuffer0 : SV_Target0;
+    float4 gbuffer1 : SV_Target1;
+    float4 gbuffer2 : SV_Target2;
+    float4 tileDepth : SV_Target3;
+    float depth : SV_Depth;
+};
+
+[shader("fragment")]
+MaskedOutput fragmentMdiMain(VertexOutputMdi input, bool isFrontFace : SV_IsFrontFace)
+{
+    float depth = input.position.z;
+    GBufferOutput result;
+    if (input.tangentW < -2.)
+        result = octaSurface(input,depth);
+    else
+        result = shadeMdiSurface(input, isFrontFace, alphaTestEnabled);
+    return {result.gbuffer0,result.gbuffer1,result.gbuffer2,result.tileDepth,depth};
+}
+#else
 [shader("fragment")]
 GBufferOutput fragmentMdiMain(VertexOutputMdi input, bool isFrontFace : SV_IsFrontFace)
 {
     return shadeMdiSurface(input, isFrontFace, alphaTestEnabled);
 }
+#endif
 
 #if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
 // Only opaque draws may commit depth before the material lookup.

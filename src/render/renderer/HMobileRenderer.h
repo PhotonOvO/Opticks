@@ -77,7 +77,7 @@ namespace demo
 					options.contentRatio = config->dynamicResolution
 						? hmobileContentRatio(*config->sustainedTier, options.renderScale) : 1.f;
 					options.enableGPUOcclusionCulling = config->opaqueHiZ;
-					options.enableGPUMeshletOcclusionCulling = false;
+					options.enableGPUMeshletOcclusionCulling = config->opaqueHiZ && options.enableGPUMeshletOcclusionCulling;
 					options.frameGeneration = false;
 					options.enableGPUFrustumCulling = true;
 					options.enableAO = options.enableSSR = false;
@@ -98,6 +98,13 @@ namespace demo
 			{
 				output.metalFXWritten = m_pipeline.m_reconstructionFeature.history.frame.metalFxWritten;
 				output.probeTraceEncoded = m_pipeline.m_radianceCacheFeature.hardwareTraceEncoded();
+#ifdef HMOBILE_CINEMATIC
+                if(auto* pass=m_pipeline.m_radianceCacheFeature.flaxDDGIPass.get())
+                {
+                    output.meteredExposure=pass->meteredExposure();
+                    output.reflectionsEncoded=pass->reflected();
+                }
+#endif
 				const auto& stats = m_frame.m_rays->scene.lastUpdate;
 				output.rtRevision = stats.revision;
 				output.tlasBuilds = stats.tlasBuilds;

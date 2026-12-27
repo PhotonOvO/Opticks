@@ -34,6 +34,9 @@ struct VertexOutput
     float4 position : SV_Position;
     float2 uv       : TEXCOORD0;
     float3 worldNormal : TEXCOORD1;
+#ifdef HMOBILE_CINEMATIC
+    float3 worldPosition : TEXCOORD3;
+#endif
 };
 
 struct VertexOutputMdi
@@ -41,6 +44,9 @@ struct VertexOutputMdi
     float4 position : SV_Position;
     float2 uv       : TEXCOORD0;
     float3 worldNormal : TEXCOORD1;
+#ifdef HMOBILE_CINEMATIC
+    float3 worldPosition : TEXCOORD3;
+#endif
     nointerpolation uint drawIndex : TEXCOORD2;
 };
 
@@ -97,6 +103,9 @@ VertexOutput vertexMain(VertexInput input)
     // Transform to clip space
     float4 worldPos = mul(draw.modelMatrix, float4(input.position, 1.0));
     output.position = mul(camera.viewProjection, worldPos);
+#ifdef HMOBILE_CINEMATIC
+    output.worldPosition = worldPos.xyz;
+#endif
 
     // Pass UV
     output.uv = input.texCoord;
@@ -124,6 +133,9 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
     output.position = mul(camera.viewProjection, worldPos);
+#ifdef HMOBILE_CINEMATIC
+    output.worldPosition = worldPos.xyz;
+#endif
     output.uv = input.texCoord;
     output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
     output.drawIndex = drawIndex;
@@ -133,12 +145,19 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 
 //------------------------------------------------------------------------------
 // Fragment Shader (Output with alpha for blending)
+#ifdef HMOBILE_CINEMATIC
+#include "hmobile_quality_glass.h"
+#endif
 //------------------------------------------------------------------------------
 
 [shader("fragment")]
 float4 fragmentMain(VertexOutput input) : SV_Target
 {
     // BaseColor sampling
+#ifdef HMOBILE_CINEMATIC
+    if (draw.baseColorTextureIndex>=0 && draw.alphaCutoff<=.0625)
+        return bistroGlass(input.worldPosition,input.worldNormal,uint(draw.baseColorTextureIndex),draw.baseColorFactor.a,1.);
+#endif
     float4 color = draw.baseColorFactor;
     if(draw.baseColorTextureIndex >= 0)
     {
@@ -151,11 +170,39 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     return color;
 }
 
+#ifdef HMOBILE_CINEMATIC
+struct ForwardOutputs
+{
+    float4 color : SV_Target0;
+    float4 reflectionSurface : SV_Target1;
+};
+[shader("fragment")]
+ForwardOutputs fragmentMdiMain(VertexOutputMdi input)
+#else
 [shader("fragment")]
 float4 fragmentMdiMain(VertexOutputMdi input) : SV_Target
+#endif
 {
     const DrawUniformsStorage mdiDraw = drawData[input.drawIndex];
 
+#ifdef HMOBILE_CINEMATIC
+    ForwardOutputs outputs;
+    outputs.reflectionSurface=0;
+    if (mdiDraw.baseColorTextureIndex>=0 && mdiDraw.alphaCutoff<=.0625)
+    {
+        float3 n=normalize(input.worldNormal);
+        if(dot(n,camera.cameraPosition-input.worldPosition)<0.) n=-n;
+        n/=max(dot(abs(n),float3(1.)),1e-5);
+        float2 oct=n.xy;
+        if(n.z<0.) oct=(1.-abs(n.yx))*float2(n.x>=0?1.:-1.,n.y>=0?1.:-1.);
+        // Negative metallic encodes window depth. Alpha one replaces the
+        // previous layer in transparent draw order. Opaque depth is untouched.
+        outputs.reflectionSurface=float4(oct*.5+.5,-input.position.z,1.);
+        outputs.color=bistroGlass(input.worldPosition,input.worldNormal,uint(mdiDraw.baseColorTextureIndex),
+                           mdiDraw.baseColorFactor.a,mdiDraw.alphaCutoff==.03125 ? .16 : 1.);
+        return outputs;
+    }
+#endif
     float4 color = mdiDraw.baseColorFactor;
     if(mdiDraw.baseColorTextureIndex >= 0)
     {
@@ -164,5 +211,10 @@ float4 fragmentMdiMain(VertexOutputMdi input) : SV_Target
         color = float4(texColor.rgb * mdiDraw.baseColorFactor.rgb, texColor.a * mdiDraw.baseColorFactor.a);
     }
 
+#ifdef HMOBILE_CINEMATIC
+    outputs.color=color;
+    return outputs;
+#else
     return color;
+#endif
 }

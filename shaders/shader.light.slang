@@ -348,7 +348,13 @@ float4 projectCSMShadowCascade(vec3 worldPos, int cascadeIdx)
     float3 shadowNdc = shadowClip.xyz / shadowClip.w;
     float2 shadowUv = demoNdcToFramebufferUv(shadowNdc.xy);
     const float texelSize = max(lighting.light.shadowMetrics.x, 1.0e-7);
+#ifdef HMOBILE_CINEMATIC
+    float pcfSafeMarginUv = 6.0 * texelSize;
+    if(cascadeIdx == 0 && camera.shadowDirectionAndSlopeBias.z > 0.)
+        pcfSafeMarginUv += max(0., .5 - .5 * camera.shadowDirectionAndSlopeBias.z * texelSize);
+#else
     const float pcfSafeMarginUv = (float(LCascadePcfRadius) + 0.5) * texelSize;
+#endif
     const float edgeDistanceUv = min(
         min(shadowUv.x, 1.0 - shadowUv.x),
         min(shadowUv.y, 1.0 - shadowUv.y));
@@ -368,13 +374,20 @@ float cascadeCoverageBlendWeight(float2 shadowUv)
     const float edgeDistanceUv = min(
         min(shadowUv.x, 1.0 - shadowUv.x),
         min(shadowUv.y, 1.0 - shadowUv.y));
+#ifdef HMOBILE_CINEMATIC
+    return 1.0 - smoothstep(6.0, 144.0, edgeDistanceUv / texelSize);
+#else
     const float edgeDistanceTexels = floor(max(edgeDistanceUv / texelSize, 0.0));
     const float blendStartTexels =
         float(LCascadePcfGuardTexels - LCascadeCoverageBlendTexels);
     const float blendEndTexels = float(LCascadePcfGuardTexels);
     return 1.0 - smoothstep(blendStartTexels, blendEndTexels, edgeDistanceTexels);
+#endif
 }
 
+#ifdef HMOBILE_CINEMATIC
+#include "hmobile_quality_lighting.h"
+#endif
 // Full-precision D32 manual PCF with smooth sub-texel weighting.
 float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
 {
@@ -388,6 +401,13 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
     const float receiverDepth = saturate(projection.z + bias);
 
     const float texelSize = lighting.light.shadowMetrics.x;
+#ifdef HMOBILE_CINEMATIC
+    // Move taps only, retaining the original UV for coverage and cascade blending.
+    float2 uv = projection.xy;
+    if (cascadeIdx == 0 && camera.shadowDirectionAndSlopeBias.z > 0.)
+        uv -= max(0., .5 - .5 * camera.shadowDirectionAndSlopeBias.z * texelSize);
+    return qualityPenumbra(cascadeIdx,uv,receiverDepth,texelSize,worldTexel,invDepthRange);
+#endif
     const float2 texelPos = projection.xy / texelSize - 0.5;
     const float2 baseTexel = floor(texelPos);
     const float2 fracUv = saturate(texelPos - baseTexel);
@@ -475,8 +495,20 @@ float sampleCSMShadow(vec3 worldPos, vec3 N, vec3 L)
     if(selectedCascade < 0)
         return 1.0;
 
-    float visibility = sampleCSMShadowCascade(selectedCascade, selectedProjection);
-    const float coverageBlend = cascadeCoverageBlendWeight(selectedProjection.xy);
+    float coverageBlend = cascadeCoverageBlendWeight(selectedProjection.xy);
+#ifdef HMOBILE_CINEMATIC
+    if(selectedCascade == 0 && camera.shadowDirectionAndSlopeBias.w > 0.)
+    {
+        // Finish the transition inside the 768-texel half-width. Euclidean
+        // distance also bounds both light-space coordinates, even on a turn.
+        float radius = distance(worldPos,camera.cameraPosition) /
+                       max(.001,lighting.light.cascadeSplitDistances.worldTexelSize.x);
+        coverageBlend = max(coverageBlend, camera.shadowDirectionAndSlopeBias.w * smoothstep(560.,748.,radius));
+    }
+#endif
+    float visibility = 1.;
+    if (coverageBlend < 1.)
+        visibility = sampleCSMShadowCascade(selectedCascade, selectedProjection);
     if(coverageBlend > 0.0)
     {
         // Neutral is the strict outer-coverage fallback. Only the adjacent scale
@@ -552,7 +584,16 @@ DirectionalLightEvaluation evaluateDirectionalLight(
     const int dynamicLayer = int(lighting.light.shadowMetrics.w);
     if (shadowStrength > 0.0 && dynamicLayer > 0 && dynamicLayer < LCascadeCount && shadowVisibility > 0.0)
     {
-        const float4 projection = projectCSMShadowCascade(worldPos, dynamicLayer);
+        float4 projection = projectCSMShadowCascade(worldPos, dynamicLayer);
+#ifdef HMOBILE_CINEMATIC
+        // The actor only uses the top-left 1536 square of its array slice.
+        // Constrain the entire PCF disk to rendered depth (max radius 4.5).
+        const float actorScale = min(1.,1536. * lighting.light.shadowMetrics.x);
+        projection.xy *= actorScale;
+        float2 guard = min(projection.xy,actorScale - projection.xy);
+        if (min(guard.x,guard.y) < 6.*lighting.light.shadowMetrics.x)
+            projection.w = 0.;
+#endif
         if (projection.w > 0.5)
             shadowVisibility = min(shadowVisibility, sampleCSMShadowCascade(dynamicLayer, projection));
     }
@@ -564,7 +605,7 @@ DirectionalLightEvaluation evaluateDirectionalLight(
     return result;
 }
 
-vec3 evaluateLocalLight(LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluateLocalLight(uint shadowId, LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
     const vec3 toLight = light.positionOrDirection - worldPos;
 #if defined(MGIP_COMPACT_RASTER) || defined(HMOBILE_APPLE_TILE)
@@ -603,17 +644,39 @@ vec3 evaluateLocalLight(LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 bas
     }
 
     const vec3 radiance = light.color * light.intensity * invDistanceSq * rangeAttenuation * spotAttenuation;
+#ifdef HMOBILE_CINEMATIC
+    float vis=bistroLightVisibility(shadowId,light.positionOrDirection,worldPos,N);
+    // Integrate the projected disk of a small spherical lamp. Equal-area
+    // samples share the centre shadow; preserve total power as radius changes.
+    if(distSq<16. && vis>.08 && roughness<.42)
+    {
+        float3 tangent=normalize(cross(L,abs(L.y)<.95 ? float3(0,1,0) : float3(1,0,0)));
+        float3 bitangent=cross(L,tangent);
+        float radius=light.lightType==LLightTypeSpot ? .095 : .055;
+        float3 sum=0;
+        [unroll] for(int i=0;i<4;i++)
+        {
+            float a=2.399963*i;
+            float3 offset=(cos(a)*tangent+sin(a)*bitangent)*radius*sqrt((i+.5)/4.);
+            sum+=evaluateDirectBRDF(N,V,normalize(toLight+offset),radiance,baseColor,metallic,roughness);
+        }
+        return vis*lerp(sum/4.,evaluateDirectBRDF(N,V,L,radiance,baseColor,metallic,roughness),
+                        smoothstep(9.,16.,distSq));
+    }
+    return vis*evaluateDirectBRDF(N,V,L,radiance,baseColor,metallic,roughness);
+#else
     return evaluateDirectBRDF(N, V, L, radiance, baseColor, metallic, roughness);
+#endif
 }
 
 vec3 evaluatePointLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
-    return evaluateLocalLight(unpackLocalLight(pointLightBuffer[lightIndex]), N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(lightIndex, unpackLocalLight(pointLightBuffer[lightIndex]), N, V, worldPos, baseColor, metallic, roughness);
 }
 
 vec3 evaluateSpotLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
-    return evaluateLocalLight(unpackLocalLight(spotLightBuffer[lightIndex]), N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(uint(clusteredLight.clusterZAndLightInfo.z) + lightIndex, unpackLocalLight(spotLightBuffer[lightIndex]), N, V, worldPos, baseColor, metallic, roughness);
 }
 
 vec3 evaluateFlaxEmissiveAreaLights(
@@ -813,6 +876,57 @@ float hardwareProbeWeight(vec3 worldPos, vec3 N, vec3 V)
         * saturate(lighting.light.ddgiParams0.x);
 }
 
+#if defined(HMOBILE_CINEMATIC) && defined(FLAX_TILE_LIGHTING_GRID)
+// For the mobile layout each half extent is at least two cells. Once a
+// point is inside a cascade, it is at least one full cell inside the next.
+// Thus only the first containing grid and its immediate parent can contribute.
+float mobileProbeBlend(float3 delta, out uint first)
+{
+    float horizontal = max(delta.x, delta.z);
+    float span = max(horizontal, delta.y * 2.0);
+    first = uint(span > 6.0) + uint(span > 12.0) + uint(span > 24.0) + uint(span > 48.0);
+    float spacing = 1.5 * float(1u << first);
+    float edge = min(4.0 * spacing - horizontal, 2.0 * spacing - delta.y);
+    float weight = first >= 3u ? 1.0 : saturate(edge / spacing);
+    if (weight <= 1.e-6)
+    {
+        ++first;
+        weight = 1.0;
+    }
+    return weight;
+}
+
+float3 mobileProbeIrradiance(FlaxDDGIData grid, float3 world, float3 N, float3 V,
+                             float normalBias, float viewBias)
+{
+    grid.probesCounts = uint4(9, 5, 9, 4);
+    grid.irradianceGamma = 5.0;
+    float3 n = length(N) > .0001 ? normalize(N) : float3(0,1,0);
+    float3 v = length(V) > .0001 ? normalize(V) : n;
+    float3 biased = world + n * normalBias + v * viewBias;
+    uint first;
+    float weight = mobileProbeBlend(abs(biased - flaxBlendOrigin(grid, 0u).xyz), first);
+    float3 value = grid.fallbackIrradiance.rgb;
+    if (first < 4u)
+    {
+        value = 0.0;
+        uint end = first + (1.0 - weight > 1.e-6 ? 2u : 1u);
+        [loop] for (uint c = first; c < end; ++c)
+        {
+            float scale = float(1u << c);
+            float3 position = world + n * (normalBias * scale) + v * (viewBias * scale);
+            float3 radiance = sampleFlaxDDGIIrradianceCascade(grid,
+                getBindlessTexture(kFlaxDDGIProbesDataIndex),
+                getBindlessTexture(kFlaxDDGIProbesDistanceIndex),
+                getBindlessTexture(kFlaxDDGIProbesIrradianceIndex),
+                world, n, c, 1.5 * scale, position, false);
+            value += radiance * (c == first ? weight : 1.0 - weight);
+        }
+    }
+    return value * grid.indirectLightingIntensity;
+}
+#endif
+
 // Flax-style DDGI irradiance evaluation (FGI-061).
 // Uses the Flax-specific ProbesData, ProbesDistance, and ProbesIrradiance
 // textures bound at bindless indices 23-25. These are populated by the
@@ -830,6 +944,14 @@ vec3 evaluateFlaxDDGIIrradiance(
     float cascadeBlendDist = lighting.light.ddgiFlaxRadianceSourceParams.y != 0u
         ? 1.0 : kDDGICascadeBlendSize;
 
+#if defined(HMOBILE_CINEMATIC) && defined(FLAX_TILE_LIGHTING_GRID)
+    // HMobilePipeline configures the shared-centre grid. Other resolutions,
+    // spacings, gamma values and debug views retain the general sampler.
+    if (productionLighting && debugView == 0u && cascadeBlendDist == 1.0 &&
+        all(ddgi.probesCounts == uint4(9,5,9,4)) && ddgi.irradianceGamma == 5.0 &&
+        flaxOriginAndSpacing(ddgi, 0u).w == 1.5)
+        return mobileProbeIrradiance(ddgi, worldPos, N, Wo, normalBias, viewBias);
+#endif
     return sampleFlaxDDGIIrradiance(
         ddgi,
         getBindlessTexture(kFlaxDDGIProbesDataIndex),
@@ -1034,6 +1156,10 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         unoccludedReflIrradiance = max(iblIrradianceMap.Sample(R).rgb, 0.0);
 #endif
         diffuse = kD * irradiance * baseColor / PI;
+#ifdef HMOBILE_CINEMATIC
+        if (roughness < .68)
+            prefiltered=bistroProbe(worldPos,R,roughness,prefiltered);
+#endif
         // Blend SSR radiance into the specular term at the same BRDF weight, replacing the
         // prefiltered env sample where SSR confidence is high.
         const vec3 ssrRadiance = lerp(prefiltered, ssr.rgb, saturate(ssr.a));
@@ -1117,6 +1243,12 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         return sampleEquirectEnvironment(N, 0.0) * intensity;
     }
 
+#ifdef HMOBILE_CINEMATIC
+    // Reserve the glossy share for the post-forward ray pass. Keep diffuse
+    // and direct highlights even on very smooth surfaces.
+    if(lighting.light.iblDebugInfo.z>.5)
+        finalSpecular*=1.-.88*(1.-smoothstep(.18,.40,roughness));
+#endif
     return diffuse * ao + finalSpecular;
 }
 
@@ -1452,6 +1584,10 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 #ifdef HMOBILE_APPLE_TILE
     float4 baseColorSample = tile.base;
     float4 packedSample = tile.material;
+#ifdef HMOBILE_CINEMATIC
+    if(packedSample.b>3.5) packedSample.ba=float2(0.,-.88);
+    else if(packedSample.b>1.) packedSample.ba=float2(.1,1.);
+#endif
     float4 emissiveSample = tile.emissive;
 #ifdef HMOBILE_QUAD_DIFFUSE
     uint4 raw = IsHelperLane() ? uint4(0) : uint4(tile.depthBytes);
@@ -1531,7 +1667,21 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 
     if(depthSample <= 0.0001)
     {
-        return float4(evaluateEnvironmentBackground(input.uv), 1.0);
+        float3 background = evaluateEnvironmentBackground(input.uv);
+#ifdef HMOBILE_CINEMATIC
+        // The distant forest in the environment is beyond the last crowns.
+        // Continue the same atmospheric path through gaps in the foliage.
+        if(productionLighting && camera.shadowDirectionAndSlopeBias.y==1.)
+        {
+            float blend = smoothstep(26.,44.,-camera.cameraPosition.z);
+            if(blend>0.)
+            {
+                float3 horizon = camera.cameraPosition + 110.*reconstructWorldRay(input.uv);
+                background = lerp(background,bistroAerial(background,horizon),blend);
+            }
+        }
+#endif
+        return float4(background, 1.0);
     }
 
     vec3 worldPos = reconstructWorldPosition(input.uv, depthSample);
@@ -1540,7 +1690,11 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     vec3 baseColor = saturate(baseColorSample.rgb);
     float metallic = saturate(packedSample.b);
     float roughness = saturateRoughness(baseColorSample.a);
+#ifdef HMOBILE_CINEMATIC
+    float ao = saturate(abs(packedSample.a));
+#else
     float ao = saturate(packedSample.a);
+#endif
 #ifndef HMOBILE_APPLE_TILE
     if(lighting.light.indirectLightingLifecycleInfo.x > 0.5)
     {
@@ -1604,8 +1758,15 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 #ifdef HMOBILE_APPLE_TILE
         if(surfaceView == 17u) pointLights = vec3(0.0);
 #endif
-        directColor = directional.color + pointLights;
         shadowSignal = directional.shadowSignal;
+#ifdef HMOBILE_CINEMATIC
+        // Apply blade coverage to the sun only. Preserve local lights,
+        // bounced radiance and the ground's physical base colour.
+        float grassSun = 1. - saturate(packedSample.a - 2.);
+        directional.color *= grassSun;
+        shadowSignal *= grassSun;
+#endif
+        directColor = directional.color + pointLights;
     }
 #ifdef HMOBILE_APPLE_TILE
     // Hardware probes resolve emission at the ray hit. No proxy area lights are uploaded.
@@ -1616,6 +1777,28 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 
     vec3 hdrColor =
         max(ambient + directColor + emissiveAreaLights + emissiveSample.rgb, 0.0);
+#ifdef HMOBILE_CINEMATIC
+    if (productionLighting)
+    {
+        float3 sunDir=normalize(lighting.light.lightDirectionAndShadowStrength.xyz);
+        // Thin green surfaces use a wrapped backlight lobe, not opaque Lambert shading.
+        float leaf=packedSample.a<0 ? 1. : 0.;
+        float back=saturate(dot(-N,sunDir));
+        // The broad transmitted sky term remains in shade. The forward
+        // scattering lobe follows actual sun visibility through the canopy.
+        hdrColor+=leaf*baseColor*back*(.12+.34*shadowSignal*pow(saturate(dot(-V,sunDir)),5.));
+        // Broad sky fill preserves colour where probe visibility is very low.
+        hdrColor+=baseColor*(1.-metallic)*ao*float3(.031,.041,.055)*(.42+.58*saturate(N.y));
+        // Warm diffuse return from sunlit paving on vertical facades.
+        float groundBounce=(1.-saturate(N.y))*(1.-smoothstep(1.,6.,worldPos.y));
+        hdrColor+=baseColor*ao*(1.-metallic)*float3(.042,.032,.023)*groundBounce;
+        float coat=metallic*smoothstep(.56,.9,1.-roughness);
+        if(coat>.01)
+            hdrColor+=coat*evaluateDirectBRDF(N,V,sunDir,lighting.light.lightColorAndNormalBias.rgb,
+                         float3(.04),1.,.16)*shadowSignal*.26;
+        hdrColor=bistroAerial(hdrColor,worldPos);
+    }
+#endif
     // Term isolation views: 9 = direct + shadows, 10 = indirect (GI). Lets a dark patch be
     // attributed to the shadowed direct term or to the reconstructed indirect term.
     if(rtgiEnabled())
@@ -1640,6 +1823,10 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     }
 
 #endif
+#ifdef HMOBILE_CINEMATIC
+    // Preserve smooth penumbrae and fog through the FP16 temporal input.
+    return float4(max(hdrColor, 0.0), shadowSignal);
+#else
     // Quantize in log2 space so each step is *relative* (2^(1/32) ~ 2.2%).
     // A linear floor() snapped every channel independently, which turned a dim
     // GI contribution such as (0.04, 0.02, 0.018) into the saturated
@@ -1655,6 +1842,7 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
         hdrStabilityLevels);
 
     return float4(stableHdrColor, shadowSignal);
+#endif
 }
 
 #ifdef HMOBILE_APPLE_TILE
@@ -1878,6 +2066,10 @@ float4 fragmentBloomUpsampleMain(VSOutput input) : SV_Target
     return float4(current + lower.rgb, lower.a);
 }
 
+#ifdef HMOBILE_CINEMATIC
+#include "hmobile_quality_screen.h"
+#endif
+
 [shader("fragment")]
 float4 fragmentFinalColorMain(VSOutput input) : SV_Target
 {
@@ -1889,6 +2081,9 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
     }
 
     float3 hdrColor = getBindlessTexture(selectTemporalSceneColorIndex()).Sample(input.uv).rgb;
+#ifdef HMOBILE_CINEMATIC
+    hdrColor = qualityComposite(input.uv,hdrColor);
+#endif
 #ifdef MGIP_TILE_POST
     if(lighting.light.indirectLightingLifecycleInfo.x > 0.5)
         hdrColor *= lerp(1.0, saturate(getBindlessTexture(kAOTextureIndex).SampleLevel(input.uv,0).r), 0.55);
@@ -1922,16 +2117,27 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
     // tuned downstream of AgX to compensate for the double transform, and with one transform they
     // have nothing left to compensate.
     color = applyColorGrade(color, input.uv);
+#ifdef HMOBILE_CINEMATIC
+    // Fixed, achromatic sub-code dither on the final display grid only.
+    float noise = frac(52.9829189 * frac(dot(floor(input.position.xy), float2(.06711056, .00583715))));
+    return float4(floor(saturate(color) * 255.0 + noise) / 255.0, 1.0);
+#else
     // Move the UNORM midpoint by 0.001 code values, beyond the measured driver
     // rounding delta but far below a visible 8-bit quantization step.
     const vec3 stableDisplayColor =
         floor(saturate(color) * 255.0 + 0.499) * (1.0 / 255.0);
     return float4(stableDisplayColor, 1.0);
+#endif
 }
 
 [shader("fragment")]
 float4 fragmentVelocityMain(VSOutput input) : SV_Target
 {
+#ifdef HMOBILE_CINEMATIC
+    float2 actor=combinedTextureLoad(getBindlessTexture(kGBufferPackedNormalMaterialIndex),int3(int2(input.position.xy),0)).ba;
+    if(actor.x>3.5) return float4((actor.x-5.)/16.,actor.y,0.,1.);
+    if(actor.x>1.) return float4((actor.x-2.)/16.,actor.y,0.,1.);
+#endif
 #ifdef HMOBILE_APPLE_TILE
     float depthSample = combinedTextureLoad(getBindlessTexture(kGBufferDepthIndex), int3(int2(input.position.xy), 0)).r;
 #else

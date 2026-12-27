@@ -73,11 +73,39 @@ namespace demo
 	private:
 #ifdef HMOBILE_APPLE_TILE
 		TileDeferredFeature tile;
+#ifdef HMOBILE_CINEMATIC
+        struct ReflectionPass final : ComputePassNode
+        {
+            const FlaxDDGIPass* probes{};
+            const char* getName() const override { return "BistroRTReflection"; }
+            bool staticDependencies() const noexcept override { return true; }
+            HandleSlice<PassResourceDependency> getDependencies() const override
+            {
+                using namespace rhi;
+                static const std::array deps{
+                    PassResourceDependency::texture(kPassSceneDepthHandle,demo::ResourceAccess::read,
+                        StageFlags::compute,HazardFlags::textureWrites,ResourceState::ShaderRead).required(),
+                    PassResourceDependency::texture(kPassGBuffer0Handle,demo::ResourceAccess::read,
+                        StageFlags::compute,HazardFlags::textureWrites,ResourceState::ShaderRead).required(),
+                    PassResourceDependency::texture(kPassGBuffer1Handle,demo::ResourceAccess::read,
+                        StageFlags::compute,HazardFlags::textureWrites,ResourceState::ShaderRead).required(),
+                    PassResourceDependency::texture(kPassSceneColorHdrHandle,demo::ResourceAccess::readWrite,
+                        StageFlags::compute,HazardFlags::textureWrites,ResourceState::General).required()
+                };
+                return {deps.data(),uint32_t(deps.size())};
+            }
+            void execute(const PassContext& c) const override { probes->reflectScene(c); }
+        } reflections;
+#endif
 		void tiled(PassExecutor& graph)
 		{
 			tile.schedule(graph, m_surfaceFeature.localSurface(), m_lightingFeature.localRead());
 			m_surfaceFeature.scheduleVelocity(graph);
 			m_surfaceFeature.scheduleForward(graph);
+#ifdef HMOBILE_CINEMATIC
+            reflections.probes=m_radianceCacheFeature.flaxDDGIPass.get();
+            if (reflections.probes) graph.addPass(reflections);
+#endif
 			m_reconstructionFeature.scheduleTemporal(graph);
 			m_postProcessFeature.scheduleBloom(graph);
 			m_postProcessFeature.scheduleComposite(graph);

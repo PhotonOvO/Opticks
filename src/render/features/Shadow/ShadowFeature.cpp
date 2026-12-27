@@ -32,7 +32,11 @@ namespace demo
 #else
                 .cascadeCount = 4,
 #endif
-				.cascadeResolution = 1024,
+				#ifdef HMOBILE_CINEMATIC
+                .cascadeResolution = 4096,
+#else
+                .cascadeResolution = 1024,
+#endif
 				.shadowFormat = rhi::TextureFormat::d32Sfloat,
 				.projectionConvention = clipspace::getProjectionConvention(
 					toClipSpaceBackend(renderer.submission.getRHIDevice().getBackendInfo().type)),

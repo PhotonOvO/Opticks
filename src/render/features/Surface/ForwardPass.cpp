@@ -21,7 +21,11 @@ namespace demo
 
 	PassNode::HandleSlice<PassResourceDependency> ForwardPass::getDependencies() const
 	{
-		static const std::array<PassResourceDependency, 2> dependencies = {
+		static const std::array dependencies = {
+#ifdef HMOBILE_CINEMATIC
+            PassResourceDependency::texture(kPassGBuffer1Handle, ResourceAccess::readWrite,
+                rhi::StageFlags::rasterColorOut,rhi::HazardFlags::textureWrites,rhi::ResourceState::ColorAttachment).required(),
+#endif
 			PassResourceDependency::texture(kPassSceneColorHdrHandle, ResourceAccess::readWrite,
 			                                rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
 			                                rhi::ResourceState::ColorAttachment).required(),
@@ -80,7 +84,11 @@ namespace demo
 			.loadOp = rhi::LoadOp::load,
 			.storeOp = rhi::StoreOp::store,
 		};
-		const rhi::DepthTargetDesc depthTarget{
+#ifdef HMOBILE_CINEMATIC
+        std::array colors{colorTarget,colorTarget};
+        colors[1].view=frameTargets->surface.gbufferViews[1];
+#endif
+        const rhi::DepthTargetDesc depthTarget{
 			.texture = {},
 			.view = frameTargets->surface.sceneDepthView,
 			.state = rhi::ResourceState::DepthStencilReadOnly,
@@ -176,7 +184,11 @@ namespace demo
 
 		const rhi::RenderPassDesc passDesc{
 			.renderArea = {{0, 0}, renderExtent},
-			.colorTargets = std::span{&colorTarget, 1},
+#ifdef HMOBILE_CINEMATIC
+            .colorTargets = colors,
+#else
+            .colorTargets = std::span{&colorTarget, 1},
+#endif
 			.depthTarget = &depthTarget,
 		};
 		rhi::RenderEncoder* enc = context.commandBuffer->beginRenderPass(passDesc);

@@ -97,13 +97,10 @@ void MetalFXTemporalUpscaler::resize(uint32_t inputWidth, uint32_t inputHeight,
   m_scaler->setDepthReversed(depthReversed);
   m_scaler->setInputContentWidth(inputWidth);
   m_scaler->setInputContentHeight(inputHeight);
-  // The engine velocity texture stores (currentUv - previousUv) in framebuffer UV
-  // (Y-down). To reproduce the validated RTRDemo MetalFX pixel motion (NDC
-  // prev-cur delta scaled by +0.5*extent), the equivalent UV scale is (-W, +H):
-  // X negates, Y keeps sign because the NDC Y-up -> framebuffer Y-down flip is
-  // already absorbed by the UV velocity's Y direction.
+  // Velocity is current minus previous in framebuffer UV (Y down).
+  // MetalFX wants current-to-previous pixel offsets on both axes.
   m_scaler->setMotionVectorScaleX(-static_cast<float>(inputWidth));
-  m_scaler->setMotionVectorScaleY(static_cast<float>(inputHeight));
+  m_scaler->setMotionVectorScaleY(-static_cast<float>(inputHeight));
 
   m_inputWidth = inputWidth;
   m_inputHeight = inputHeight;
@@ -137,7 +134,7 @@ bool MetalFXTemporalUpscaler::setContentExtent(uint32_t width, uint32_t height)
   m_scaler->setInputContentWidth(width);
   m_scaler->setInputContentHeight(height);
   m_scaler->setMotionVectorScaleX(-float(width));
-  m_scaler->setMotionVectorScaleY(float(height));
+  m_scaler->setMotionVectorScaleY(-float(height));
   return true;
 }
 

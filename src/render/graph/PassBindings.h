@@ -78,6 +78,7 @@ namespace demo
 		// history) are read-only substitutes so fullscreen passes that write those
 		// targets can legally bind LSetTextures.
 		rhi::ArgumentTableHandle lightingOpaqueInputArgumentTable{};
+        rhi::ArgumentTableHandle velocityInputArgumentTable{};
 
 		// Render (offscreen scene) extent and display (swapchain / export)
 		// extent for this frame. They differ whenever upscaling is active.
@@ -161,6 +162,12 @@ namespace demo
 		rhi::PipelineHandle alphaTestPipeline{};
 		rhi::PipelineHandle opaqueMDIPipeline{};
 		rhi::PipelineHandle alphaTestMDIPipeline{};
+#ifdef HMOBILE_CINEMATIC
+		// Zero classifiedCount leaves the full raw stream available.
+		uint32_t classifiedCount{};
+		uint32_t opaqueCapacity{};
+		uint32_t alphaCapacity{};
+#endif
 	};
 
 	// Explicit per-frame binding view consumed by ForwardPass for

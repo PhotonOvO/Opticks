@@ -36,6 +36,7 @@ public:
   [[nodiscard]] bool needsRebuild() const override;
   void rebuild() override;
   [[nodiscard]] AcquireResult acquireNextImage() override;
+  bool trySetPresentSource(TextureHandle source) override;
   void encodePresent(CommandBuffer& commandBuffer) override;
   [[nodiscard]] PresentResult present() override;
   [[nodiscard]] TextureHandle currentTexture() const override;
@@ -76,6 +77,7 @@ private:
   MetalQueue* m_queue{nullptr};
   MetalSurface* m_surface{nullptr};
   CA::MetalLayer* m_layer{nullptr};
+  TextureHandle m_presentSource{};
   CA::MetalDrawable* m_currentDrawable{nullptr};
   std::vector<ImageResource> m_images;
   uint32_t m_frameImageIndex{0};

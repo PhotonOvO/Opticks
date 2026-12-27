@@ -1,6 +1,9 @@
 // Shadow pass shader: renders a directional shadow map with alpha-cutout support
 
 #include "shader_io.h"
+#ifdef HMOBILE_CINEMATIC
+#include "hmobile_grove.h"
+#endif
 
 struct VertexInput
 {
@@ -163,6 +166,11 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 
     VertexOutputMdi output;
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
+#ifdef HMOBILE_CINEMATIC
+    if(camera.cameraPosition.x==1. && grovePlant(mdiDraw.alphaMode,mdiDraw.alphaCutoff))
+        worldPos.xyz+=groveWind(worldPos.xyz,input.position.y,input.texCoord,
+                                mdiDraw.alphaCutoff,camera.shadowConstantBias);
+#endif
     float3 worldNormal = transformShadowNormal(mdiDraw.modelMatrix, input.normal);
     worldPos.xyz = applyShadowCasterNormalOffset(worldPos.xyz, worldNormal);
     output.position = mul(camera.viewProjection, worldPos);

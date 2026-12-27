@@ -53,6 +53,8 @@ namespace demo
 		uint64_t rtInstanceBytes{};
 		bool metalFXWritten{};
 		bool probeTraceEncoded{};
+        float meteredExposure{};
+        bool reflectionsEncoded{};
 	};
 
 	class IRenderer

@@ -204,6 +204,15 @@ namespace demo
             LOGI("Local reflection probe %ux%u mips=%u",probe.width,probe.height,probe.mipLevels);
         }
 #endif
+#ifdef HMOBILE_CINEMATIC
+        constexpr const char* names[] = {"street0.ktx2", "street1.ktx2", "local_depth.ktx2"};
+        for (unsigned i=0; i<3; ++i) {
+            Ktx2Loader::Ktx2Texture baked{};
+            if (!loader.load(path.parent_path()/names[i],baked) || baked.format != rhi::TextureFormat::rgba16Sfloat ||
+                !uploadPanorama(baked,names[i],m_lightingFeature.bistroImages[i],m_lightingFeature.bistroViews[i]))
+                throw std::runtime_error("Missing Bistro quality lighting");
+        }
+#endif
 		m_lightingFeature.iblEnvironmentFormat = texture.format;
 		m_lightingFeature.iblEnvironmentExtent = {texture.width, texture.height};
 		m_lightingFeature.iblEnvironmentMipCount = std::max(1u, texture.mipLevels);
@@ -243,6 +252,16 @@ namespace demo
 	void LightingSetup::shutdownIBLResources()
 	{
 		m_lightingFeature.iblResources.deinit();
+#ifdef HMOBILE_CINEMATIC
+        for (auto& view : m_lightingFeature.bistroViews) {
+            if (!view.isNull()) m_submission.getRHIDevice().destroyTextureView(view);
+            view = {};
+        }
+        for (auto& image : m_lightingFeature.bistroImages) {
+            if (!image.isNull()) m_submission.getRHIDevice().destroyTexture(image);
+            image = {};
+        }
+#endif
         if(!m_lightingFeature.localProbeView.isNull())
             m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.localProbeView);
         if(!m_lightingFeature.localProbeImage.isNull())

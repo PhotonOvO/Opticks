@@ -70,6 +70,17 @@ namespace demo
 			rhi::BufferHandle depthMdiDrawDataBufferRHI{};
 			rhi::BufferHandle shadowCullingDrawDataBufferRHI{};
 			uint32_t shadowCullingMeshCapacity{0};
+			// Per-slot copies survive until either the source or the allocation changes.
+			struct ShadowUpload
+			{
+				uint64_t version{};
+				const ShadowPackedMesh* meshes{};
+				const MeshHandle* handles{};
+				uint32_t count{};
+				uint32_t handleCount{};
+				rhi::BufferHandle vertices{}, indices{};
+				bool operator==(const ShadowUpload&) const = default;
+			} shadowUpload{};
 			uint32_t mdiDrawCapacity{0};
 			uint32_t gbufferMdiDrawCapacity{0};
 			uint32_t depthMdiDrawCapacity{0};

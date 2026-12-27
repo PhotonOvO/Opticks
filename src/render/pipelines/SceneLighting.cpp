@@ -245,7 +245,10 @@ namespace demo
         lightingUniforms.light.iblDebugInfo =
 			glm::vec4(static_cast<float>(params.debugOptions.iblDebugMode),
 			          m_lightingFeature.iblResources.isSplitSumReady() ? 1.0f : 0.0f, 0.0f, 0.0f);
-		// indirectLightingLifecycleInfo.x: AO active (RTAO if active, else GTAO if RTGI is off & pipelines ready).
+#ifdef HMOBILE_CINEMATIC
+        lightingUniforms.light.iblDebugInfo.z = float(params.debugOptions.bistroReflectionMode);
+#endif
+        // indirectLightingLifecycleInfo.x: AO active (RTAO if active, else GTAO if RTGI is off & pipelines ready).
 		// indirectLightingLifecycleInfo.y: SSR active (suppressed when RTGI reflections replace SSR).
 		// indirectLightingLifecycleInfo.z: RTGI debug view selector.
 		// indirectLightingLifecycleInfo.w: 2.B Stochastic RT Direct Lighting active (bypasses CSM + point-light loop).
@@ -268,7 +271,8 @@ namespace demo
 		const DDGIConfig& ddgiConfig = gi.getDDGIConfig();
 		if (gi.isFlaxStyleDDGIRequested())
 		{
-			const uint32_t sourceCount = static_cast<uint32_t>(std::min<size_t>(
+			// The lighting pass only needs the SDF emissive proxies here.
+			const uint32_t sourceCount = ddgiConfig.usesHardwareProbes() ? 0u : static_cast<uint32_t>(std::min<size_t>(
 				m_radianceCacheFeature.flaxRadianceSources.size(), static_cast<size_t>(shaderio::LFlaxDDGIMaxRadianceSources)));
 			lightingUniforms.light.ddgiFlaxRadianceSourceParams =
 				glm::uvec4(sourceCount, ddgiConfig.usesHardwareProbes() ? 1u : 0u, 0u, 0u);

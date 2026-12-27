@@ -316,6 +316,10 @@ namespace demo
 				                1,
 				                imageName.c_str());
 #if defined(MGIP_TILE_DEFERRED) || defined(HMOBILE_APPLE_TILE)
+#ifdef HMOBILE_CINEMATIC
+            if (c < 2) imageInfo.usage = gbufferTargetUsage | rhi::TextureUsageFlags::sampled;
+            else
+#endif
             imageInfo.memoryUsage = rhi::MemoryUsage::transientAttachment;
 #endif
 			m_resources.colorImages[c].image = createImage(imageInfo);
@@ -339,7 +343,11 @@ namespace demo
 		// Create HDR scene color and mobile bloom targets for the GPU-driven post chain.
 		{
 			m_resources.sceneColorHdrImage.image =
-				createImage(makeTextureDesc(kSceneColorHdrFormat, renderExtent, colorTargetUsage,
+				createImage(makeTextureDesc(kSceneColorHdrFormat, renderExtent, colorTargetUsage
+#ifdef HMOBILE_CINEMATIC
+                                        | rhi::TextureUsageFlags::storage
+#endif
+                                        ,
 				                            rhi::SampleCount::count1, 1, "RenderSceneColorHDR"));
 
 			m_resources.sceneColorHdrView = createView(m_resources.sceneColorHdrImage.image, kSceneColorHdrFormat,

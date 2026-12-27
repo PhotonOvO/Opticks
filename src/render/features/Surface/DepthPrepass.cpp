@@ -1,4 +1,7 @@
 #include "DepthPrepass.h"
+#ifdef HMOBILE_CINEMATIC
+#include "GrassRaster.h"
+#endif
 
 #include "../../resources/ArgumentTables.h"
 #include "../../draw/DrawStreamRecorder.h"
@@ -92,6 +95,16 @@ namespace demo
 		rhi::ArgumentTableHandle drawTable{};
 		rhi::DrawIndirectCountDesc opaqueDraw{};
 		rhi::DrawIndirectCountDesc alphaDraw{};
+#ifdef HMOBILE_CINEMATIC
+        const bool subset = context.cameraAllocValid && m_bindings.device && !context.params->staticOccluders.empty();
+        if (subset)
+        {
+            if (!m_staticDepth || !m_staticDepth->matches(context, view.sceneTopologyVersion))
+                m_staticDepth = std::make_shared<StaticOccluders>(*m_bindings.device, m_bindings.depthFormat,
+                                                                 context, view.sceneTopologyVersion);
+        }
+        else
+#endif
 		if (context.cameraAllocValid
 #ifdef HMOBILE_APPLE_TILE
             // Tile GBuffer clears and rewrites depth. Only Hi-Z needs bootstrap geometry.
@@ -224,6 +237,9 @@ namespace demo
 			0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f
 		});
 		enc->setScissor(rhi::Rect2D{{0, 0}, extent});
+#ifdef HMOBILE_CINEMATIC
+        if (subset) m_staticDepth->draw(context, *enc);
+#endif
 		if (drawReady)
 		{
 			enc->setPipeline(view.opaqueMDIPipeline);

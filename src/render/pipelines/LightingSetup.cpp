@@ -605,6 +605,11 @@ namespace demo
 		// FlaxGI binds its published atlases at slots 23-25.
 		texViews[kLightPassDDGIIrradianceIndex] = fallbackColor;
 		texViews[kLightPassDDGIDepthIndex] = fallbackColor;
+#ifdef HMOBILE_CINEMATIC
+        texViews[kLightPassSSRIndex] = viewOr(m_lightingFeature.bistroViews[0],fallbackColor);
+        texViews[kLightPassDDGIIrradianceIndex] = viewOr(m_lightingFeature.bistroViews[1],fallbackColor);
+        texViews[kLightPassDDGIDepthIndex] = viewOr(m_lightingFeature.bistroViews[2],fallbackColor);
+#endif
 		const rhi::TextureViewHandle flaxDataView = m_radianceCacheFeature.hasProbes() && flaxOutput.isValid()
 			? m_radianceCacheFeature.probeData() : rhi::TextureViewHandle{};
 		const rhi::TextureViewHandle flaxDistanceView = m_radianceCacheFeature.hasProbes() && flaxOutput.isValid()
@@ -725,6 +730,11 @@ namespace demo
 
 		// Composite never samples intermediate bloom attachments.
 		auto compositeWrites = writes;
+#ifdef HMOBILE_CINEMATIC
+        // Only the final composite samples the retained material attachments.
+        for (unsigned i=0; i<2; ++i)
+            compositeWrites[i].textureView = m_data.m_frameTargets.surface.gbufferViews[i];
+#endif
 #ifdef MGIP_TILE_DEFERRED
         compositeWrites[kLightPassAOIndex].textureView = viewOr(m_screenSpaceFeature.targets.aoDenoisedView, fallbackColor);
 #endif
@@ -812,7 +822,11 @@ namespace demo
 						write.textureView = fallbackColor;
 					}
 				}
-				m_deviceState.updateArgumentTable(m_postProcessFeature.bloomPrefilterArgumentTables[frameIndex], bloomWrites.data(),
+
+#ifdef HMOBILE_CINEMATIC
+                bloomWrites[1].textureView=m_data.m_frameTargets.surface.gbufferViews[1];
+#endif
+                m_deviceState.updateArgumentTable(m_postProcessFeature.bloomPrefilterArgumentTables[frameIndex], bloomWrites.data(),
 				                               static_cast<uint32_t>(bloomWrites.size()));
 			}
 		}

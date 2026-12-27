@@ -1,5 +1,6 @@
 #include "../renderer/IRenderer.h"
 #include "FrameOperations.h"
+#include "../../../shaders/visibility_sort_limits.h"
 #include "../gpu_scene/SceneUploadMath.h"
 #include "../../loader/GltfLoader.h"
 #include "../../core/ProfilerMarkers.h"
@@ -37,6 +38,10 @@ namespace demo
 
 		uint32_t computeBitonicSortPassCount(uint32_t visibleCount)
 		{
+#ifdef HMOBILE_APPLE_TILE
+			if (visibleCount <= HMOBILE_LOCAL_SORT_CAPACITY)
+				return visibleCount > 1u ? 1u : 0u;
+#endif
 			uint32_t passes = 0;
 			for (uint32_t width = 2; width <= std::max(visibleCount, 1u); width <<= 1u)
 			{
@@ -215,6 +220,9 @@ namespace demo
 		PassRecordingStats recordingStats{.slot = currentFrameIndex, .frameNumber = frameNumber};
 		m_submission.resetRecordingStats(currentFrameIndex, frameNumber);
 		const PassFrameData passFrame{
+            .posedVertices = params.posedVertices,
+            .grassTiles = params.grassTiles,
+            .staticOccluders = params.staticOccluders,
 			.cameraUniforms = params.cameraUniforms,
 			.lightSettings = params.lightSettings,
 			.sceneLights = params.sceneLights,
@@ -549,9 +557,9 @@ namespace demo
 				fgDesc.depth = m_sceneTargets.getSceneDepthImage();
 				fgDesc.motion = m_sceneTargets.getVelocityImage();
 				// Match MetalFXTemporalUpscaler: velocity is (currentUv - previousUv) in
-				// framebuffer UV (Y-down), so X negates and Y keeps +height.
+				// framebuffer UV (Y-down), so both scales are negative.
 				fgDesc.motionScaleX = -static_cast<float>(temporalExtent.width);
-				fgDesc.motionScaleY = static_cast<float>(temporalExtent.height);
+				fgDesc.motionScaleY = -static_cast<float>(temporalExtent.height);
 				fgDesc.jitterX = -m_reconstructionFeature.history.frame.currentTAAJitterUv.x * static_cast<float>(temporalExtent.width);
 				// Match MetalFXTemporalUpscale's jitter sign convention:
 				// projection[2][0/1] += jitterNdc shifts NDC by -jitterNdc -> fb X shift is

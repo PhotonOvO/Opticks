@@ -80,7 +80,11 @@ namespace demo
 		PipelineHandle clusteredLightCullingPipeline{};
 		std::vector<shaderio::LightData> pointLights;
 		std::vector<shaderio::LightData> spotLights;
-		rhi::TextureHandle localProbeImage{};
+#ifdef HMOBILE_CINEMATIC
+        std::array<rhi::TextureHandle,3> bistroImages{};
+        std::array<rhi::TextureViewHandle,3> bistroViews{};
+#endif
+        rhi::TextureHandle localProbeImage{};
         rhi::TextureViewHandle localProbeView{};
         uint32_t localProbeMips{};
         rhi::TextureHandle iblEnvironmentImage{};

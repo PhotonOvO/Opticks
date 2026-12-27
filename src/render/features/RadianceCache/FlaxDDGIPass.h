@@ -97,6 +97,11 @@ public:
   [[nodiscard]] const char* getName() const override { return "FlaxDDGIPass"; }
   [[nodiscard]] HandleSlice<PassResourceDependency> getDependencies() const override;
   void execute(const PassContext& context) const override;
+#ifdef HMOBILE_CINEMATIC
+  void reflectScene(const PassContext& context) const;
+  float meteredExposure() const { return m_exposure; }
+  bool reflected() const { return m_reflected; }
+#endif
 
   // Call after FlaxDDGIResources are initialized (once, from the frame owner).
   void initResources(rhi::Device& device, uint32_t frameCount);
@@ -133,7 +138,12 @@ public:
   }
   [[nodiscard]] FlaxGIDebugSnapshot getDebugSnapshot() const { return m_debugSnapshot; }
   [[nodiscard]] bool hardwareTraceEncoded() const noexcept { return m_debugSnapshot.hardwareTraceEncoded; }
-  void clearTraceMarker() noexcept { m_debugSnapshot.hardwareTraceEncoded = false; }
+  void clearTraceMarker() noexcept {
+    m_debugSnapshot.hardwareTraceEncoded = false;
+#ifdef HMOBILE_CINEMATIC
+    m_reflected=false;
+#endif
+  }
   [[nodiscard]] FlaxGIDebugViewSet getDebugViewSet() const;
 
 private:
@@ -170,6 +180,17 @@ private:
   rhi::PipelineHandle m_initArgsPipeline{};
   rhi::PipelineHandle m_compactPipeline{};
   rhi::PipelineHandle m_traceRaysPipeline{};
+#ifdef HMOBILE_CINEMATIC
+  mutable uint32_t m_poseOffset{};
+  mutable float m_exposure{};
+  mutable bool m_reflected{};
+  mutable std::vector<rhi::BufferHandle> m_histograms;
+  mutable std::vector<uint8_t> m_histogramPending;
+  rhi::PipelineHandle m_reflectionPipeline{}, m_resolvePipeline{};
+  mutable std::vector<size_t> m_scratchBytes;
+  mutable uint32_t m_previousSlot{~0u};
+  mutable rhi::Extent2D m_previousSize{};
+#endif
   rhi::PipelineHandle m_traceRaysRTPipeline{};
   rhi::PipelineHandle m_traceRaysMatchPipeline{};
   rhi::PipelineHandle m_distancePipeline{};
@@ -221,7 +242,7 @@ private:
 	[[nodiscard]] FlaxGISpatialSnapshot captureSpatialSnapshot() const;
 	void writeFlaxDDGIDataToBuffer(
 		uint32_t frameIndex, const FlaxGISpatialSnapshot& spatialSnapshot,
-		const std::array<uint32_t, FlaxDDGIResources::kMaxCascades>& cascadeBudgets) const;
+		const std::array<uint32_t, FlaxDDGIResources::kMaxCascades>& cascadeBudgets, uint32_t traceStride) const;
 	[[nodiscard]] bool plansFullOutputUpdate(const DebugPassOptions& debugOptions,
 	                                         uint64_t temporalFrameCounter) const;
 	[[nodiscard]] bool hasPendingReset(const DebugPassOptions& debugOptions) const;

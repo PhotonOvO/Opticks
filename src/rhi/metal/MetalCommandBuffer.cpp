@@ -5,6 +5,7 @@
 #include "MetalCommon.h"
 #include "MetalMscDescriptorBridge.h"
 #include "MetalQueue.h"
+#include "MetalPresentationObserver.h"
 
 #include "../RHIDebugCounters.h"
 
@@ -2191,6 +2192,8 @@ void MetalCommandBuffer::encodeDrawablePresent(
 
   m_commandBuffer->useResidencySet(compositionResidencySet);
   m_commandBuffer->useResidencySet(drawableResidencySet);
+  if (compositionObserver)
+    compositionObserver(m_commandBuffer, source->nativeTexture);
   MTL4::ComputeCommandEncoder* encoder = m_commandBuffer->computeCommandEncoder();
   require(encoder != nullptr, "Metal drawable copy failed to create an encoder");
   encoder->setLabel(nsString("Metal4 drawable compute copy"));
@@ -2682,12 +2685,44 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
     if(!skipTextureRetain)
       newlyRetainedTables.insert(tableVersionKey);
 
+    // Layout creation stores successive array elements together. Verify the
+    // keys as we go so sparse or reordered layouts still use indexed lookup.
+    const MetalArgumentValue* next = nullptr;
+    const MetalArgumentValue* end = table->values.empty() ? nullptr : &table->values.back() + 1;
+    const bool nestedTexture =
+      placement.nestedArgumentIndex != kInvalidMetalBinding &&
+      (placement.type == ArgumentType::sampledTexture ||
+       placement.type == ArgumentType::storageTexture);
+    const bool nestedSampler =
+      placement.nestedArgumentIndex != kInvalidMetalBinding &&
+      placement.type == ArgumentType::sampler;
+
+    // Limit stack space and leave holes in partially populated tables untouched.
+    constexpr uint32_t batchSize = 64;
+    const MTL::Texture* textures[batchSize];
+    const MTL::SamplerState* samplers[batchSize];
+    uint32_t pending = 0;
+    auto flush = [&](uint32_t after) {
+      if(pending == 0)
+        return;
+      const NS::Range range = NS::Range::Make(placement.nestedArgumentIndex + (after - pending), pending);
+      if(nestedTexture)
+        nestedEncoder->setTextures(textures, range);
+      else
+        nestedEncoder->setSamplerStates(samplers, range);
+      pending = 0;
+    };
     for(uint32_t element = 0; element < placement.arrayCount; ++element)
     {
       const MetalArgumentValue* value =
-        findArgumentValue(*table, placement.binding, element);
+        next && next != end && next->binding == placement.binding && next->arrayElement == element
+          ? next : findArgumentValue(*table, placement.binding, element);
+      next = value ? value + 1 : nullptr;
       if(value == nullptr || !value->written)
+      {
+        flush(element);
         continue;
+      }
       if(value->type != placement.type)
         throw std::runtime_error("Metal argument table contains a mismatched binding type");
 
@@ -2727,10 +2762,6 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
         retainNative(asObject(buffer->nativeBuffer));
       }
 
-      const bool nestedTexture =
-        placement.nestedArgumentIndex != kInvalidMetalBinding &&
-        (placement.type == ArgumentType::sampledTexture ||
-         placement.type == ArgumentType::storageTexture);
       if(placement.textureIndex != kInvalidMetalBinding || nestedTexture)
       {
         const MetalTextureViewRecord* view =
@@ -2744,9 +2775,7 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
           throw std::runtime_error("Metal texture view has no GPU resource ID");
         if(nestedTexture)
         {
-          nestedEncoder->setTexture(
-            view->nativeTextureView,
-            placement.nestedArgumentIndex + element);
+          textures[pending++] = view->nativeTextureView;
         }
         else
         {
@@ -2765,9 +2794,6 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
           retainNative(asObject(view->nativeTextureView));
       }
 
-      const bool nestedSampler =
-        placement.nestedArgumentIndex != kInvalidMetalBinding &&
-        placement.type == ArgumentType::sampler;
       if(placement.samplerIndex != kInvalidMetalBinding || nestedSampler)
       {
         const MetalSamplerRecord* sampler = resources().tryGetSampler(value->sampler);
@@ -2775,9 +2801,7 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
           throw std::runtime_error("Metal argument table references a stale sampler");
         if(nestedSampler)
         {
-          nestedEncoder->setSamplerState(
-            sampler->nativeSampler,
-            placement.nestedArgumentIndex + element);
+          samplers[pending++] = sampler->nativeSampler;
         }
         else
         {
@@ -2787,7 +2811,10 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
         if(!skipTextureRetain)
           retainNative(asObject(sampler->nativeSampler));
       }
+      if(pending == batchSize)
+        flush(element + 1);
     }
+    flush(placement.arrayCount);
   }
   m_retainedTableVersions.insert(newlyRetainedTables.begin(), newlyRetainedTables.end());
 

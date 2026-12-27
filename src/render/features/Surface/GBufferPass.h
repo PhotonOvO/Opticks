@@ -10,11 +10,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 
 namespace demo
 {
 	struct MeshRecord;
+    class GrassRaster;
 
 
 	class GBufferPass : public LocalSurfacePhase
@@ -32,6 +34,10 @@ namespace demo
 		struct Bindings
 		{
 			bool localReadSupported{};
+#ifdef HMOBILE_CINEMATIC
+            rhi::Device* device{};
+            std::function<std::array<rhi::TextureFormat,5>()> grassFormats;
+#endif
 #ifdef DEMO_HAS_TVB2
             std::function<bool(TVB2Target&, std::vector<TVB2Instance>&)> collectTVB2;
 #endif
@@ -57,6 +63,9 @@ namespace demo
 		mutable DrawStreamWriter m_directStream;
 		mutable std::vector<const MeshRecord*> m_directMeshes;
 		Bindings m_bindings{};
+#ifdef HMOBILE_CINEMATIC
+        mutable std::vector<std::shared_ptr<GrassRaster>> m_grass;
+#endif
 #ifdef DEMO_HAS_TVB2
         mutable std::vector<std::unique_ptr<TVB2Surface>> m_tvbSlots;
         TVB2Surface* prepareTVB2(const PassContext&) const;

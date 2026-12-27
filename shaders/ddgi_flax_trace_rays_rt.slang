@@ -1,6 +1,7 @@
 // Metal inline ray queries for the Flax irradiance and visibility atlases.
 // The hit normal, UV and material use the same GPU scene as screen-space RTGI.
 #include "shader_io.h"
+#include "ddgi_rt_light_grid.h"
 #include "flax_ddgi_common.slang"
 #include "rt_common.slang"
 
@@ -16,6 +17,7 @@ ByteAddressBuffer vertices DEMO_REGISTER(t12);
 ByteAddressBuffer indices DEMO_REGISTER(t13);
 StructuredBuffer<RTMaterialData> materials DEMO_REGISTER(t14);
 Texture2D<float4> textures[kRTBindlessMaterialTextureCapacity] DEMO_REGISTER(t16);
+StructuredBuffer<uint4> lightGrid DEMO_REGISTER(t528);
 SamplerState linearSampler DEMO_REGISTER(s0);
 RWStructuredBuffer<uint> activeProbes DEMO_REGISTER(u0);
 RWTexture2D<float4> probesTrace DEMO_REGISTER(u1);
@@ -26,6 +28,9 @@ struct FlaxDDGICascadePush
     uint cascadeIndex;
     uint textureCount;
     uint multiBounce;
+#ifdef HMOBILE_REFLECTION
+    uint actorInstance;
+#endif
 };
 [[vk::push_constant]] ConstantBuffer<FlaxDDGICascadePush> cascadePush;
 static const float kFlaxDDGITwoPi = 6.28318530718f;
@@ -76,49 +81,64 @@ float2 flaxDirectionToEquirectUV(float3 direction)
     return float2(u, 1.0f - v);
 }
 
-float3 evaluateFlaxRadianceSources(float3 hitPosition, float3 hitNormal,
-                                   float shadowBias)
+// Bins conservatively bound each light, so crossing a cell face can
+// only add/remove candidates whose physical contribution is already zero.
+float3 evaluateFlaxRadianceSources(float3 hitPosition, float3 hitNormal, float shadowBias)
 {
-    float3 incomingRadiance = float3(0, 0, 0);
-    uint sourceCount = min(ddgi.radianceSourceParams.x,
-                           uint(LFlaxDDGIMaxRadianceSources));
-    for (uint sourceIndex = 0; sourceIndex < sourceCount; ++sourceIndex)
+    uint count = ddgi.radianceSourceParams.z;
+    if (count == 0) return float3(0);
+    float3 cell = (hitPosition - asfloat(lightGrid[0].xyz)) * asfloat(lightGrid[1].xyz);
+    if (any(cell < 0.) || any(cell >= float(DDGI_AXIS_BINS))) return float3(0);
+    uint3 bin = uint3(cell);
+    float3 incoming = float3(0);
+    for (uint group = 0; group < (count + 127u) / 128u; ++group)
     {
-        FlaxDDGIRadianceSource source = ddgi.radianceSources[sourceIndex];
-        uint sourceType = uint(source.colorAndType.w + 0.5f);
-
-        float3 toLight = source.positionAndRange.xyz - hitPosition;
-        float distanceToLight = length(toLight);
-        float sourceRange = max(source.positionAndRange.w, 0.001f);
-        if (distanceToLight >= sourceRange)
-            continue;
-
-        float3 lightDirection = toLight / max(distanceToLight, 0.001f);
-        float attenuation = flaxWindowedInverseSquare(distanceToLight, sourceRange);
-
-        if (sourceType == LFlaxRadianceSourceSpot)
+        uint base = 2u + group * (3u * DDGI_AXIS_BINS);
+        uint4 mask = lightGrid[base + bin.x] &
+                     lightGrid[base + DDGI_AXIS_BINS + bin.y] &
+                     lightGrid[base + 2u * DDGI_AXIS_BINS + bin.z];
+        // Ascending source order also keeps accumulation stable across bins.
+        [loop] for (uint word = 0; word < 4u; ++word)
         {
-            float coneCos = dot(-lightDirection, normalize(source.directionAndCone.xyz));
-            float outerCos = source.directionAndCone.w;
-            attenuation *= smoothstep(outerCos, min(outerCos + 0.08f, 1.0f), coneCos);
+            uint bits = mask[word];
+            while (bits != 0u)
+            {
+                uint index = 128u * group + 32u * word + firstbitlow(bits);
+                bits &= bits - 1u;
+                uint row = DDGI_LIGHT_ROWS + 3u * index;
+                float4 source = asfloat(lightGrid[row]);
+                float3 delta = source.xyz - hitPosition;
+                float d2 = dot(delta, delta);
+                if (d2 >= source.w * source.w || d2 < 1.e-8 || dot(delta, hitNormal) <= 0.)
+                    continue;
+                float d = sqrt(d2);
+                float3 L = delta / d;
+                float4 color = asfloat(lightGrid[row + 1u]);
+                float attenuation = flaxWindowedInverseSquare(d, source.w);
+                if (color.w >= 0.)
+                {
+                    float4 cone = asfloat(lightGrid[row + 2u]);
+                    float cosine = dot(-L, cone.xyz);
+                    if (cosine <= cone.w) continue;
+                    attenuation *= smoothstep(cone.w, max(cone.w + 1.e-6, color.w), cosine);
+                }
+                if (visibleToLight(hitPosition, hitNormal, L, d - shadowBias, shadowBias))
+                    incoming += color.rgb * (attenuation * saturate(dot(hitNormal,L)));
+            }
         }
-
-        float nDotL = saturate(dot(hitNormal, lightDirection));
-        if (nDotL <= 0.0f || !visibleToLight(
-                hitPosition, hitNormal, lightDirection,
-                max(distanceToLight - shadowBias, 0.0f), shadowBias))
-            continue;
-        incomingRadiance += source.colorAndType.rgb * (attenuation * nDotL);
     }
-    return incomingRadiance;
+    return incoming;
 }
 
+#ifdef HMOBILE_REFLECTION
+#include "hmobile_reflection.h"
+#else
 [numthreads(kRayGroupSize, 1, 1)]
 void CS_TraceRays(uint3 groupId : SV_GroupID,
                   uint3 groupThreadId : SV_GroupThreadID)
 {
     uint updateSlot = groupId.x;
-    uint cascadeIndex = min(cascadePush.cascadeIndex, ddgi.probesCounts.w - 1u);
+    uint cascadeIndex = cascadePush.cascadeIndex;
     uint probeIndex;
     uint requiredState;
     if (!getProbeUpdateSelection(
@@ -165,7 +185,7 @@ void CS_TraceRays(uint3 groupId : SV_GroupID,
             bool isOpaque = uint(mat.alphaAndWorkflow.y + 0.5f) == 0u;
             if (isOpaque && !q.CommittedTriangleFrontFace())
             {
-                probesTrace[uint2(r, updateSlot)] = float4(0.0f, 0.0f, 0.0f, -max(t, 1.0e-4f));
+                probesTrace[uint2(r, updateSlot + cascadeIndex * ddgi.radianceSourceParams.w)] = float4(0.0f, 0.0f, 0.0f, -max(t, 1.0e-4f));
                 continue;
             }
             storedDistance = min(t, distanceLimit);
@@ -209,6 +229,8 @@ void CS_TraceRays(uint3 groupId : SV_GroupID,
                     flaxDirectionToEquirectUV(ray.Direction), 5.0f).rgb, 0) * ddgi.environmentParams.y
                 : ddgi.fallbackIrradiance.rgb / kFlaxDDGIPi;
         }
-        probesTrace[uint2(r, updateSlot)] = float4(radiance, storedDistance);
+        probesTrace[uint2(r, updateSlot + cascadeIndex * ddgi.radianceSourceParams.w)] = float4(radiance, storedDistance);
     }
 }
+
+#endif

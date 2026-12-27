@@ -43,6 +43,9 @@ public:
   virtual ~Swapchain() = default;
 
   virtual AcquireResult acquireNextImage()           = 0;
+  // Offer a complete, display-sized frame for this acquisition only. On success
+  // the source must stay valid until encodePresent and no overlay may follow.
+  virtual bool trySetPresentSource(TextureHandle /*source*/) { return false; }
   // Backends that require a final drawable copy can append it to the frame
   // command buffer before submission. Direct-present backends keep the no-op.
   virtual void          encodePresent(CommandBuffer& /*commandBuffer*/) {}

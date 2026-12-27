@@ -155,15 +155,20 @@ void FlaxDDGIResources::init(rhi::Device& device, const DDGIConfig& config,
   }
 
   // --- ActiveProbes: counters + disjoint flags and compact lists ---
-  m_activeProbes.resize(cascadeCount);
-  for (uint32_t c = 0; c < cascadeCount; ++c) {
+#ifdef HMOBILE_CINEMATIC
+  // Keep each list 256-byte aligned for the per-cascade buffer views.
+  m_activeStride = (4u + 4u * m_maxProbesPerCascade + 63u) & ~63u;
+#endif
+  m_activeProbes.resize(m_activeStride ? 1u : cascadeCount);
+  for (uint32_t c = 0; c < m_activeProbes.size(); ++c) {
     const uint32_t probeCount = probesPerCascade[c].x * probesPerCascade[c].y * probesPerCascade[c].z;
     rhi::BufferDesc desc{};
     // [0] active count, [1] priority count, [2] regular count,
     // [3] dynamically allocated update count; then priority/regular flag
     // arrays followed by priority/regular compact probe-index lists. Keeping
     // inputs and outputs disjoint makes parallel stable compaction race-free.
-    desc.size = static_cast<uint64_t>(4u + 4u * probeCount) * sizeof(uint32_t);
+    desc.size = m_activeStride ? activeOffset(cascadeCount)
+                               : static_cast<uint64_t>(4u + 4u * probeCount) * sizeof(uint32_t);
     desc.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::transferDst
                | rhi::BufferUsageFlags::transferSrc;
     desc.memoryUsage = rhi::MemoryUsage::gpuOnly;
@@ -222,6 +227,7 @@ void FlaxDDGIResources::deinit()
   m_probesDistance = {};
   m_probesDistanceHistory = {};
   m_activeProbes.clear();
+  m_activeStride = 0;
   m_updateProbesInitArgs = {};
   m_device = nullptr;
   m_cascadeCount = 0;
@@ -245,9 +251,13 @@ uint64_t FlaxDDGIResources::getTotalMemoryBytes() const
   total += static_cast<uint64_t>(m_distanceAtlasExtent.width)
          * m_distanceAtlasExtent.height * 4 * 2;
   // ActiveProbes per cascade
-  for (size_t c = 0; c < m_probesPerCascade.size(); ++c) {
-    const uint32_t n = m_probesPerCascade[c].x * m_probesPerCascade[c].y * m_probesPerCascade[c].z;
-    total += (static_cast<uint64_t>(4u) + 4u * n) * 4;
+  if (m_activeStride) {
+    total += activeOffset(m_cascadeCount);
+  } else {
+    for (const auto& counts : m_probesPerCascade) {
+      const uint32_t n = counts.x * counts.y * counts.z;
+      total += (static_cast<uint64_t>(4u) + 4u * n) * 4;
+    }
   }
   // InitArgs plus one shared slack counter.
   total += (static_cast<uint64_t>(m_cascadeCount)

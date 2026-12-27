@@ -6,6 +6,9 @@
 #include "SceneAssetResources.h"
 #include "../../loader/GltfLoader.h"
 #include "../../scene/SceneAsset.h"
+#if defined(HMOBILE_APPLE_TILE) && defined(HMOBILE_CINEMATIC)
+#include "../../scene/geometry/MeshletConverter.h"
+#endif
 #include "SceneUploadPlan.h"
 #include "../resources/MipmapGenerator.h"
 #include "../../loader/Ktx2Loader.h"
@@ -2065,6 +2068,54 @@ namespace demo
 				packedIndexData.push_back(vertexBase + sourceIndices[index]);
 			}
 
+#endif
+#if defined(HMOBILE_APPLE_TILE) && defined(HMOBILE_CINEMATIC)
+			// Shadow draws use the original mesh pool, not the visibility pass's
+			// reordered indices. Bound contiguous triangle runs in that pool so
+			// that each cascade can reject distant parts of large static meshes.
+			constexpr uint32_t runSize = 256u * 3u;
+			if (drawRecordIndex != UINT32_MAX && !mesh.dynamicShadowCaster && !mesh.skinned
+			    && mesh.indexCount >= 36000u && mesh.indexCount % 3u == 0u && boundsSphere.w >= 35.f
+			    && meshIndex < asset.meshletPayloads.size()
+			    && asset.meshletPayloads[meshIndex].meshletData.size() > sizeof(SceneMeshlet))
+			{
+				LOGI("[Mobile shadow] split mesh %zu, triangles %u, radius %.2f", meshIndex, mesh.indexCount / 3u, boundsSphere.w);
+				const auto* indices = asset.indexPayload.data() + indexByteOffset;
+				const auto* vertices = asset.vertexPayload.data() + vertexByteOffset;
+				for (uint32_t begin = 0; begin < mesh.indexCount; )
+				{
+					const uint32_t count = std::min(runSize, mesh.indexCount - begin);
+					glm::vec3 lo(std::numeric_limits<float>::max());
+					glm::vec3 hi(-lo);
+					for (uint32_t i = begin; i < begin + count; ++i)
+					{
+						uint32_t vertex;
+						std::memcpy(&vertex, indices + size_t(i) * sizeof(vertex), sizeof(vertex));
+						if (vertex >= mesh.vertexCount)
+							throw std::out_of_range("Shadow triangle index exceeds the source mesh");
+						glm::vec3 position;
+						std::memcpy(&position, vertices + size_t(vertex) * 48u, 3u * sizeof(float));
+						const glm::vec3 world(drawData.modelMatrix * glm::vec4(position, 1.f));
+						lo = glm::min(lo, world);
+						hi = glm::max(hi, world);
+					}
+					const glm::vec3 center = (lo + hi) * .5f;
+					// Cover the full wind displacement and normal bias, including
+					// the sphere-only path when no packed extent is available.
+					const float radius = glm::length(glm::max(hi - center, center - lo)) + .25f;
+					result.shadowPackedMeshes.push_back(ShadowPackedMesh{
+						.meshIndex = meshIndex,
+						.drawRecordIndex = drawRecordIndex,
+						.indexCount = count,
+						.firstIndex = firstIndex + begin,
+						.vertexOffset = vertexOffset,
+						.boundsSphere = glm::vec4(center, radius),
+						.drawData = drawData,
+					});
+					begin += count;
+				}
+				return;
+			}
 #endif
 			result.shadowPackedMeshes.push_back(ShadowPackedMesh{
 				.dynamicShadowCaster = mesh.dynamicShadowCaster || mesh.skinned,

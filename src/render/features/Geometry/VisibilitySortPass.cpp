@@ -1,4 +1,5 @@
 #include "VisibilitySortPass.h"
+#include "../../../../shaders/visibility_sort_limits.h"
 
 #include "../../resources/ArgumentTables.h"
 #include "../../resources/ShaderInterop.h"
@@ -57,27 +58,37 @@ namespace demo
 			return;
 		}
 
+		const auto dispatchStep = [&](uint32_t level, uint32_t levelMask, uint32_t groups)
+		{
+			const shaderio::BitonicSortPushConstants pushConstants{
+				.elementCount = sort.paddedElementCount,
+				.level = level,
+				.levelMask = levelMask,
+				.descending = 1u,
+			};
+			rhi::ComputeEncoder* enc = context.commandBuffer->beginComputePass();
+			enc->setPipeline(sort.pipelineHandle);
+			enc->setArgumentTable(0, sort.argumentTable);
+			enc->setRootConstants(kPrimaryRootConstantsSlot, std::as_bytes(std::span{&pushConstants, 1}));
+			enc->dispatch(rhi::DispatchDesc{groups, 1u, 1u});
+			context.commandBuffer->endEncoding();
+			// Same-pass barrier: each bitonic step reads the key/value data written
+			// by the previous dispatch; PassExecutor cannot model sub-dispatch phases.
+			context.commandBuffer->barrier(rhi::StageFlags::compute, rhi::StageFlags::compute,
+			                               rhi::HazardFlags::bufferWrites);
+		};
+#ifdef HMOBILE_APPLE_TILE
+		if (sort.paddedElementCount <= HMOBILE_LOCAL_SORT_CAPACITY)
+		{
+			dispatchStep(0u, 0u, 1u);
+			context.produced();
+			return;
+		}
+#endif
 		for (uint32_t level = 2u; level <= sort.paddedElementCount; level <<= 1u)
 		{
 			for (uint32_t levelMask = level >> 1u; levelMask > 0u; levelMask >>= 1u)
-			{
-				const shaderio::BitonicSortPushConstants pushConstants{
-					.elementCount = sort.paddedElementCount,
-					.level = level,
-					.levelMask = levelMask,
-					.descending = 1u,
-				};
-				rhi::ComputeEncoder* enc = context.commandBuffer->beginComputePass();
-				enc->setPipeline(sort.pipelineHandle);
-				enc->setArgumentTable(0, sort.argumentTable);
-				enc->setRootConstants(kPrimaryRootConstantsSlot, std::as_bytes(std::span{&pushConstants, 1}));
-				enc->dispatch(rhi::DispatchDesc{(sort.paddedElementCount + 63u) / 64u, 1u, 1u});
-				context.commandBuffer->endEncoding();
-				// Same-pass barrier: each bitonic step reads the key/value data written
-				// by the previous dispatch; PassExecutor cannot model sub-dispatch phases.
-				context.commandBuffer->barrier(rhi::StageFlags::compute, rhi::StageFlags::compute,
-				                               rhi::HazardFlags::bufferWrites);
-			}
+				dispatchStep(level, levelMask, (sort.paddedElementCount + 63u) / 64u);
 		}
 		context.produced();
 	}

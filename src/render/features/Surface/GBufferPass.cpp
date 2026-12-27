@@ -1,4 +1,7 @@
 #include "GBufferPass.h"
+#ifdef HMOBILE_CINEMATIC
+#include "GrassRaster.h"
+#endif
 #include "../../graph/RenderScope.h"
 
 #include "../../resources/ArgumentTables.h"
@@ -201,12 +204,23 @@ namespace demo
 					const uint64_t opaqueCommandOffset =
 						static_cast<uint64_t>(currentIndirectObjectCount) * indirectCommandStride;
 					const uint64_t alphaCommandOffset = opaqueCommandOffset * 2u;
+					// The shader still writes at N and 2N. Limit ICB preparation only
+					// when the scene classification covers the entire bound slot.
+					uint32_t opaqueLimit = currentIndirectObjectCount;
+					uint32_t alphaLimit = currentIndirectObjectCount;
+#ifdef HMOBILE_CINEMATIC
+					if (view.classifiedCount == currentIndirectObjectCount)
+					{
+						opaqueLimit = view.opaqueCapacity;
+						alphaLimit = view.alphaCapacity;
+					}
+#endif
 					opaqueDraw = rhi::DrawIndirectCountDesc{
 						.argsBuffer = indirectBuffer,
 						.argsOffset = opaqueCommandOffset,
 						.countBuffer = countBuffer,
 						.countBufferOffset = offsetof(shaderio::GPUCullDrawCounts, opaqueCount),
-						.maxDrawCount = currentIndirectObjectCount,
+						.maxDrawCount = opaqueLimit,
 						.stride = indirectCommandStride,
 					};
 					alphaDraw = rhi::DrawIndirectCountDesc{
@@ -214,7 +228,7 @@ namespace demo
 						.argsOffset = alphaCommandOffset,
 						.countBuffer = countBuffer,
 						.countBufferOffset = offsetof(shaderio::GPUCullDrawCounts, alphaTestCount),
-						.maxDrawCount = currentIndirectObjectCount,
+						.maxDrawCount = alphaLimit,
 						.stride = indirectCommandStride,
 					};
 					if (!resolveOpaque) context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
@@ -242,6 +256,9 @@ namespace demo
             colorTargets[3]=colorTargets[2];
             for(unsigned i=0;i<kPackedGBufferTargetCount;++i)
                 colorTargets[i].storeOp=rhi::StoreOp::dontCare;
+#ifdef HMOBILE_CINEMATIC
+            colorTargets[0].storeOp=colorTargets[1].storeOp=rhi::StoreOp::store;
+#endif
             colorTargets[3].view=frameTargets->surface.sceneColorHdrView;
 #ifdef HMOBILE_APPLE_TILE
             colorTargets[3].clearColor={0,0,0,0};
@@ -266,6 +283,19 @@ namespace demo
 #endif
         rhi::CapabilityReport support{};
         support.tileLocalRead = m_bindings.localReadSupported;
+#ifdef HMOBILE_CINEMATIC
+        GrassRaster* grass = nullptr;
+        if (next && !context.params->grassTiles.empty() && context.cameraAllocValid &&
+            (context.params->debugOptions.tileDrawMask & 1u))
+        {
+            if (m_grass.size() <= context.frameIndex) m_grass.resize(context.frameIndex + 1);
+            auto& slot = m_grass[context.frameIndex];
+            const auto formats = m_bindings.grassFormats();
+            if (!slot || !slot->fits(extent, formats))
+                slot = std::make_shared<GrassRaster>(*m_bindings.device, extent, formats);
+            if (slot->prepare(context, extent)) grass = slot.get();
+        }
+#endif
         RenderScope scope(*context.commandBuffer, passDesc,support);
 		const auto drawPhase = [&](rhi::RenderEncoder& encoder, bool alphaTest)
 		{
@@ -309,6 +339,9 @@ namespace demo
         scope.phase([&](rhi::RenderEncoder& encoder) {
             if (countFragments) encoder.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex);
             drawPhase(encoder, false);
+#ifdef HMOBILE_CINEMATIC
+            if (grass) grass->resolve(encoder);
+#endif
         });
 		scope.phase([&](rhi::RenderEncoder& encoder) { drawPhase(encoder, true); });
 		if(next) scope.phase([&](rhi::RenderEncoder& enc){

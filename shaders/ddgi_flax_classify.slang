@@ -110,8 +110,14 @@ void CS_Classify(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
         bool dirty = newlyActivated || stateOld == kDDGIProbeStateActivated;
         float3 keptOffset = newlyActivated ? float3(0,0,0) : probeData.xyz;
+        float confidence = kDDGIProbeAttentionMax;
+#ifdef HMOBILE_CINEMATIC
+        // The hardware active list uses explicit state, leaving attention
+        // available for a short ramp as each new probe becomes usable.
+        confidence = min(kDDGIProbeAttentionMax, attention + 0.06f);
+#endif
         probesData[dataCoord] = encodeProbeData(keptOffset,
-            dirty ? kDDGIProbeStateActivated : kDDGIProbeStateActive, kDDGIProbeAttentionMax);
+            dirty ? kDDGIProbeStateActivated : kDDGIProbeStateActive, confidence);
         activeProbes[(dirty ? priorityBase : regularBase) + probeIndex] = 1u;
         return;
     }

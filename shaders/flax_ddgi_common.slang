@@ -224,14 +224,14 @@ float3 flaxOctahedralDecode(float2 encoded)
     return normalize(direction);
 }
 
-float2 flaxOctahedralEncode(float3 direction)
+float2 flaxOctahedralEncode(float3 direction, float minL1 = 0.0001f)
 {
 #ifndef FLAX_TILE_LIGHTING_GRID
     direction = normalize(direction);
 #endif
     // Octahedral projection divides by L1, so a preceding L2 scale cancels.
     float l1 = abs(direction.x) + abs(direction.y) + abs(direction.z);
-    float2 encoded = direction.xy / max(l1, 0.0001f);
+    float2 encoded = direction.xy / max(l1, minL1);
     if (direction.z < 0.0f)
     {
         float2 signs = float2(direction.x >= 0.0f ? 1.0f : -1.0f,
@@ -262,12 +262,35 @@ static const uint kDDGIProbeStateAnyValid = 3u;
 
 bool getProbeUpdateSelection(
     FlaxDDGIData ddgi, RWStructuredBuffer<uint> activeProbes,
-    uint cascadeIndex, uint updateSlot, out uint probeIndex, out uint requiredState)
+    inout uint cascadeIndex, inout uint updateSlot, out uint probeIndex, out uint requiredState)
 {
+    // Values outside the cascade index range encode the aligned list
+    // stride in words. A shared dispatch spans the global update budget.
+    // Convert its slot to the same (cascade, local slot) as InitArgs.
+    uint base = 0u;
+    if (cascadeIndex >= ddgi.probesCounts.w)
+    {
+        uint stride = cascadeIndex;
+        cascadeIndex = 0u;
+        [loop] while (cascadeIndex < ddgi.probesCounts.w)
+        {
+            uint count = activeProbes[base + 3u];
+            if (updateSlot < count) break;
+            updateSlot -= count;
+            base += stride;
+            ++cascadeIndex;
+        }
+        if (cascadeIndex == ddgi.probesCounts.w)
+        {
+            probeIndex = 0u;
+            requiredState = kDDGIProbeStateInactive;
+            return false;
+        }
+    }
     uint totalProbes = ddgi.probesCounts.x * ddgi.probesCounts.y * ddgi.probesCounts.z;
-    uint activeCount = min(activeProbes[0], totalProbes);
-    uint priorityCount = min(activeProbes[1], activeCount);
-    uint regularCount = min(activeProbes[2], activeCount - priorityCount);
+    uint activeCount = min(activeProbes[base + 0], totalProbes);
+    uint priorityCount = min(activeProbes[base + 1], activeCount);
+    uint regularCount = min(activeProbes[base + 2], activeCount - priorityCount);
     uint priorityListBase = 4u + 2u * totalProbes;
     uint regularListBase = priorityListBase + totalProbes;
     if (activeCount == 0u || updateSlot >= totalProbes)
@@ -279,7 +302,7 @@ bool getProbeUpdateSelection(
 
     // InitArgs redistributes the global budget after all cascade active counts
     // are known. Every trace/update shader consumes the same GPU allocation.
-    uint updateCount = min(activeProbes[3], activeCount);
+    uint updateCount = min(activeProbes[base + 3], activeCount);
     if (updateSlot >= updateCount)
     {
         probeIndex = 0u;
@@ -293,9 +316,9 @@ bool getProbeUpdateSelection(
     if (updateCount >= activeCount)
     {
         if (updateSlot < priorityCount)
-            probeIndex = activeProbes[priorityListBase + updateSlot];
+            probeIndex = activeProbes[base + priorityListBase + updateSlot];
         else
-            probeIndex = activeProbes[regularListBase + (updateSlot - priorityCount)];
+            probeIndex = activeProbes[base + regularListBase + (updateSlot - priorityCount)];
         requiredState = kDDGIProbeStateAnyValid;
         return probeIndex < totalProbes;
     }
@@ -325,7 +348,7 @@ bool getProbeUpdateSelection(
             priorityOffset = (priorityCount - prioritySlots) / 2u;
         uint prioritySlot = priorityCount == 0u ? 0u
             : (priorityOffset + updateSlot) % priorityCount;
-        probeIndex = activeProbes[priorityListBase + prioritySlot];
+        probeIndex = activeProbes[base + priorityListBase + prioritySlot];
         requiredState = kDDGIProbeStateAnyValid;
         return probeIndex < totalProbes;
     }
@@ -344,7 +367,7 @@ bool getProbeUpdateSelection(
         return false;
     }
     uint regularOffset = ddgi.updateParams[cascadeIndex].x;
-    probeIndex = activeProbes[regularListBase + ((regularOffset + regularSlot) % regularCount)];
+    probeIndex = activeProbes[base + regularListBase + ((regularOffset + regularSlot) % regularCount)];
     requiredState = kDDGIProbeStateAnyValid;
     return probeIndex < totalProbes;
 }
@@ -548,6 +571,9 @@ float3 sampleFlaxDDGIIrradianceCascade(
     float smallest = min(min(biasAlpha.x, biasAlpha.y), biasAlpha.z);
     float middle = max(min(biasAlpha.x, biasAlpha.y), min(max(biasAlpha.x, biasAlpha.y), biasAlpha.z));
     float4 weights = float4(1.0 - largest, largest - middle, middle - smallest, smallest);
+#if defined(HMOBILE_CINEMATIC) && defined(HMOBILE_APPLE_TILE)
+    [ForceUnroll]
+#endif
     for (uint i = 0; i < 4; i++)
     {
         float threshold = i == 1u ? largest : middle;
@@ -573,7 +599,6 @@ float3 sampleFlaxDDGIIrradianceCascade(
 
         // Load probe data
         float4 probeData = combinedTextureLoad(probesData, int3(texelCoord, 0));
-        uint state = decodeProbeState(probeData);
 
 #ifdef FLAX_TILE_LIGHTING_GRID
         float2 irrUV = (float2(texelCoord) + irrOffset) * invAtlas;
@@ -587,11 +612,24 @@ float3 sampleFlaxDDGIIrradianceCascade(
         // handling until the valid cage has been renormalized; otherwise an
         // inactive probe contributes weight=1 while a visible probe contributes
         // weight*visibility and the fallback can incorrectly dominate corners.
-        if (state != kDDGIProbeStateActive || encodedIrradiance.a <= 0.0f)
+#if defined(HMOBILE_CINEMATIC) && defined(FLAX_TILE_LIGHTING_GRID)
+        // Keep the four corners on one path so atlas fetches can overlap.
+        // A recycled cell has zero weight even while its old data is resident.
+        // Both endpoints are state sentinels. Only the open interval
+        // contributes, where attention is the affine decode.
+        float ready = lighting.light.ddgiFlaxRadianceSourceParams.y != 0u
+            ? smoothstep(kDDGIProbeAttentionMin, kDDGIProbeAttentionMax, probeData.w * .5f + .5f)
+            : 1.0f;
+        ready = (abs(probeData.w) < 1.0f && encodedIrradiance.a > 0.0f) ? ready : 0.0f;
+        inactiveTrilinearWeight += weight * (1.0f - ready);
+        weight *= ready;
+#else
+        if (decodeProbeState(probeData) != kDDGIProbeStateActive || encodedIrradiance.a <= 0.0f)
         {
             inactiveTrilinearWeight += weight;
             continue;
         }
+#endif
         validTrilinearWeight += weight;
         // The update pass stores a cosine-weighted radiance average. Its
         // hemispherical irradiance integral is pi times that average; using
@@ -623,8 +661,13 @@ float3 sampleFlaxDDGIIrradianceCascade(
         float distToProbe = length(pointToProbe);
         float3 pointToProbeDir = pointToProbe / max(distToProbe, 0.0001f);
 #endif
-        float3 probeToPointDir = -pointToProbeDir;
-        float2 probeToPointOct = flaxOctahedralEncode(probeToPointDir);
+#if defined(HMOBILE_CINEMATIC) && defined(FLAX_TILE_LIGHTING_GRID)
+        // The L2 scale cancels in the projection. Only offsets shorter
+        // than minDist need a scaled guard at the probe centre.
+        float2 probeToPointOct = flaxOctahedralEncode(-pointToProbe, 0.0001f * minDist);
+#else
+        float2 probeToPointOct = flaxOctahedralEncode(-pointToProbeDir);
+#endif
 
         // Tight wrap floor prevents sunlit probes on the far side of an arch
         // or thin wall from bleeding warm radiance through solid geometry.
@@ -680,8 +723,13 @@ float3 sampleFlaxDDGIIrradianceCascade(
         // Keep the interpolation continuous. Cubing low weights makes one
         // probe abruptly become the winner at cell boundaries.
         float contribWeight = weight * backFaceWeight * distVis;
+#if defined(HMOBILE_CINEMATIC) && defined(FLAX_TILE_LIGHTING_GRID)
+        contribWeight = contribWeight > 1.0e-8f ? contribWeight : 0.0f;
+        irrSample = contribWeight > 0.0f ? irrSample : float3(0);
+#else
         if (contribWeight <= 1.0e-8f)
             continue;
+#endif
         irradiance += irrSample * contribWeight;
         totalWeight += contribWeight;
     }
@@ -734,7 +782,18 @@ float3 sampleFlaxDDGIIrradiance(
     // Trace and atlas updates run from fine to coarse and update both
     // parities in place. Only the current and coarser levels still contain
     // last frame's data when tracing a given level.
-    for (uint c = uint(max(feedbackCascade, 0)); c < ddgi.probesCounts.w; c++)
+    uint firstCascade = uint(max(feedbackCascade, 0));
+#if defined(HMOBILE_CINEMATIC) && defined(FLAX_TILE_LIGHTING_GRID)
+    // The published grids share a continuous blend origin and double
+    // spacing at each level. Count missed boxes without a divergent search.
+    // Keep the actual samples on their independently snapped grids below.
+    float3 delta = abs(biasedPos - flaxBlendOrigin(ddgi, 0u).xyz);
+    float3 baseExtent = flaxOriginAndSpacing(ddgi, 0u).w * float3(ddgi.probesCounts.xyz - 1u) * .5f;
+    uint skip = uint(any(delta > baseExtent)) + uint(any(delta > baseExtent * 2.f))
+              + uint(any(delta > baseExtent * 4.f)) + uint(any(delta > baseExtent * 8.f));
+    firstCascade = max(firstCascade, skip);
+#endif
+    for (uint c = firstCascade; c < ddgi.probesCounts.w; c++)
     {
         float spacing = flaxOriginAndSpacing(ddgi, c).w;
         // Coverage and cross-cascade blending follow the continuous camera

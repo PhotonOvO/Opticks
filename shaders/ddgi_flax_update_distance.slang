@@ -25,7 +25,7 @@ void CS_UpdateDistance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
     static const uint kTileSize = 16;
     static const uint kGroupsPerTileAxis = 2;
     static const uint kGroupsPerProbe = kGroupsPerTileAxis * kGroupsPerTileAxis;
-    uint cascadeIndex = min(cascadePush.cascadeIndex, ddgi.probesCounts.w - 1u);
+    uint cascadeIndex = cascadePush.cascadeIndex;
 
     uint activeSlot = groupId.x / kGroupsPerProbe;
     uint tileGroup = groupId.x % kGroupsPerProbe;
@@ -60,7 +60,7 @@ void CS_UpdateDistance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
     const uint raysCount = uint(ddgi.viewPos.w);
     for (uint r = 0; r < raysCount; r++)
     {
-        float4 traceData = probesTrace.Load(int3(uint2(r, activeSlot), 0));
+        float4 traceData = probesTrace.Load(int3(uint2(r, activeSlot + cascadeIndex * ddgi.radianceSourceParams.w), 0));
         // Hardware RT encodes opaque backface hits as negative distance (RTXGI);
         // treat them as zero-distance blockers so Chebyshev visibility rejects
         // wall-interior probes instead of treating them as open misses.

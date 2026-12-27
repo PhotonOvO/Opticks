@@ -812,7 +812,17 @@ namespace demo
 				outPipelines.mdiArgumentLayouts, mdiDrawIndexRootBindings};
 			rhi::GraphicsPipelineDesc forwardMdiGraphicsDesc = forwardGraphicsDesc;
 			forwardMdiGraphicsDesc.shaderStages = forwardMdiShaderStages;
-			forwardMdiGraphicsDesc.renderingInfo.colorFormats = std::span{&hdrSceneColorFormat, 1};
+#ifdef HMOBILE_CINEMATIC
+            // Target 1 overwrites GBuffer1 only for glass, preserving opaque
+            // material data under transparent decals with zero coverage.
+            std::array formats{hdrSceneColorFormat,inputs.colorFormats[1]};
+            std::array blends{forwardBlend,forwardBlend};
+            blends[1].colorWriteMask=rhi::ColorComponentFlags::all;
+            forwardMdiGraphicsDesc.renderingInfo.colorFormats=formats;
+            forwardMdiGraphicsDesc.blendStates=blends;
+#else
+            forwardMdiGraphicsDesc.renderingInfo.colorFormats = std::span{&hdrSceneColorFormat, 1};
+#endif
 			forwardMdiGraphicsDesc.bindingSchema = forwardMdiBindingSchema.view();
 			forwardMdiGraphicsDesc.supportsGpuGeneratedCommands = true;
 

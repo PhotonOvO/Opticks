@@ -254,7 +254,9 @@ namespace demo
 			m_sharedPool = pool;
 			for (const auto& rec : drawRecords)
 			{
-				if (rec.skinned) continue;
+#ifndef HMOBILE_CINEMATIC
+            if (rec.skinned) continue;
+#endif
 				const MeshRecord* mesh = meshLookup(rec.meshHandle);
 				if (!mesh || mesh->indexCount < 3u || !mesh->vertexCount) continue;
 				if (mesh->vertexBuffer != sharedVertexArray || mesh->indexBuffer != sharedIndexArray
@@ -303,7 +305,9 @@ namespace demo
         m_areaVectors.clear(); m_linearTransforms.clear(); m_areas.clear();
 		for (const auto& rec : drawRecords)
 		{
-			if (rec.skinned) continue;
+#ifndef HMOBILE_CINEMATIC
+            if (rec.skinned) continue;
+#endif
 			const MeshRecord* mesh = meshLookup(rec.meshHandle);
 			if (mesh == nullptr || mesh->indexCount < 3u || mesh->vertexCount == 0u)
 			{

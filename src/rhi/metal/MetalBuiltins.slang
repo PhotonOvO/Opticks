@@ -207,6 +207,10 @@ void mgipPrepareIndexedIndirectUInt32(
     const uint argumentOffset = commandIndex * parameters.argumentStride;
     const uint indexCount = indirectArguments.Load(argumentOffset + 0u);
     const uint instanceCount = indirectArguments.Load(argumentOffset + 4u);
+    // The ICB was reset before this dispatch. Leave culled slots empty,
+    // preserving the range, command indices and the fallback argument copy.
+    if(instanceCount == 0u || indexCount == 0u)
+        return;
     const uint firstIndex = indirectArguments.Load(argumentOffset + 8u);
     const int baseVertex = asint(indirectArguments.Load(argumentOffset + 12u));
     const uint baseInstance = indirectArguments.Load(argumentOffset + 16u);
@@ -241,6 +245,10 @@ void mgipPrepareIndexedIndirectUInt16(
     const uint argumentOffset = commandIndex * parameters.argumentStride;
     const uint indexCount = indirectArguments.Load(argumentOffset + 0u);
     const uint instanceCount = indirectArguments.Load(argumentOffset + 4u);
+    // The ICB was reset before this dispatch. Leave culled slots empty,
+    // preserving the range, command indices and the fallback argument copy.
+    if(instanceCount == 0u || indexCount == 0u)
+        return;
     const uint firstIndex = indirectArguments.Load(argumentOffset + 8u);
     const int baseVertex = asint(indirectArguments.Load(argumentOffset + 12u));
     const uint baseInstance = indirectArguments.Load(argumentOffset + 16u);

@@ -23,7 +23,7 @@ struct FlaxDDGICascadePush
 void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
     static const uint kTileSize = 8;
-    uint cascadeIndex = min(cascadePush.cascadeIndex, ddgi.probesCounts.w - 1u);
+    uint cascadeIndex = cascadePush.cascadeIndex;
 
     uint activeSlot = groupId.x;
     uint probeIndex;
@@ -54,7 +54,7 @@ void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     const bool isHardware = ddgi.radianceSourceParams.y != 0u;
     for (uint r = 0; r < raysCount; r++)
     {
-        float4 traceData = probesTrace.Load(int3(uint2(r, activeSlot), 0));
+        float4 traceData = probesTrace.Load(int3(uint2(r, activeSlot + cascadeIndex * ddgi.radianceSourceParams.w), 0));
         // Skip hardware backface hits (negative w) so solid-wall interior hits
         // never contaminate front-hemisphere irradiance.
         if (isHardware && traceData.w < 0.0f)
@@ -87,6 +87,15 @@ void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
     {
         if (isHardware)
         {
+#ifdef HMOBILE_CINEMATIC
+            // The cinematic hardware grid traces static geometry. Once a
+            // probe is usable, refresh its lighting without walking its
+            // position or invalidating it between budget cycles. Scrolling
+            // or a grid reset reactivates the cell and runs relocation again.
+            if (state == kDDGIProbeStateActive)
+                return;
+            activeAttention = kDDGIProbeAttentionMin;
+#endif
             // NVIDIA RTXGI ray-based probe relocation & wall-interior classification
             // (zero extra rays, zero extra passes, mobile-budget friendly).
             const float spacing = ddgi.probesOriginAndSpacing[cascadeIndex].w;
@@ -104,7 +113,7 @@ void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
 
             for (uint r = 0; r < raysCount; r++)
             {
-                float d = probesTrace.Load(int3(uint2(r, activeSlot), 0)).w;
+                float d = probesTrace.Load(int3(uint2(r, activeSlot + cascadeIndex * ddgi.radianceSourceParams.w), 0)).w;
                 float3 dir = flaxSphericalFibonacci(float(r), float(raysCount));
                 if (d < 0.0f)
                 {
@@ -164,6 +173,11 @@ void CS_UpdateIrradiance(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Gr
             {
                 uint nextState = moveDist > spacing * 0.04f
                     ? kDDGIProbeStateActivated : kDDGIProbeStateActive;
+#ifdef HMOBILE_CINEMATIC
+                // The just-computed moments belong to the traced location.
+                if (nextState == kDDGIProbeStateActive)
+                    newOffset = curOffset;
+#endif
                 probesData[probeTile] = encodeProbeData(
                     newOffset / max(spacing, 1.0e-4f), nextState, activeAttention);
             }

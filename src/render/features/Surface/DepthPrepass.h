@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <functional>
 #include <utility>
+#include <memory>
 
 namespace demo
 {
 	struct MeshRecord;
+    class StaticOccluders;
 
 	class DepthPrepass : public ComputePassNode
 	{
@@ -25,6 +27,10 @@ namespace demo
 		struct Bindings
 		{
 			DepthPrepassView view{};
+#ifdef HMOBILE_CINEMATIC
+            rhi::Device* device{};
+            rhi::TextureFormat depthFormat{};
+#endif
 			std::function<void(bool usedPreviousFrameIndirect,
 			                   bool usedSortedBootstrap,
 			                   uint32_t previousObjectCount,
@@ -46,5 +52,8 @@ namespace demo
 
 	private:
 		Bindings m_bindings{};
+#ifdef HMOBILE_CINEMATIC
+        mutable std::shared_ptr<StaticOccluders> m_staticDepth;
+#endif
 	};
 } // namespace demo

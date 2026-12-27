@@ -59,6 +59,10 @@ namespace demo
 		[[nodiscard]] uint32_t instanceForDraw(uint32_t draw) const noexcept
 		{ return draw < m_instanceByDraw.size() ? m_instanceByDraw[draw] : UINT32_MAX; }
 
+#ifdef HMOBILE_CINEMATIC
+        void updateActor(rhi::CommandBuffer&,rhi::BufferHandle,uint64_t,uint32_t) const;
+        uint32_t actorInstance() const { return m_actorInstance; }
+#endif
 		void bindResidency(rhi::CommandBuffer& cmd) const;
 
 		[[nodiscard]] bool isValid() const noexcept { return !m_tlas.isNull(); }
@@ -84,7 +88,11 @@ namespace demo
 		rhi::BufferHandle m_scratchBuffer{};
 		uint64_t m_scratchBufferCapacity{0};
 		rhi::ResidencySetHandle m_residencySet{};
-		void encodeRefit(rhi::CommandBuffer& cmd);
+		void encodeRefit(rhi::CommandBuffer& cmd) const;
+#ifdef HMOBILE_CINEMATIC
+        uint32_t m_actorBlas{UINT32_MAX},m_actorInstance{UINT32_MAX};
+        rhi::RTTriangleGeometryDesc m_actorGeometry{};
+#endif
 		std::vector<uint32_t> m_instanceByDraw;
 		std::vector<rhi::RTInstanceDesc> m_instances;
 		uint64_t m_tlasUpdateScratchBytes{0};

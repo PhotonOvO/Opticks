@@ -13,6 +13,7 @@
 #include "../../loader/GltfLoader.h"
 #include "../../scene/MaterialPreview.h"
 #include "FlaxGIDebugModel.h"
+#include "GrassField.h"
 #include "../graph/Pass.h"
 #include "../resources/ShaderInterop.h"
 #include "../features/DebugDraw/DebugDraw.h"
@@ -56,6 +57,7 @@ namespace demo
 
 	struct DebugPassOptions
 	{
+        uint32_t bistroReflectionMode{1}; // 0 probes, 1 hardware, 2 hit classification
 		bool enabled{false};
 		bool showSceneBounds{true};
 		bool showShadowFrustum{true};
@@ -361,6 +363,9 @@ namespace demo
 	// state and the upload result are deliberately absent.
 	struct PassFrameData
 	{
+        std::span<const float> posedVertices{};
+        std::span<const GrassTile> grassTiles{};
+        std::span<const glm::vec4> staticOccluders{};
 		const shaderio::CameraUniforms* cameraUniforms{};
 		const DirectionalLightSettings& lightSettings;
 		std::span<const SceneLight> sceneLights;
@@ -393,6 +398,10 @@ namespace demo
         // Borrowed until the frame upload. Bounds are in world space.
         const shaderio::SkinningUniforms* skinning{};
         glm::vec4 dynamicCasterBounds{};
+        // Optional single actor, interleaved position/normal/uv/tangent, borrowed for recording.
+        std::span<const float> posedVertices{};
+        std::span<const GrassTile> grassTiles{};
+        std::span<const glm::vec4> staticOccluders{};
 		// Optional Timberdoodle-style observer override: when non-null, GPU frustum/Hi-Z culling,
 		// CSM cascade fitting, and debug frustum overlays freeze to this camera while the viewport
 		// renders from `cameraUniforms`.
@@ -518,8 +527,7 @@ namespace demo
 			uint32_t alphaMode{0u};
 				float alphaCutoff{0.5f};
 				bool doubleSided{false};
-			// Vertex skinning changes positions after upload. The static BLAS
-			// cannot represent that pose, so omit it from both RT instance lists.
+            // Static RT paths omit this mesh. Bistro quality rebuilds its BLAS per pose.
 			bool skinned{false};
 		};
 

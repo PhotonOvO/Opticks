@@ -20,7 +20,12 @@ namespace demo
 
 	PassNode::HandleSlice<PassResourceDependency> FinalColorPass::getDependencies() const
 	{
-		static const std::array<PassResourceDependency, 8> dependencies = {
+		static const std::array dependencies = {
+#ifdef HMOBILE_CINEMATIC
+            PassResourceDependency::texture(kPassSceneDepthHandle,ResourceAccess::read,rhi::StageFlags::fragmentShader,rhi::HazardFlags::textureWrites,rhi::ResourceState::ShaderRead).required(),
+            PassResourceDependency::texture(kPassGBuffer0Handle,ResourceAccess::read,rhi::StageFlags::fragmentShader,rhi::HazardFlags::textureWrites,rhi::ResourceState::ShaderRead).required(),
+            PassResourceDependency::texture(kPassGBuffer1Handle,ResourceAccess::read,rhi::StageFlags::fragmentShader,rhi::HazardFlags::textureWrites,rhi::ResourceState::ShaderRead).required(),
+#endif
             PassResourceDependency::texture(kPassAODenoisedHandle, ResourceAccess::read, rhi::StageFlags::fragmentShader,
                                             rhi::HazardFlags::textureWrites, rhi::ResourceState::ShaderRead).optional(),
 			PassResourceDependency::texture(kPassSceneColorHdrHandle, ResourceAccess::read, rhi::StageFlags::fragmentShader, rhi::HazardFlags::textureWrites,

@@ -193,8 +193,16 @@ struct CameraUniforms
   // Halton jitter mismatch under TAA / MetalFX (feature 002, T034).
   mat4 prevUnjitteredInverseViewProjection;
   mat4 prevJitteredViewProjection;
+#if defined(__SLANG__) && defined(DEMO_METAL)
+  // Native Metal float3 occupies 16 bytes. Keep the host's 12+4 byte
+  // position/bias pair together so the following vector starts at byte 784.
+  float4 cameraPositionAndBias;
+  property float3 cameraPosition { get { return cameraPositionAndBias.xyz; } }
+  property float shadowConstantBias { get { return cameraPositionAndBias.w; } }
+#else
   vec3 cameraPosition;
   float shadowConstantBias;
+#endif
   vec4 shadowDirectionAndSlopeBias;
 };
 
@@ -202,6 +210,9 @@ STATIC_CONST int LBindSkinning = 5;
 struct SkinningUniforms
 {
   mat4 skinPalette[65];
+#ifdef HMOBILE_CINEMATIC
+  mat4 previousPalette[65];
+#endif
 };
 
 // Per-draw uniform buffer (dynamic)
