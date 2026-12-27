@@ -9,6 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from frontier_bake import StaticScene, local_depth, octahedral_rays
+from frontier_probes import DiffuseMaterials, integrate, local_radiance, sphere_directions
 
 
 class StaticLightingTests(unittest.TestCase):
@@ -59,6 +60,35 @@ class StaticLightingTests(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(rays, axis=2), 1, atol=1e-6)
         self.assertAlmostEqual(atlas[32, 96, 0] * rays[31, 31, 2], 1, places=5)
         self.assertGreater(atlas[1, 65, 0], 100)
+
+    def test_sky_and_sun_transport_are_separate(self):
+        scene = self.scene(1.0)
+        scene.lights = []
+        scene.sun = np.array([0, 0, -1], dtype="f")
+        scene.doc["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] = 0
+        origins = np.zeros((2, 3), dtype="f")
+        rays = np.array([[0, 0, 1], [0, 0, -1]], dtype="f")
+        depth, sky, sun, local = integrate(scene, DiffuseMaterials(scene), origins, rays,
+                                          np.random.default_rng(1))
+        np.testing.assert_allclose(depth, [1.0, 6.0])
+        np.testing.assert_allclose(sky[0], 0.96)
+        np.testing.assert_allclose(sky[1], 1.0)
+        np.testing.assert_allclose(sun[0], 0.96 / np.pi, rtol=1e-6)
+        np.testing.assert_array_equal(sun[1], 0.0)
+        np.testing.assert_array_equal(local, 0.0)
+        np.testing.assert_allclose(np.linalg.norm(sphere_directions(256), axis=1), 1, atol=1e-6)
+
+    def test_bounce_respects_occlusion_and_inverse_square_falloff(self):
+        scene = self.scene(1.0)
+        light = {"type": "point", "range": 4, "intensity": 1}
+        position = np.array([0, 0, 0], dtype="f")
+        scene.lights = [(light, position, np.array([0, 0, 1], dtype="f"))]
+        points = np.array([[0, 0, -1], [0, 0, -2], [0, 0, 1.5]], dtype="f")
+        normals = np.array([[0, 0, 1], [0, 0, 1], [0, 0, -1]], dtype="f")
+        result = local_radiance(scene, points, normals)
+        np.testing.assert_allclose(result[0], (1 - 0.25**4)**2 / np.pi, rtol=1e-6)
+        np.testing.assert_allclose(result[1], (1 - 0.5**4)**2 / (4 * np.pi), rtol=1e-6)
+        np.testing.assert_array_equal(result[2], 0.0)
 
 
 if __name__ == "__main__":

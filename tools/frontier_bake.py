@@ -28,6 +28,7 @@ class StaticScene:
         self.doc = json.loads(path.read_bytes())
         self.buffers = [self.external(b["uri"]).read_bytes() for b in self.doc["buffers"]]
         self.lights = []
+        self.sun = None
         self.masks = {}
         self.triangles, self.uvs, self.materials = [], [], []
         for root in self.doc["scenes"][self.doc.get("scene", 0)]["nodes"]:
@@ -65,8 +66,13 @@ class StaticScene:
         light = node.get("extensions", {}).get(key)
         if light is not None:
             source = self.doc["extensions"][key]["lights"][light["light"]]
+            axis = world[:3, 2].astype("f")
+            axis /= max(np.linalg.norm(axis), 1e-8)
+            if source["type"] == "directional" and self.sun is None:
+                self.sun = axis
             if source["type"] in ("point", "spot"):
-                self.lights.append((source, world[:3, 3].astype("f")))
+                position = world[:3, 3].astype("f")
+                self.lights.append((source, position, -axis))
         if "mesh" in node and "skin" not in node:
             for prim in self.doc["meshes"][node["mesh"]]["primitives"]:
                 if prim.get("mode", 4) != 4:
@@ -94,9 +100,12 @@ class StaticScene:
         for child in node.get("children", []):
             self.visit(child, world)
 
-    def trace(self, origins, directions):
+    def trace(self, origins, directions, surface=False):
         """Continue through masked texels, keeping distances relative to each original ray."""
         distance = np.full(len(directions), 128.0, dtype="f")
+        if surface:
+            triangle = np.full(len(directions), -1, dtype=np.int32)
+            coords = np.zeros((len(directions), 2), dtype="f")
         active = np.arange(len(distance))
         previous = np.zeros_like(distance)
         for _ in range(16):
@@ -120,11 +129,15 @@ class StaticScene:
                 x, y = ((uv % 1.0) * mask.shape[::-1]).astype(int).T
                 skip[rows] = mask[y % mask.shape[0], x % mask.shape[1]]
             distance[active[~skip]] = t[~skip]
+            if surface:
+                triangle[active[~skip]] = ids[~skip]
+                coords[active[~skip], 0] = hit["u"][valid][~skip]
+                coords[active[~skip], 1] = hit["v"][valid][~skip]
             active = active[skip]
             if not len(active):
                 break
             previous[active] = t[skip] + 0.0005
-        return distance
+        return (distance, triangle, coords) if surface else distance
 
 
 def octahedral_rays(side):
@@ -143,7 +156,7 @@ def local_depth(scene, size):
     side = size - 2
     rays = octahedral_rays(side)
     atlas = np.zeros((16 * size, 16 * size, 3), dtype="f")
-    for index, (light, position) in enumerate(scene.lights):
+    for index, (light, position, _) in enumerate(scene.lights):
         row, column = divmod(index, 16)
         tile = atlas[row * size:(row + 1) * size, column * size:(column + 1) * size]
         tile[0, 0], tile[0, 1] = np.maximum(position, 0), np.maximum(-position, 0)
@@ -160,10 +173,18 @@ def main():
     parser.add_argument("scene", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--tile-size", type=int, default=128, choices=(64, 128, 256))
+    parser.add_argument("--probes", action="store_true", help="Bake a two-bounce irradiance volume")
+    parser.add_argument("--rays", type=int, default=256, choices=(64, 128, 256, 512, 1024))
+    parser.add_argument("--origin", type=float, nargs=3, default=(-40, -1, -16))
+    parser.add_argument("--spacing", type=float, default=1.5)
     args = parser.parse_args()
     scene = StaticScene(args.scene)
     args.output.mkdir(parents=True, exist_ok=True)
     write_hdr(args.output / "local_depth.ktx2", local_depth(scene, args.tile_size))
+    if args.probes:
+        from frontier_probes import bake
+        atlas = bake(scene, args.origin, args.spacing, args.rays, octahedral_rays(6))
+        write_hdr(args.output / "irradiance.ktx2", atlas)
 
 
 if __name__ == "__main__":

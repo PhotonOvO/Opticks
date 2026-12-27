@@ -203,6 +203,16 @@ namespace demo
                                 m_lightingFeature.localShadowView) || m_lightingFeature.localShadowView.isNull())
                 throw std::runtime_error("Invalid Frontier local shadow atlas: " + depthPath.string());
             m_lightingFeature.localShadowTileSize = depth.width / 16;
+            const auto probePath = depthPath.parent_path() / "irradiance.ktx2";
+            if (std::filesystem::is_regular_file(probePath))
+            {
+                Ktx2Loader::Ktx2Texture volume{};
+                if (!loader.load(probePath, volume) || volume.format != rhi::TextureFormat::rgba16Sfloat ||
+                    volume.width != 1024 || volume.height != 1024 ||
+                    !uploadPanorama(volume, "Frontier.StaticIrradiance", m_lightingFeature.staticIrradianceImage,
+                                    m_lightingFeature.staticIrradianceView) || m_lightingFeature.staticIrradianceView.isNull())
+                    throw std::runtime_error("Invalid Frontier irradiance volume: " + probePath.string());
+            }
         }
 #ifdef MGIP_TILE_DEFERRED
         const auto probePath = path.parent_path() / "probe.ktx2";
@@ -261,6 +271,12 @@ namespace demo
         m_lightingFeature.localShadowView = {};
         m_lightingFeature.localShadowImage = {};
         m_lightingFeature.localShadowTileSize = 0;
+        if (!m_lightingFeature.staticIrradianceView.isNull())
+            m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.staticIrradianceView);
+        if (!m_lightingFeature.staticIrradianceImage.isNull())
+            m_submission.getRHIDevice().destroyTexture(m_lightingFeature.staticIrradianceImage);
+        m_lightingFeature.staticIrradianceView = {};
+        m_lightingFeature.staticIrradianceImage = {};
         if(!m_lightingFeature.localProbeView.isNull())
             m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.localProbeView);
         if(!m_lightingFeature.localProbeImage.isNull())

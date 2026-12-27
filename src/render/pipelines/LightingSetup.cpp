@@ -62,7 +62,7 @@ namespace demo
 		constexpr uint32_t kLightPassBloomOutputIndex = kPackedGBufferTargetCount + 16u;
 		constexpr uint32_t kLightPassColorGradingLutIndex = kPackedGBufferTargetCount + 17u;
 		// Baked lighting uses the two previously unbound slots preceding FlaxGI.
-		constexpr uint32_t kLightPassDDGIIrradianceIndex = kPackedGBufferTargetCount + 18u;
+		constexpr uint32_t kLightPassStaticIrradianceIndex = kPackedGBufferTargetCount + 18u;
 		constexpr uint32_t kLightPassLocalDepthIndex = kPackedGBufferTargetCount + 19u;
 		constexpr uint32_t kLightPassFlaxProbesDataIndex = kPackedGBufferTargetCount + 20u;
 		constexpr uint32_t kLightPassFlaxProbesDistanceIndex = kPackedGBufferTargetCount + 21u;
@@ -597,7 +597,7 @@ namespace demo
 		texViews[kLightPassRTDirectSpecularIndex] = viewOr(
 			(m_rays ? m_rays->passes.stochasticDirectLightFeature.getDirectSpecularResolvedView() : rhi::TextureViewHandle{}), fallbackColor);
 		// FlaxGI binds its published atlases at slots 23-25.
-		texViews[kLightPassDDGIIrradianceIndex] = fallbackColor;
+		texViews[kLightPassStaticIrradianceIndex] = viewOr(m_lightingFeature.staticIrradianceView, fallbackColor);
 		texViews[kLightPassLocalDepthIndex] = viewOr(m_lightingFeature.localShadowView, fallbackColor);
 		const rhi::TextureViewHandle flaxDataView = m_radianceCacheFeature.hasProbes() && flaxOutput.isValid()
 			? m_radianceCacheFeature.probeData() : rhi::TextureViewHandle{};

@@ -107,7 +107,7 @@ STATIC_CONST int kBloomUpsampleEighthIndex         = 17;
 STATIC_CONST int kBloomUpsampleQuarterIndex        = 18;
 STATIC_CONST int kBloomOutputIndex                 = 19;
 STATIC_CONST int kColorGradingLutIndex             = 20;
-STATIC_CONST int kDDGIIrradianceAtlasIndex         = 21;
+STATIC_CONST int kStaticIrradianceIndex            = 21;
 STATIC_CONST int kLocalDepthAtlasIndex             = 22;
 // Flax DDGI (FGI-061): additional textures for cascaded probe sampling
 STATIC_CONST int kFlaxDDGIProbesDataIndex          = 23;
@@ -891,6 +891,8 @@ vec3 evaluateRTGIDebugView(int view, vec2 uv)
     return vec3(0.0);
 }
 
+#include "frontier_irradiance.h"
+
 // evaluateEnvironmentIBL now accepts an SSR sample (float4: rgb=radiance, a=confidence).
 // Where confidence > 0, the SSR radiance replaces the prefiltered IBL specular radiance
 // while keeping the same BRDF weight -- preventing the double-count that occurred when SSR
@@ -963,6 +965,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     }
 
     const bool useHardwareProbes = lighting.light.ddgiFlaxRadianceSourceParams.y != 0u;
+    StaticIrradiance field = sampleStaticIrradiance(worldPos, N, reflect(-V, N));
     const bool useIBL = lighting.light.iblParams.x > 0.5 && lighting.light.iblParams.w > 0.5;
     if (!useIBL)
     {
@@ -977,7 +980,8 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
                 return lerp(ambientTerm, ddgiDiffuse, hardwareProbeWeight(worldPos, N, V)) * (1.0 - metallic);
             return lerp(ambientTerm, ddgiDiffuse, saturate(lighting.light.ddgiParams0.x));
         }
-        return ambientTerm;
+        const float3 bounced = field.bounce * baseColor * (0.96 * (1 - metallic)) * ao;
+        return lerp(ambientTerm, bounced, field.coverage);
     }
 
     const float intensity = lighting.light.iblParams.y;
@@ -991,6 +995,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     vec3 specular;
     vec3 unoccludedReflIrradiance = vec3(0.0, 0.0, 0.0);
     vec2 specEnvBRDF = vec2(0.0, 0.0);
+    float3 skySpecular = 0;
 #ifdef GPU_DRIVEN_SPLIT_SUM_IBL
     const bool useSplitSumIBL = lighting.light.iblDebugInfo.y > 0.5;
     if(useSplitSumIBL)
@@ -1004,6 +1009,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         // prefiltered env sample where SSR confidence is high.
         const vec3 ssrRadiance = lerp(prefiltered, ssr.rgb, saturate(ssr.a));
         specular = ssrRadiance * (F0 * specEnvBRDF.x + specEnvBRDF.y);
+        skySpecular = prefiltered * (F0 * specEnvBRDF.x + specEnvBRDF.y);
     }
     else
 #endif
@@ -1016,10 +1022,20 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         // Same SSR blend for the equirect path.
         const vec3 ssrRadiance = lerp(prefiltered, ssr.rgb, saturate(ssr.a));
         specular = ssrRadiance * (F * specEnvBRDF.x + specEnvBRDF.y) * kEquirectSpecularFallbackWeight;
+        skySpecular = prefiltered * (F * specEnvBRDF.x + specEnvBRDF.y) * kEquirectSpecularFallbackWeight;
     }
 
     diffuse *= intensity;
     vec3 finalSpecular = specular * intensity;
+    if(lightCoarseCulling.lightCountInfo.w > 0.5)
+    {
+        // Sky intensity only affects sky transport. Punctual and solar radiance
+        // is already scene-linear. SSR hits replace the environment unscaled.
+        float3 kdBounce = kD * baseColor * field.bounce;
+        diffuse = lerp(diffuse, diffuse * field.skyTransfer + kdBounce, field.coverage);
+        float3 visibleSky = skySpecular * intensity * lerp(float3(1), field.reflectionVisibility, field.coverage);
+        finalSpecular = lerp(visibleSky, ssr.rgb * (F0 * specEnvBRDF.x + specEnvBRDF.y), saturate(ssr.a));
+    }
     if (flaxDDGIEnabled())
     {
         // Hardware probes already applied sky intensity to misses. Scaling
@@ -1160,6 +1176,10 @@ float4 evaluateSSR(float2 uv, vec3 N, vec3 V, vec3 baseColor, float metallic, fl
     const vec3 F = Fresnel_Schlick_Roughness(max(dot(N, V), 0.001), F0, roughness);
     const float roughnessFade = saturate(1.0 - roughness / 0.72);
     const float confidence = saturate(ssrSample.a) * roughnessFade;
+    // With baked GI, the environment blend applies the split-sum BRDF once.
+    // The history color is already in scene units and contains no receiver Fresnel.
+    if(lightCoarseCulling.lightCountInfo.w > 0.5)
+        return float4(ssrSample.rgb, saturate(ssrSample.a));
     return float4(ssrSample.rgb * F, confidence);
 }
 
