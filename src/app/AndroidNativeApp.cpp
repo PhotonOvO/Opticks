@@ -218,9 +218,15 @@ public:
     m_initialized = false;
   }
 
+  bool canRender() const
+  {
+    return m_initialized && m_app != nullptr && m_app->window != nullptr
+           && m_app->activityState != APP_CMD_STOP;
+  }
+
   void render()
   {
-    if(!m_initialized || m_app == nullptr || m_app->window == nullptr)
+    if(!canRender())
     {
       return;
     }
@@ -677,7 +683,10 @@ void android_main(android_app* app)
   {
     int events = 0;
     android_poll_source* source = nullptr;
-    while(ALooper_pollOnce(0, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0)
+    // Without a drawable window, wait for the next lifecycle/input event.
+    // Recheck after each command so INIT_WINDOW can start drawing immediately.
+    while(ALooper_pollOnce(demoApp.canRender() ? 0 : -1, nullptr, &events,
+                           reinterpret_cast<void**>(&source)) >= 0)
     {
       if(source != nullptr)
       {
