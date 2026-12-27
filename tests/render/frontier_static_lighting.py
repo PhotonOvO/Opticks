@@ -61,6 +61,17 @@ class StaticLightingTests(unittest.TestCase):
         self.assertAlmostEqual(atlas[32, 96, 0] * rays[31, 31, 2], 1, places=5)
         self.assertGreater(atlas[1, 65, 0], 100)
 
+    def test_light_housing_blocks_direct_and_bounce(self):
+        # A 2 cm gap behind the opaque plane must not let light through.
+        scene = self.scene(1.0)
+        light = {"type": "point", "range": 4.0}
+        scene.lights = [(light, np.array([0, 0, 0.98], dtype="f"), None)]
+        atlas = local_depth(scene, 64)
+        self.assertAlmostEqual(atlas[32, 32, 0], 0.02, places=4)
+        result = local_radiance(scene, np.array([[0, 0, 1.5]], dtype="f"),
+                                np.array([[0, 0, -1]], dtype="f"))
+        np.testing.assert_array_equal(result, 0.0)
+
     def test_sky_and_sun_transport_are_separate(self):
         scene = self.scene(1.0)
         scene.lights = []

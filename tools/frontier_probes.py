@@ -92,7 +92,7 @@ def local_radiance(scene, positions, normals):
             continue
         indices = indices[keep]
         hit = scene.trace(positions[indices], directions[keep])
-        visible = hit >= distance[keep] - min(0.06, radius * 0.05)
+        visible = hit >= distance[keep] - scene.light_endpoint
         result[indices[visible]] += (weight[keep][visible, None] *
                                      np.asarray(light.get("color", [1, 1, 1]), dtype="f"))
     return result

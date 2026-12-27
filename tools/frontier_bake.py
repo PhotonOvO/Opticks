@@ -23,7 +23,11 @@ def base_material(material):
 class StaticScene:
     """World-space triangles, perforated surfaces and lights in renderer traversal order."""
 
-    def __init__(self, path):
+    def __init__(self, path, ray_bias=0.001):
+        if not 0.00001 <= ray_bias <= 0.1:
+            raise ValueError("Ray bias must match the supported rt_bias range")
+        # Match the short end of visibility() in shader.frontier_hybrid.slang.
+        self.light_endpoint = 2.0 * ray_bias + 0.0005
         self.root = path.resolve().parent
         self.doc = json.loads(path.read_bytes())
         self.buffers = [self.external(b["uri"]).read_bytes() for b in self.doc["buffers"]]
@@ -161,8 +165,7 @@ def local_depth(scene, size):
         tile = atlas[row * size:(row + 1) * size, column * size:(column + 1) * size]
         tile[0, 0], tile[0, 1] = np.maximum(position, 0), np.maximum(-position, 0)
         tile[0, 2] = (1, size, 1 if light["type"] == "point" else 2)
-        # Skip the bulb itself, but preserve the housing and nearby walls.
-        start = min(0.06, light.get("range", 1.0) * 0.05)
+        start = scene.light_endpoint
         depth = scene.trace(position + start * rays, rays) + start
         tile[1:-1, 1:-1, 0] = depth.reshape(side, side)
     return atlas
@@ -177,8 +180,9 @@ def main():
     parser.add_argument("--rays", type=int, default=256, choices=(64, 128, 256, 512, 1024))
     parser.add_argument("--origin", type=float, nargs=3, default=(-40, -1, -16))
     parser.add_argument("--spacing", type=float, default=1.5)
+    parser.add_argument("--rt-bias", type=float, default=0.001, help="Match HybridRT rt_bias for local visibility")
     args = parser.parse_args()
-    scene = StaticScene(args.scene)
+    scene = StaticScene(args.scene, args.rt_bias)
     args.output.mkdir(parents=True, exist_ok=True)
     write_hdr(args.output / "local_depth.ktx2", local_depth(scene, args.tile_size))
     if args.probes:
