@@ -1,7 +1,7 @@
 #include "CSMShadowPass.h"
 #ifdef DEMO_FRONTIER_VB2
 #include "ShadowAtlasPass.h"
-#include "../Surface/FrontierVisibility.h"
+#include "../../resources/FrontierVisibility.h"
 #endif
 #include <stdexcept>
 #include "../../pipelines/RTPipeline.h"

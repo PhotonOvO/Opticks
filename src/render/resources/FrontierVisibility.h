@@ -1,8 +1,8 @@
 #pragma once
-#include "../../../rhi/RHIDevice.h"
-#include "../../../rhi/RHICommandBuffer.h"
-#include "../../resources/EmbeddedShaderLibrary.h"
-#include "../../resources/ArgumentTables.h"
+#include "../../rhi/RHIDevice.h"
+#include "../../rhi/RHICommandBuffer.h"
+#include "EmbeddedShaderLibrary.h"
+#include "ArgumentTables.h"
 #include "_autogen/shader.frontier_vb.slang.h"
 
 namespace demo

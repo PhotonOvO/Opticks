@@ -1,6 +1,6 @@
 #include "ShadowAtlasPass.h"
 #ifdef DEMO_FRONTIER_VB2
-#include "../Surface/FrontierVisibility.h"
+#include "../../resources/FrontierVisibility.h"
 #endif
 #include "../../pipelines/RTPipeline.h"
 #include "../../raytracing/RTSubstituteCounters.h"

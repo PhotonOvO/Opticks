@@ -1,6 +1,6 @@
 #include "GBufferPass.h"
 #ifdef DEMO_FRONTIER_VB2
-#include "FrontierVisibility.h"
+#include "../../resources/FrontierVisibility.h"
 #endif
 #include "../../graph/RenderScope.h"
 
