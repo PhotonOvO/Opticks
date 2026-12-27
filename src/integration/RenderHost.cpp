@@ -370,6 +370,7 @@ public:
             {"rt_frames",settings.hybrid()?limit:0},{"raster_frames",frontierRaster?limit:0},
             {"render_width",renderSize.width},{"render_height",renderSize.height},
             {"rt_upscale",bool(settings[Parameter::rayUpscale]) || settings[Parameter::resolutionBudget]>0 || settings[Parameter::frameBudget]>0},
+            {"soft_sun",frontierRaster && bool(settings[Parameter::softSun])},
             {"rt_reconstruction_active",reconstruction},{"raster_history_frames",rasterHistoryFrames},
             {"rt_resolution_ms",settings[Parameter::resolutionBudget]},{"rt_frame_ms",settings[Parameter::frameBudget]},
             {"rt_guiding",bool(settings[Parameter::guiding])},{"rt_wavefront",bool(settings[Parameter::wavefront])},

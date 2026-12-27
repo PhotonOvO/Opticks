@@ -112,6 +112,8 @@ python tests/render/frontier_bistro_preset.py build/MGIPViewer.exe build/west/we
 
 `--bistro-quality` 选择 Frontier。用 `frontier_mode=DiagnosticRaster` 或 `frontier_mode=HybridRT` 指定光照，用 `tvb2=0/1` 切换可见性。命令行中单独指定的参数始终优先。预设采用原生尺寸、固定曝光 1、AgX、天空强度 0.3、灯光倍率 1、Bloom 和视锥剔除。Raster 使用 GTAO、SSR、TAA。HybridRT 使用每个波瓣 2 个样本、3 次反弹、物体运动向量与降噪后的时域重建。静帧预热均为 32 帧，分别用 `raster_frames` 和 `rt_frames` 调整。多帧导出的 `frame_ms` 包含预热和读回，不能用来推算持续帧率。
 
+预设在 Raster 与 VB2 + Raster 下启用 `soft_sun=1`。级联阴影先搜索遮挡物，再按投影距离与 HybridRT 共用的太阳角半径计算滤波范围。近接触处保留原有 PCF，远处用固定圆盘采样。搜索距离上限为 24 个世界单位、32 个阴影纹素，靠近级联边界时收缩。细小远处投影可能漏过稀疏搜索。用 `soft_sun=0` 做固定 PCF 对照。HybridRT 和 PathTracing 继续采样太阳圆盘。
+
 `rt_upscale=1` 在原生尺寸做抗锯齿，在较低尺寸做时域放大。已提供重建的原生降噪器不再叠加全帧滤波。检查 JSON 的 `rt_reconstruction_active` 判断本次 HybridRT 是否使用了重建。Raster 的 `raster_history_frames` 记录这次预热中实际写入时域历史的帧数。分项输出强制关闭全帧重建。PNG 用于比较最终显示，线性导出取 SceneColor HDR，在 Raster 中位于 TAA 之前，在 HybridRT 中包含已启用的重建。两者都在 Bloom 和显示变换之前。
 
 四组合回归额外检查一次开启预设的 HybridRT + VB2 法线输出，并报告两组显示差异。对同光照切换 VB2 暂设 RGB MAE 0.005 的回归上限。切换光照只记录数值，写实程度仍需逐镜头检查。

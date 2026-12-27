@@ -92,6 +92,7 @@ constexpr FeatureParameter entries[]{
   {P::frontierAov,"frontier_aov","Frontier linear output","Debug",K::choice,0,0,
       float(std::size(frontierOutputs)-1),"Frontier","",frontierOutputs},
   {P::rasterFrames,"raster_frames","Raster still frames","Renderer",K::scalar,3,1,128,"Frontier"},
+  {P::softSun,"soft_sun","Contact-hardening sun shadows","Lighting",K::toggle,0,0,1,"Frontier"},
 };
 static_assert(std::size(entries)==size_t(P::count));
 static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
@@ -141,6 +142,7 @@ void RenderSettings::applyBistroQuality()
   set("taa","1");
   set("bloom","1");
   set("raster_frames","32");
+  set("soft_sun","1");
   set("rt_samples","2");
   set("rt_bounces","3");
   set("rt_frames","32");
@@ -224,6 +226,7 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
   d.iblIntensity=v[P::sky];
   if(type()==RendererType::frontier){
     d.frontierAov=uint32_t(v[P::frontierAov]);
+    d.frontierSoftSun=!hybrid() && !reference() && bool(v[P::softSun]);
     d.referenceSkyYaw=glm::radians(v[P::skyYaw]);
   }
   d.enableGPUFrustumCulling=v[P::frustum];

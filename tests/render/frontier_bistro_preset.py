@@ -32,7 +32,7 @@ def capture(args, name, mode, vb, guide=False):
     if hybrid:
         expected.update(rays_per_lobe=2, max_bounces=3, rt_motion=True)
     else:
-        expected.update(raster_history_frames=32)
+        expected.update(raster_history_frames=32, soft_sun=True)
     for key, value in expected.items():
         if meta[key] != value:
             raise ValueError(f"{name} {key} expected {value}, got {meta[key]}")

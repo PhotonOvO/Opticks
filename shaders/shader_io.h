@@ -915,7 +915,7 @@ struct LightParams
 #else
     uint64_t ddgiProbePositionAddress;
 #endif      // BDA of float4[totalProbes] probe positions (0 when disabled)
-	uint32_t _ddgiLightPadding0;
+	float sunTanAngularRadius; // Directional shadow cone, zero keeps fixed PCF.
 	uint32_t _ddgiLightPadding1;
 
 	// Flax-style DDGI sampling (FGI-061): packed into LightParams for the

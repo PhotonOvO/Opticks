@@ -373,6 +373,51 @@ float cascadeCoverageBlendWeight(float2 shadowUv)
     return 1.0 - smoothstep(blendStartTexels, blendEndTexels, edgeDistanceTexels);
 }
 
+#if !defined(MGIP_TILE_DEFERRED) && !defined(MGIP_COMPACT_RASTER)
+// A fixed disk in cascade space keeps the sample pattern stable during a pan.
+float2 sunDiskPoint(int index, int count)
+{
+    float angle = float(index) * 2.39996323;
+    return float2(cos(angle), sin(angle)) * sqrt((float(index) + 0.5) / float(count));
+}
+
+float softSunVisibility(int cascadeIdx, float2 uv, float receiverDepth, float worldTexel,
+                        float invDepthRange, float contact, float sunSlope)
+{
+    const float texel = lighting.light.shadowMetrics.x;
+    const float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) / texel;
+    // Bound the search to 24 world units and to the valid cascade footprint.
+    const float search = min(min(32.0, edge - 1.0), 24.0 * sunSlope / worldTexel);
+    if (search <= 1.0 || invDepthRange <= 0.0) return contact;
+
+    float separation = 0.0;
+    float blockers = 0.0;
+    [unroll]
+    for (int i = 0; i < 13; ++i)
+    {
+        float2 offset = i == 0 ? float2(0.0) : sunDiskPoint(max(0, i - 1), 12) * search;
+        float z = shadowMap.SampleLevel(float3(uv + offset * texel, float(cascadeIdx)), 0.0).r;
+        // Reversed Z. Exclude adjacent samples on the receiver's own slope.
+        float gap = (z - receiverDepth) / invDepthRange;
+        float weight = gap > max(1.0, 2.0 * length(offset)) * worldTexel ? 1.0 : 0.0;
+        separation += weight * gap;
+        blockers += weight;
+    }
+    float radius = min(search, sunSlope * separation / (max(1.0, blockers) * worldTexel));
+    if (radius <= 0.75) return contact;
+    float covered = 0.0;
+    [unroll]
+    for (int i = 0; i < 24; ++i)
+    {
+        float2 offset = sunDiskPoint(i, 24) * radius;
+        float z = shadowMap.SampleLevel(float3(uv + offset * texel, float(cascadeIdx)), 0.0).r;
+        float slopeBias = 2.0 * length(offset) * worldTexel * invDepthRange;
+        covered += z > receiverDepth + slopeBias ? 1.0 : 0.0;
+    }
+    return lerp(contact, 1.0 - covered / 24.0, smoothstep(0.75, 2.0, radius));
+}
+#endif
+
 // Full-precision D32 manual PCF with smooth sub-texel weighting.
 float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
 {
@@ -423,7 +468,13 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
             weightSum += w;
         }
     }
-    return weightSum > 0.0 ? (visibility / weightSum) : 1.0;
+    float contact = weightSum > 0.0 ? (visibility / weightSum) : 1.0;
+#ifndef MGIP_COMPACT_RASTER
+    if (lighting.light.sunTanAngularRadius > 0.0)
+        return softSunVisibility(cascadeIdx, projection.xy, receiverDepth, worldTexel,
+                                 invDepthRange, contact, lighting.light.sunTanAngularRadius);
+#endif
+    return contact;
 #endif
 }
 
