@@ -225,7 +225,7 @@ int main(int argc,char** argv)
               const auto aov=size_t(settings[Parameter::frontierAov]);
               if(!settings.hybrid() || aov){
                 manifest["channel"]=catalog()[size_t(Parameter::frontierAov)].choices[aov];
-                manifest["color_space"]=(aov>=5 && aov<=9) || aov==13 ? "guide data" : "scene-linear sRGB";
+                manifest["color_space"]=(aov>=5 && aov<=9) || aov>=13 ? "guide data" : "scene-linear sRGB";
                 manifest["denoised"]=false;
                 if(aov==9) manifest["units"]="positive view-space distance";
                 if(aov==13) manifest["units"]="current UV minus previous UV";

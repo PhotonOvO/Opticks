@@ -530,7 +530,27 @@ float sampleCSMShadow(vec3 worldPos, vec3 N, vec3 L)
     return visibility;
 }
 
-vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 baseColor, float metallic, float roughness)
+struct SurfaceReflectance
+{
+    float3 diffuseBase;
+    float3 f0;
+    float metallic;
+    float roughness;
+    float transmission;
+};
+
+SurfaceReflectance decodeReflectance(float3 base, float metallic, float roughness, float aux)
+{
+    SurfaceReflectance surface;
+    surface.transmission = saturate(aux);
+    surface.diffuseBase = base * (1.0 - surface.transmission);
+    surface.f0 = frontierSpecularF0(aux, base, metallic);
+    surface.metallic = metallic;
+    surface.roughness = roughness;
+    return surface;
+}
+
+vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, SurfaceReflectance surface)
 {
     float NdotL = dot(N, L);
     if(NdotL <= 0.0)
@@ -541,7 +561,8 @@ vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 baseColor, f
     float NdotH = max(dot(N, H), 0.0);
     float VdotH = max(dot(V, H), 0.0);
 
-    vec3 F0 = lerp(vec3(0.04, 0.04, 0.04), baseColor, metallic);
+    vec3 F0 = surface.f0;
+    float roughness = surface.roughness;
     float D = NDF_GGX(NdotH, roughness);
     vec3 F = Fresnel_Schlick(VdotH, F0);
     float G = Geometry_Smith(NdotV, NdotL, roughness);
@@ -551,8 +572,8 @@ vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 baseColor, f
     vec3 specular = numerator / denominator;
 
     vec3 kS = F;
-    vec3 kD = (1.0 - kS) * (1.0 - metallic);
-    vec3 diffuse = kD * baseColor / PI;
+    vec3 kD = (1.0 - kS) * (1.0 - surface.metallic);
+    vec3 diffuse = kD * surface.diffuseBase / PI;
 
     return (diffuse + specular) * radiance * NdotL;
 }
@@ -567,13 +588,11 @@ DirectionalLightEvaluation evaluateDirectionalLight(
     vec3 N,
     vec3 V,
     vec3 worldPos,
-    vec3 baseColor,
-    float metallic,
-    float roughness)
+    SurfaceReflectance surface)
 {
     vec3 L = normalize(lighting.light.lightDirectionAndShadowStrength.xyz);
     vec3 radiance = lighting.light.lightColorAndNormalBias.rgb;
-    vec3 direct = evaluateDirectBRDF(N, V, L, radiance, baseColor, metallic, roughness);
+    vec3 direct = evaluateDirectBRDF(N, V, L, radiance, surface);
 
     const float shadowStrength = saturate(lighting.light.lightDirectionAndShadowStrength.w);
     float shadowVisibility = shadowStrength > 0.0 ? sampleCSMShadow(worldPos, N, L) : 1.0;
@@ -628,7 +647,7 @@ float localShadowVisibility(uint index, LightData light, float3 N, float3 toLigh
     return lerp(lerp(visible.x, visible.y, f.x), lerp(visible.z, visible.w, f.x), f.y);
 }
 
-vec3 evaluateLocalLight(uint index, LightData light, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluateLocalLight(uint index, LightData light, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
     const vec3 toLight = light.positionOrDirection - worldPos;
 #ifdef MGIP_COMPACT_RASTER
@@ -668,21 +687,21 @@ vec3 evaluateLocalLight(uint index, LightData light, vec3 N, vec3 V, vec3 worldP
 
     const float visibility = localShadowVisibility(index, light, N, toLight);
     const vec3 radiance = light.color * light.intensity * invDistanceSq * rangeAttenuation * spotAttenuation * visibility;
-    return evaluateDirectBRDF(N, V, L, radiance, baseColor, metallic, roughness);
+    return evaluateDirectBRDF(N, V, L, radiance, surface);
 }
 
-vec3 evaluatePointLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluatePointLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
-    return evaluateLocalLight(lightIndex, pointLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(lightIndex, pointLightBuffer[lightIndex], N, V, worldPos, surface);
 }
 
-vec3 evaluateSpotLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluateSpotLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
-    return evaluateLocalLight(uint(clusteredLight.clusterZAndLightInfo.z) + lightIndex, spotLightBuffer[lightIndex], N, V, worldPos, baseColor, metallic, roughness);
+    return evaluateLocalLight(uint(clusteredLight.clusterZAndLightInfo.z) + lightIndex, spotLightBuffer[lightIndex], N, V, worldPos, surface);
 }
 
 vec3 evaluateFlaxEmissiveAreaLights(
-    vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+    vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
     vec3 result = vec3(0.0);
     uint sourceCount = min(lighting.light.ddgiFlaxRadianceSourceParams.x,
@@ -701,13 +720,13 @@ vec3 evaluateFlaxEmissiveAreaLights(
             float3 sampleRadiance = flaxEmissiveSampleRadiance(
                 source, worldPos, sampleIndex, L, distanceToLight);
             result += evaluateDirectBRDF(
-                N, V, L, sampleRadiance, baseColor, metallic, roughness);
+                N, V, L, sampleRadiance, surface);
         }
     }
     return result;
 }
 
-vec3 evaluatePointLightsCoarse(float2 uv, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluatePointLightsCoarse(float2 uv, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
     // Direct fallback when a cluster overflows or clustered lighting is disabled
     // (legacy Coarse XY light-culling pass has been removed).
@@ -717,11 +736,11 @@ vec3 evaluatePointLightsCoarse(float2 uv, vec3 N, vec3 V, vec3 worldPos, vec3 ba
 
     for(uint lightIndex = 0; lightIndex < pointLightCount; ++lightIndex)
     {
-        accumulated += evaluatePointLight(lightIndex, N, V, worldPos, baseColor, metallic, roughness);
+        accumulated += evaluatePointLight(lightIndex, N, V, worldPos, surface);
     }
     for(uint lightIndex = 0; lightIndex < spotLightCount; ++lightIndex)
     {
-        accumulated += evaluateSpotLight(lightIndex, N, V, worldPos, baseColor, metallic, roughness);
+        accumulated += evaluateSpotLight(lightIndex, N, V, worldPos, surface);
     }
 
     return accumulated;
@@ -741,13 +760,13 @@ uint computeClusterId(float2 uv, float viewDepth)
     return clusterX + clusterY * clusterCountX + clusterZ * clusterCountX * clusterCountY;
 }
 
-vec3 evaluatePointLightsClustered(float2 uv, float viewDepth, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluatePointLightsClustered(float2 uv, float viewDepth, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
     const uint clusterId = computeClusterId(uv, viewDepth);
     const uint packedCount = clusterLightCounts[clusterId];
     if((packedCount & LClusterOverflowBit) != 0u)
     {
-        return evaluatePointLightsCoarse(uv, N, V, worldPos, baseColor, metallic, roughness);
+        return evaluatePointLightsCoarse(uv, N, V, worldPos, surface);
     }
 
     const uint lightCount = min(packedCount & LClusterCountMask, LMaxLightsPerCluster);
@@ -759,26 +778,26 @@ vec3 evaluatePointLightsClustered(float2 uv, float viewDepth, vec3 N, vec3 V, ve
         const uint packedLightIndex = clusterLightIndices[baseIndex + i];
         const uint lightIndex = packedLightIndex & LClusterLightIndexMask;
         accumulated += (packedLightIndex & LClusterLightTypeSpotBit) != 0u
-            ? evaluateSpotLight(lightIndex, N, V, worldPos, baseColor, metallic, roughness)
-            : evaluatePointLight(lightIndex, N, V, worldPos, baseColor, metallic, roughness);
+            ? evaluateSpotLight(lightIndex, N, V, worldPos, surface)
+            : evaluatePointLight(lightIndex, N, V, worldPos, surface);
     }
 
     return accumulated;
 }
 
-vec3 evaluatePointLights(float2 uv, float viewDepth, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluatePointLights(float2 uv, float viewDepth, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
     if(lightCoarseCulling.debugInfo.w > 0.5)
     {
-        return evaluatePointLightsClustered(uv, viewDepth, N, V, worldPos, baseColor, metallic, roughness);
+        return evaluatePointLightsClustered(uv, viewDepth, N, V, worldPos, surface);
     }
 
-    return evaluatePointLightsCoarse(uv, N, V, worldPos, baseColor, metallic, roughness);
+    return evaluatePointLightsCoarse(uv, N, V, worldPos, surface);
 }
 
-vec3 evaluatePointLights(float2 uv, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
+vec3 evaluatePointLights(float2 uv, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
-    return evaluatePointLights(uv, computeViewDepth(worldPos), N, V, worldPos, baseColor, metallic, roughness);
+    return evaluatePointLights(uv, computeViewDepth(worldPos), N, V, worldPos, surface);
 }
 
 float3 computeClusterHeatmap(float2 uv, float viewDepth, float3 baseColor)
@@ -949,8 +968,11 @@ vec3 evaluateRTGIDebugView(int view, vec2 uv)
 // while keeping the same BRDF weight -- preventing the double-count that occurred when SSR
 // was added on top of the full IBL specular term.  Confidence == 0 falls back to IBL
 // seamlessly, providing automatic hole-filling with energy-conserving blending.
-vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float metallic, float roughness, float ao, float4 ssr, float2 rtgiUv)
+vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance surface, float ao, float4 ssr, float2 rtgiUv)
 {
+    const vec3 baseColor = surface.diffuseBase;
+    const float metallic = surface.metallic;
+    const float roughness = surface.roughness;
     const uint ddgiDebugMode = flaxGIDebugMode();
     if(ddgiDebugMode != 0u)
     {
@@ -979,7 +1001,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
 
     if(rtgiEnabled())
     {
-        const vec3 F0rtgi = lerp(vec3(0.04, 0.04, 0.04), baseColor, metallic);
+        const vec3 F0rtgi = surface.f0;
         const float NdotVrtgi = max(dot(N, V), 0.001);
         const vec3 Frtgi = Fresnel_Schlick_Roughness(NdotVrtgi, F0rtgi, roughness);
         const vec3 kDrtgi = (1.0 - Frtgi) * (1.0 - metallic);
@@ -1037,7 +1059,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
 
     const float intensity = lighting.light.iblParams.y;
     const float maxMip = max(lighting.light.iblParams.z, 0.0);
-    const vec3 F0 = lerp(vec3(0.04, 0.04, 0.04), baseColor, metallic);
+    const vec3 F0 = surface.f0;
     const float NdotV = max(dot(N, V), 0.001);
     const vec3 F = Fresnel_Schlick_Roughness(NdotV, F0, roughness);
     const vec3 kD = (1.0 - F) * (1.0 - metallic);
@@ -1166,8 +1188,9 @@ float linearizeViewZ(float ndcDepth)
 
 // Returns float4(ssrColor * F * fade, confidence).  confidence == 0 when SSR is disabled
 // or no hit was found, allowing evaluateEnvironmentIBL to fall back cleanly to pure IBL.
-float4 evaluateSSR(float2 uv, vec3 N, vec3 V, vec3 baseColor, float metallic, float roughness)
+float4 evaluateSSR(float2 uv, vec3 N, vec3 V, SurfaceReflectance surface)
 {
+    const float roughness = surface.roughness;
     // RTGI replaces SSR with traced reflections (T3.2).
     if(rtgiEnabled())
     {
@@ -1223,7 +1246,7 @@ float4 evaluateSSR(float2 uv, vec3 N, vec3 V, vec3 baseColor, float metallic, fl
     // thin features never produce a hard zero where the raw SSR still had a hit.
     const float4 ssrSample = weightSum > 1.0e-5 ? sum / weightSum : centerTap;
 
-    const vec3 F0 = lerp(vec3(0.04, 0.04, 0.04), baseColor, metallic);
+    const vec3 F0 = surface.f0;
     const vec3 F = Fresnel_Schlick_Roughness(max(dot(N, V), 0.001), F0, roughness);
     const float roughnessFade = saturate(1.0 - roughness / 0.72);
     const float confidence = saturate(ssrSample.a) * roughnessFade;
@@ -1315,7 +1338,7 @@ float4 fragmentMain(VSOutput input) : SV_Target
 #else
     float4 baseColorSample = getBindlessTexture(kGBufferBaseColorIndex).Sample(input.uv);
     float4 packedSample    = getBindlessTexture(kGBufferPackedNormalMaterialIndex).Sample(input.uv);
-    float4 emissiveSample  = getBindlessTexture(kGBufferEmissiveIndex).Sample(input.uv);
+    float4 emissiveSample  = combinedTextureLoad(getBindlessTexture(kGBufferEmissiveIndex), int3(int2(input.position.xy), 0));
     float  depthSample     = getBindlessTexture(kGBufferDepthIndex).Sample(input.uv).r;
 #endif
 
@@ -1339,6 +1362,8 @@ float4 fragmentMain(VSOutput input) : SV_Target
     vec3 baseColor = saturate(baseColorSample.rgb);
     float metallic = saturate(packedSample.b);
     float roughness = saturateRoughness(baseColorSample.a);
+    const SurfaceReflectance surface = decodeReflectance(baseColor, metallic, roughness,
+        lighting.light.hasSurfaceAux != 0u ? emissiveSample.a : 0.0);
     float ao = saturate(packedSample.a);
     if(lighting.light.indirectLightingLifecycleInfo.x > 0.5)
     {
@@ -1364,32 +1389,32 @@ float4 fragmentMain(VSOutput input) : SV_Target
 
     // Evaluate SSR first so its confidence can drive IBL specular blending, avoiding the
     // double-count that results from adding SSR on top of full IBL specular.
-    float4 ssr = evaluateSSR(input.uv, N, V, baseColor, metallic, roughness);
-    vec3 ambient = evaluateEnvironmentIBL(worldPos, N, V, baseColor, metallic, roughness, ao, ssr, input.uv);
+    float4 ssr = evaluateSSR(input.uv, N, V, surface);
+    vec3 ambient = evaluateEnvironmentIBL(worldPos, N, V, surface, ao, ssr, input.uv);
     vec3 directColor = vec3(0.0, 0.0, 0.0);
     float shadowSignal = 1.0;
     if(lighting.light.indirectLightingLifecycleInfo.w > 0.5)
     {
         const float4 rtDiffSample = getBindlessTexture(kRTDirectDiffuseIndex).SampleLevel(input.uv, 0.0);
         const float3 rtSpecSample = getBindlessTexture(kRTDirectSpecularIndex).SampleLevel(input.uv, 0.0).rgb;
-        const float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
+        const float3 F0 = surface.f0;
         const float3 kD = (1.0 - F0) * (1.0 - metallic);
         const vec3 rtDiffuse = all(isfinite(rtDiffSample.rgb))
             ? max(rtDiffSample.rgb, float3(0.0, 0.0, 0.0)) : float3(0.0, 0.0, 0.0);
         const vec3 rtSpecular = all(isfinite(rtSpecSample))
             ? max(rtSpecSample, float3(0.0, 0.0, 0.0)) : float3(0.0, 0.0, 0.0);
-        directColor = kD * baseColor * rtDiffuse + rtSpecular;
+        directColor = kD * surface.diffuseBase * rtDiffuse + rtSpecular;
         shadowSignal = isfinite(rtDiffSample.a) ? saturate(rtDiffSample.a) : 1.0;
     }
     else
     {
         DirectionalLightEvaluation directional =
-            evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness);
-        vec3 pointLights = evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness);
+            evaluateDirectionalLight(N, V, worldPos, surface);
+        vec3 pointLights = evaluatePointLights(input.uv, N, V, worldPos, surface);
         directColor = directional.color + pointLights;
         shadowSignal = directional.shadowSignal;
     }
-    vec3 emissiveAreaLights = evaluateFlaxEmissiveAreaLights(N, V, worldPos, baseColor, metallic, roughness);
+    vec3 emissiveAreaLights = evaluateFlaxEmissiveAreaLights(N, V, worldPos, surface);
 
     vec3 color = ambient + directColor + emissiveAreaLights + emissiveSample.rgb;
     // Term isolation views: 9 = direct + shadows only, 10 = indirect (GI) only. They let a dark
@@ -1480,7 +1505,7 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 #else
     float4 baseColorSample = getBindlessTexture(kGBufferBaseColorIndex).Sample(input.uv);
     float4 packedSample    = getBindlessTexture(kGBufferPackedNormalMaterialIndex).Sample(input.uv);
-    float4 emissiveSample  = getBindlessTexture(kGBufferEmissiveIndex).Sample(input.uv);
+    float4 emissiveSample  = combinedTextureLoad(getBindlessTexture(kGBufferEmissiveIndex), int3(int2(input.position.xy), 0));
     float  depthSample     = getBindlessTexture(kGBufferDepthIndex).Sample(input.uv).r;
 #endif
     const uint channel = uint(lighting.light.iblDebugInfo.w);
@@ -1495,8 +1520,10 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     float3 baseColor = saturate(baseColorSample.rgb);
     float metallic = saturate(packedSample.b);
     float roughness = saturateRoughness(baseColorSample.a);
-    DirectionalLightEvaluation sun = evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness);
-    float3 direct = sun.color + evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness);
+    const SurfaceReflectance surface = decodeReflectance(baseColor, metallic, roughness,
+        lighting.light.hasSurfaceAux != 0u ? emissiveSample.a : 0.0);
+    DirectionalLightEvaluation sun = evaluateDirectionalLight(N, V, worldPos, surface);
+    float3 direct = sun.color + evaluatePointLights(input.uv, N, V, worldPos, surface);
     float3 ambient = mobileIndirect(worldPos,N,V,baseColor,metallic,roughness,saturate(packedSample.a));
     float3 hdrColor = max(ambient + direct + emissiveSample.rgb, 0.0);
     float shadowSignal = sun.shadowSignal;
@@ -1526,6 +1553,8 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     vec3 baseColor = saturate(baseColorSample.rgb);
     float metallic = saturate(packedSample.b);
     float roughness = saturateRoughness(baseColorSample.a);
+    const SurfaceReflectance surface = decodeReflectance(baseColor, metallic, roughness,
+        lighting.light.hasSurfaceAux != 0u ? emissiveSample.a : 0.0);
     float ao = saturate(packedSample.a);
     if(lighting.light.indirectLightingLifecycleInfo.x > 0.5)
     {
@@ -1545,42 +1574,43 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
         return float4(hardwareProbeDebug(worldPos, N, V, surfaceView), 1.0);
 
     // Evaluate SSR first so its confidence can drive IBL specular blending.
-    float4 ssr = evaluateSSR(input.uv, N, V, baseColor, metallic, roughness);
-    vec3 ambient = evaluateEnvironmentIBL(worldPos, N, V, baseColor, metallic, roughness, ao, ssr, input.uv);
+    float4 ssr = evaluateSSR(input.uv, N, V, surface);
+    vec3 ambient = evaluateEnvironmentIBL(worldPos, N, V, surface, ao, ssr, input.uv);
     vec3 directColor = vec3(0.0, 0.0, 0.0);
     float shadowSignal = 1.0;
     if(lighting.light.indirectLightingLifecycleInfo.w > 0.5)
     {
         const float4 rtDiffSample = getBindlessTexture(kRTDirectDiffuseIndex).SampleLevel(input.uv, 0.0);
         const float3 rtSpecSample = getBindlessTexture(kRTDirectSpecularIndex).SampleLevel(input.uv, 0.0).rgb;
-        const float3 F0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
+        const float3 F0 = surface.f0;
         const float3 kD = (1.0 - F0) * (1.0 - metallic);
         const vec3 rtDiffuse = all(isfinite(rtDiffSample.rgb))
             ? max(rtDiffSample.rgb, float3(0.0, 0.0, 0.0)) : float3(0.0, 0.0, 0.0);
         const vec3 rtSpecular = all(isfinite(rtSpecSample))
             ? max(rtSpecSample, float3(0.0, 0.0, 0.0)) : float3(0.0, 0.0, 0.0);
-        directColor = kD * baseColor * rtDiffuse + rtSpecular;
+        directColor = kD * surface.diffuseBase * rtDiffuse + rtSpecular;
         shadowSignal = isfinite(rtDiffSample.a) ? saturate(rtDiffSample.a) : 1.0;
     }
     else
     {
         DirectionalLightEvaluation directional =
-            evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness);
-        vec3 pointLights = evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness);
+            evaluateDirectionalLight(N, V, worldPos, surface);
+        vec3 pointLights = evaluatePointLights(input.uv, N, V, worldPos, surface);
         directColor = directional.color + pointLights;
         shadowSignal = directional.shadowSignal;
     }
-    vec3 emissiveAreaLights = evaluateFlaxEmissiveAreaLights(N, V, worldPos, baseColor, metallic, roughness);
+    vec3 emissiveAreaLights = evaluateFlaxEmissiveAreaLights(N, V, worldPos, surface);
 
     if(channel != 0)
     {
         float3 incident = directColor + emissiveAreaLights;
         if(channel == kOutputSun)
-            incident = evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness).color;
+            incident = evaluateDirectionalLight(N, V, worldPos, surface).color;
         if(channel == kOutputLocal)
-            incident = evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness) + emissiveAreaLights;
+            incident = evaluatePointLights(input.uv, N, V, worldPos, surface) + emissiveAreaLights;
         return float4(frontierOutput(channel, incident, ambient, emissiveSample.rgb,
-            baseColor, N, roughness, metallic, viewDepth, surfaceMotion(worldPos, packedSample.a)), 1.0);
+            baseColor, N, roughness, metallic, viewDepth, surfaceMotion(worldPos, packedSample.a),
+            surface.transmission, surface.f0), 1.0);
     }
     vec3 hdrColor =
         max(ambient + directColor + emissiveAreaLights + emissiveSample.rgb, 0.0);

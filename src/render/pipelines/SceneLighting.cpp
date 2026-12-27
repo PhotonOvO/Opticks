@@ -267,6 +267,7 @@ namespace demo
 		// bridges through the same probe atlases, so this uses the shared probe
 		// data gate rather than the Current-DDGI-only mode gate.
 		const DDGIConfig& ddgiConfig = gi.getDDGIConfig();
+        lightingUniforms.light.hasSurfaceAux = m_sceneTargets.m_requireMaterialAlpha ? 1u : 0u;
         lightingUniforms.light.sunTanAngularRadius = params.debugOptions.frontierSoftSun
             ? std::tan(std::max(0.f, ddgiConfig.rtSunAngularRadius)) : 0.f;
 		if (gi.isFlaxStyleDDGIRequested())

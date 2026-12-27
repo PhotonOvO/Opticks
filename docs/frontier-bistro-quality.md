@@ -138,6 +138,9 @@ python tests/render/frontier_quality.py build/MGIPViewer.exe build/west/west.glt
 |Emission|当前表面自发光|
 |Albedo / Normal / Roughness / Metallic|基础色、映射到 0–1 的世界空间着色法线、粗糙度和金属度|
 |ViewDepth / Motion|正视空间深度 / 无抖动的当前 UV 减上一帧 UV|
+|Transmission / F0|表面透射系数 / 法线入射时的 RGB 反射率。两者都是材质数据|
+
+West 的外窗使用 `OPAQUE` 与 `KHR_materials_transmission`。两种可见性路径都把透射系数写入自发光缓冲的 alpha。采用高光光泽度工作流时，该通道的负值保存压缩的 F0。Raster 和 HybridRT 一致保留镜面反射，只对漫反射乘以剩余比例。Albedo 保留原始底色。Raster 当前未重建窗后物体，透射系数视图不能用于评估折射结果。
 
 测试检查实际可见性前端、相机矩阵、天空、材质范围、静态速度、法线差异和光照合成。不同分项来自独立进程，报告同时记录跨帧相对绝对误差与超出半精度舍入范围的通道数。默认要求合成的相对 L1 误差不超过 0.2%，且超出舍入范围的通道比例不超过 0.3%。添加 `--strict` 可以要求所有通道均在半精度容差内。添加 `--check-only` 可以复核已有数据。
 

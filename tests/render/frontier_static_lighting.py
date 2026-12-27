@@ -61,6 +61,13 @@ class StaticLightingTests(unittest.TestCase):
         self.assertAlmostEqual(atlas[32, 96, 0] * rays[31, 31, 2], 1, places=5)
         self.assertGreater(atlas[1, 65, 0], 100)
 
+    def test_thin_glass_only_bounces_the_diffuse_remainder(self):
+        scene = self.scene(1.0)
+        material = scene.doc["materials"][0]
+        material["pbrMetallicRoughness"]["metallicFactor"] = 0
+        material["extensions"] = {"KHR_materials_transmission": {"transmissionFactor": 0.9}}
+        np.testing.assert_allclose(DiffuseMaterials(scene).factors[0], 0.096, atol=1e-6)
+
     def test_light_housing_blocks_direct_and_bounce(self):
         # A 2 cm gap behind the opaque plane must not let light through.
         scene = self.scene(1.0)

@@ -14,7 +14,8 @@ from frontier_compare import read
 
 MODES = ("DiagnosticRaster", "HybridRT")
 CHANNELS = ("Raw", "Direct", "Sun", "Local", "IndirectDiffuse", "IndirectSpecular",
-            "Emission", "Normal", "Albedo", "Roughness", "Metallic", "ViewDepth", "Motion")
+            "Emission", "Normal", "Albedo", "Roughness", "Metallic", "ViewDepth", "Motion",
+            "Transmission", "F0")
 
 
 def capture(args, mode, vb, channel):
@@ -67,7 +68,7 @@ def measure(data):
             raise ValueError(f"Empty or constant {key} buffer")
     if np.abs(data["Motion"]).max() > 1e-4:
         raise ValueError("Unexpected motion at a locked camera")
-    for key in ("Normal", "Albedo", "Metallic", "Roughness"):
+    for key in ("Normal", "Albedo", "Metallic", "Roughness", "Transmission", "F0"):
         if data[key].min() < 0 or data[key].max() > 1:
             raise ValueError(f"Out of range {key}")
     sky = data["ViewDepth"][:, :, 0] == 0

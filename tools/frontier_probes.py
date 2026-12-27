@@ -34,6 +34,8 @@ class DiffuseMaterials:
                 tex = pbr.get("baseColorTexture")
                 color = np.array(pbr.get("baseColorFactor", [1] * 4)[:3], dtype="f")
                 color *= 0.96 * (1.0 - pbr.get("metallicFactor", 1))
+            glass = mat.get("extensions", {}).get("KHR_materials_transmission", {})
+            color *= 1.0 - np.clip(glass.get("transmissionFactor", 0.0), 0.0, 1.0)
             self.factors.append(color)
             if tex is not None:
                 index = scene.doc["textures"][tex["index"]]["source"]

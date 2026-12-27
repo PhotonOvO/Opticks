@@ -17,7 +17,7 @@ constexpr const char* reuseModes[]{"Off","GI","PT"};
 constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal","ReflectionMotion"};
 // Identical public channels for raster + HybridRT, independent of visibility backend.
 constexpr const char* frontierOutputs[]{"Beauty","Direct","IndirectDiffuse","IndirectSpecular","Emission",
-                                        "Albedo","Normal","Roughness","Metallic","ViewDepth","Raw","Sun","Local","Motion"};
+                                        "Albedo","Normal","Roughness","Metallic","ViewDepth","Raw","Sun","Local","Motion","Transmission","F0"};
 constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission"};
 constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity","Probes","DDGI Irradiance","DDGI Visibility","DDGI Cascades"};
 constexpr const char* probeCascades[]{"Near","Far","Both","Outer","All"};

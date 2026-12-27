@@ -15,10 +15,23 @@ static const uint kOutputRaw = 10;
 static const uint kOutputSun = 11;
 static const uint kOutputLocal = 12;
 static const uint kOutputMotion = 13;
+static const uint kOutputTransmission = 14;
+static const uint kOutputF0 = 15;
+
+// The GBuffer and compact material bin both preserve the auxiliary half.
+// The negative values encode specular-glossiness. Positive values reserve
+// part of the diffuse lobe for thin transmission.
+float3 frontierSpecularF0(float aux, float3 albedo, float metallic)
+{
+    if (aux >= 0.0) return lerp(float3(0.04), albedo, metallic);
+    uint q = f32tof16(-aux) - 1024u;
+    float3 f = float3(q & 31u, (q >> 5) & 31u, q >> 10) / float3(31,31,15);
+    return f * f;
+}
 
 float3 frontierOutput(uint channel, float3 direct, float3 indirect, float3 emission,
                       float3 base, float3 normal, float roughness, float metallic,
-                      float viewDepth, float2 velocity)
+                      float viewDepth, float2 velocity, float transmission, float3 specularF0)
 {
     switch(channel)
     {
@@ -32,6 +45,8 @@ float3 frontierOutput(uint channel, float3 direct, float3 indirect, float3 emiss
         case kOutputMetallic: return float3(metallic);
         case kOutputDepth: return float3(viewDepth);
         case kOutputMotion: return float3(velocity, 0.0);
+        case kOutputTransmission: return float3(transmission);
+        case kOutputF0: return specularF0;
         default: return direct + indirect + emission;
     }
 }
