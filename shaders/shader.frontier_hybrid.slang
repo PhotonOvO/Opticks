@@ -1,5 +1,6 @@
 // Frontier's raster primary and DXR secondary integrator. All radiance is scene-linear.
 #define FRONTIER_HYBRID 1
+#include "frontier_output.h"
 #include "intro/intro_reference_pt.slang"
 #ifndef FRONTIER_METAL_PREVIEW
 #include "NRD.hlsli"
@@ -931,6 +932,8 @@ void frontierHybridMain(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uin
 #endif
     IntroHit h=primaryHit(p);
     float3 V=normalize(introConst.cameraPosition.xyz-h.position);
+    // Legacy rt_view uses 0..16. Raw AOVs never read the denoised signals.
+    const uint channel=uint(max(0.0, introConst.params0.w-16.0));
 #ifdef FRONTIER_METAL_FX
     // MetalFX consumes scene-linear color and separate material guides.
     // Alias the REBLUR signals only after all secondary rays have finished.
@@ -1012,6 +1015,12 @@ void frontierHybridMain(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uin
                 LightSample sun=evaluateLight(h,V,0,rng.state);
                 if(visibility(h,sun)){sunDiff=sun.diff;sunSpec=sun.spec;}
             }
+            // A sun-only scene samples the sun through the reservoir itself.
+            if(channel==kOutputSun && r.light!=0) vis=0;
+            if(channel==kOutputLocal){
+                if(r.light==0) vis=0;
+                sunDiff=0;sunSpec=0;
+            }
             directDiff[p]=float4(a.diff*(r.w*vis)+sunDiff,vis);
             directSpec[p]=float4(a.spec*(r.w*vis)+sunSpec,r.w>0?r.light+1:0);
             // Keep the unshadowed proposal. Visibility is re-tested every frame.
@@ -1053,7 +1062,7 @@ void frontierHybridMain(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uin
         }
         signal/=float(samples);
         if(flags()&8u)storeMoments(p,spec,moments,signal);
-        if(spec)directSpec[p]=float4(directSpec[p].rgb+areaSum/float(samples),directSpec[p].a);
+        if(spec && channel!=kOutputSun)directSpec[p]=float4(directSpec[p].rgb+areaSum/float(samples),directSpec[p].a);
         hd/=float(samples);
 #ifdef FRONTIER_METAL_PREVIEW
         float3 raw=spec?directSpec[p].rgb:directDiff[p].rgb;
@@ -1080,6 +1089,13 @@ void frontierHybridMain(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uin
             diffuseGI[p]=float4(signal,hd);
             diffuseInput[p]=packed;
         }
+        return;
+    }
+    if(channel!=0){
+        float3 indirect=channel==kOutputReflection ? specularGI[p].rgb :
+                       channel==kOutputDiffuseGI ? diffuseGI[p].rgb : diffuseGI[p].rgb+specularGI[p].rgb;
+        hdr[p]=float4(frontierOutput(channel,directDiff[p].rgb+directSpec[p].rgb,indirect,
+            h.emissive,h.albedo,h.shadingNormal,h.roughness,h.metallic,z,motionBuffer[p]),1);
         return;
     }
 #ifdef FRONTIER_METAL_PREVIEW

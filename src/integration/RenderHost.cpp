@@ -379,6 +379,7 @@ public:
             {"pipeline",rendererName(type)},{"backend",rhi::toString(backend)},
             {"mode",useRays?"HybridRT":probeState.hardwareTraceEncoded?"RT DDGI":settings.modeName()},{"preview_sun_active",previewSun},
             {"denoiser",denoiser},
+            {"frontier_aov",int(settings[Parameter::frontierAov])},
             {"hybrid_view",settings.hybrid()?int(request.settings[Parameter::rayView]):0},
             {"aov",settings.reference()?int(request.settings[Parameter::aov]):0},
             {"converged",settings.reference() && session.referenceControl->getIntroReferenceState().converged()},

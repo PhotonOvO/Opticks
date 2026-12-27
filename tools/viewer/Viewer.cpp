@@ -77,8 +77,8 @@ int main(int argc,char** argv)
       throw std::runtime_error("--benchmark-seconds requires HybridRT and --output");
     if(!linearOutput.empty() && !linearOutput.ends_with(".pfm") && !linearOutput.ends_with(".exr"))
       throw std::runtime_error("Expected a .pfm or .exr linear HDR path");
-    if(!linearOutput.empty() && ((!settings.reference() && !settings.hybrid()) || output.empty() || linearOutput==output))
-      throw std::runtime_error("--hdr requires Frontier PathTracing or HybridRT with a separate --output preview");
+    if(!linearOutput.empty() && (settings.type()!=demo::RendererType::frontier || output.empty() || linearOutput==output))
+      throw std::runtime_error("--hdr requires Frontier with a separate --output preview");
     auto scene=std::make_unique<RenderScene>();
     demo::GltfLoader loader;
     if(!loader.load(argv[1],scene->model)) throw std::runtime_error(loader.getLastError());
@@ -213,6 +213,31 @@ int main(int argc,char** argv)
               manifest["compact"]=bool(settings[Parameter::compact]);
               for(auto key:{"seed","target_spp","samples_per_dispatch"}) manifest.erase(key);
             }
+            if(!settings.reference()){
+              const auto aov=size_t(settings[Parameter::frontierAov]);
+              if(!settings.hybrid() || aov){
+                manifest["channel"]=catalog()[size_t(Parameter::frontierAov)].choices[aov];
+                manifest["color_space"]=(aov>=5 && aov<=9) || aov==13 ? "guide data" : "scene-linear sRGB";
+                manifest["denoised"]=false;
+                if(aov==9) manifest["units"]="positive view-space distance";
+                if(aov==13) manifest["units"]="current UV minus previous UV";
+              }
+              if(!settings.hybrid()){
+                for(auto key:{"seed","target_spp","samples_per_dispatch","max_bounces"}) manifest.erase(key);
+                const auto view=size_t(settings[Parameter::debugView]);
+                if(view){
+                  manifest["channel"]=catalog()[size_t(Parameter::debugView)].choices[view];
+                  manifest["color_space"]="raster debug preview";
+                }
+              }
+              const auto active=settings.screen();
+              manifest["taa"]=active.history;
+              manifest["bloom"]=active.bloom;
+              manifest["gtao"]=active.gtao;
+              manifest["ssr"]=active.ssr;
+            }
+            manifest["point_power"]=settings[Parameter::power];
+            manifest["exposure"]=settings[Parameter::exposure];
             std::ofstream file(linearOutput+".json");
             if(!(file<<manifest.dump(2))) throw std::runtime_error("Cannot write HDR manifest");
           }

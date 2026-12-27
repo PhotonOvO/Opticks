@@ -98,7 +98,30 @@ P0 为三条路径同时交付的基础画质。P1 为写实版验收前必须�
 |时域与切换|锁曝光测试静止抖动、平移、快速遮挡与模式切换，检查速度、反射命中距离、历史权重和曝光曲线。连续帧无黑帧、明显残影或无原因的全屏亮度阶跃|
 |性能|先逐项记录几何、阴影、GI、反射、透明、重建与合成的耗时。若选 60 fps 档，整帧预算为 16.67 ms，需在目标机器单独验证持续运行|
 
-## 07　对照依据与范围
+## 07　复现分项测试
+
+使用支持 HybridRT 的 MGIPViewer、固定相机的 West 场景和同一张 HDR 环境图。离线测试需要 Python、NumPy、OpenEXR 和 Pillow。
+
+```powershell
+$env:MGIP_ENVIRONMENT_PATH = (Resolve-Path 'resources/texture/environment/lilienstein_4k.ktx2').Path
+python tests/render/frontier_quality.py build/MGIPViewer.exe build/west/west.gltf build/quality-check
+```
+
+`frontier_aov` 在两条实时光照路径上共用，保留 `tvb2` 选择。单次导出使用 `--hdr out.exr --output out.png`，对照时读取 EXR 和同名 JSON。PNG 经显示变换，仅用于预览。Beauty 使用正常合成。其余选项仅包含不透明与遮罩表面，背景清零，跳过透明、整帧 TAA 和 Bloom。HybridRT 分项取降噪前的信号。
+
+|输出|定义|
+|---|---|
+|Raw|未量化、未经过镜头效果的表面辐射亮度，保存为半精度浮点|
+|Direct|太阳和局部直接光之和，排除表面自身发光|
+|Sun / Local|太阳直接光 / 局部灯和采样发光体的直接贡献|
+|IndirectDiffuse / IndirectSpecular|间接漫反射 / 间接镜面反射|
+|Emission|当前表面自发光|
+|Albedo / Normal / Roughness / Metallic|基础色、映射到 0–1 的世界空间着色法线、粗糙度和金属度|
+|ViewDepth / Motion|正视空间深度 / 无抖动的当前 UV 减上一帧 UV|
+
+测试检查实际可见性前端、相机矩阵、天空、材质范围、静态速度、法线差异和光照合成。不同分项来自独立进程，报告同时记录跨帧相对绝对误差与超出半精度舍入范围的通道数。默认要求合成的相对 L1 误差不超过 0.2%，且超出舍入范围的通道比例不超过 0.3%。添加 `--strict` 可以要求所有通道均在半精度容差内。添加 `--check-only` 可以复核已有数据。
+
+## 08　对照依据与范围
 本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。页面为设计和现状记录，所有目标及建议门槛均待实现与复核。
 
 Windows D3D12 · RTX 5060 Ti · Bistro West · 960 × 540 · scale 1 · 固定场景相机 · AgX · exposure 1 · pt_sky 0.3 · point_power 1。Raster 启用 TAA、GTAO、SSR 和 Bloom。HybridRT 为 2 samples、3 bounces、32 帧，基线配置屏蔽 Bloom。VB2 使用普通材质解析。参考图为 64 spp、4 bounces。未把这次静帧测试作为帧率验收。

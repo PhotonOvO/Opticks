@@ -33,7 +33,7 @@ namespace demo
 
 	void ForwardPass::execute(const PassContext& context) const
 	{
-		if (context.params == nullptr || context.transientAllocator == nullptr
+		if (context.params == nullptr || context.params->debugOptions.frontierAov || context.transientAllocator == nullptr
 			|| context.commandBuffer == nullptr
 			|| context.passBindings == nullptr || m_visibility == nullptr)
 		{

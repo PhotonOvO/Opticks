@@ -441,7 +441,8 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
     pc.sun=glm::vec4(glm::dot(sun.direction,sun.direction)>0?glm::normalize(-sun.direction):glm::vec3(0,1,0),1);
     pc.color=glm::vec4(sun.color,float(textures.size()));
     pc.params0={0,float(state.frame&0xffffff),float((cfg.restir?1:0)|(cfg.compact?2:0)|(cfg.lightTree?1024:0)|(cfg.pathReuse<<11)|(cfg.guiding?32768:0)|(cfg.wavefront?65536:0)|
-        (cfg.objectMotion?64:0)|(cfg.adaptive && cfg.compact && (cfg.samples>1 || cfg.wavefront)?32:0)|(cfg.worldCache?4:0)|(cfg.adaptive?8:0)|(scene.lastUpdate.revision!=state.geometryRevision?16:0)),float(cfg.view)};
+        (cfg.objectMotion?64:0)|(cfg.adaptive && cfg.compact && (cfg.samples>1 || cfg.wavefront)?32:0)|(cfg.worldCache?4:0)|(cfg.adaptive?8:0)|(scene.lastUpdate.revision!=state.geometryRevision?16:0)),
+        float(options.frontierAov ? 16u + options.frontierAov : cfg.view)};
     pc.params1={cfg.maxDistance,cfg.bias,options.referenceSkyYaw,options.enableIBL?options.iblIntensity:0.f};
     pc.extent={float(extent.width),float(extent.height),prevEye.x,prevEye.y};
     pc.params2={float(points),float(spots),float(cfg.samples),float(cfg.bounces)};

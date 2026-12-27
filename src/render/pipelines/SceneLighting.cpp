@@ -244,7 +244,8 @@ namespace demo
             !m_lightingFeature.localProbeView.isNull() && glm::all(glm::greaterThan(params.debugOptions.reflectionProbeExtent,glm::vec3(0))) ? 1.f : 0.f);
         lightingUniforms.light.iblDebugInfo =
 			glm::vec4(static_cast<float>(params.debugOptions.iblDebugMode),
-			          m_lightingFeature.iblResources.isSplitSumReady() ? 1.0f : 0.0f, 0.0f, 0.0f);
+			          m_lightingFeature.iblResources.isSplitSumReady() ? 1.0f : 0.0f,
+                      params.debugOptions.referenceSkyYaw, float(params.debugOptions.frontierAov));
 		// indirectLightingLifecycleInfo.x: AO active (RTAO if active, else GTAO if RTGI is off & pipelines ready).
 		// indirectLightingLifecycleInfo.y: SSR active (suppressed when RTGI reflections replace SSR).
 		// indirectLightingLifecycleInfo.z: RTGI debug view selector.

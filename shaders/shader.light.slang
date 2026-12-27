@@ -14,6 +14,7 @@ typedef uint16_t4 CoarseBounds;
 // LightPass shader: deferred PBR lighting with coarse point-light culling and cascaded shadow maps.
 
 #include "shader_io.h"
+#include "frontier_output.h"
 // DDGI SampleProbe (Wave D3-1): include-only module; pulls in ddgi_common.slang,
 // whose signNotZero overloads replace the local copy this file used to define.
 #include "ddgi_sample_probe.slang"
@@ -195,9 +196,19 @@ float2 directionToEquirectUv(vec3 direction)
     return float2(u, 1.0 - v);
 }
 
+// Match PT longitude for split-sum and equirectangular IBL.
+float3 environmentDirection(float3 d)
+{
+    float angle = lighting.light.iblDebugInfo.z;
+    if(angle == 0.0) return d;
+    float s, c;
+    sincos(angle, s, c);
+    return float3(c * d.x + s * d.z, d.y, c * d.z - s * d.x);
+}
+
 vec3 sampleEquirectEnvironment(vec3 direction, float mipLevel)
 {
-    return max(getBindlessTexture(kIBLEnvironmentIndex).SampleLevel(directionToEquirectUv(direction), mipLevel).rgb, 0.0);
+    return max(getBindlessTexture(kIBLEnvironmentIndex).SampleLevel(directionToEquirectUv(environmentDirection(direction)), mipLevel).rgb, 0.0);
 }
 
 float2 clipPositionToFramebufferUv(float2 clipPosition)
@@ -919,6 +930,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     const bool useIBL = lighting.light.iblParams.x > 0.5 && lighting.light.iblParams.w > 0.5;
     if (!useIBL)
     {
+        if(uint(lighting.light.iblDebugInfo.w) == kOutputReflection) return float3(0);
         const vec3 ambientTerm = lighting.light.ambientColorAndTexelSize.rgb * baseColor * ao;
         if (flaxDDGIEnabled())
         {
@@ -947,10 +959,10 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
     const bool useSplitSumIBL = lighting.light.iblDebugInfo.y > 0.5;
     if(useSplitSumIBL)
     {
-        const vec3 irradiance = max(iblIrradianceMap.Sample(N).rgb, 0.0);
-        const vec3 prefiltered = max(iblPrefilteredMap.SampleLevel(R, roughness * maxMip).rgb, 0.0);
+        const vec3 irradiance = max(iblIrradianceMap.Sample(environmentDirection(N)).rgb, 0.0);
+        const vec3 prefiltered = max(iblPrefilteredMap.SampleLevel(environmentDirection(R), roughness * maxMip).rgb, 0.0);
         specEnvBRDF = iblBrdfLut.Sample(float2(NdotV, roughness)).rg;
-        unoccludedReflIrradiance = max(iblIrradianceMap.Sample(R).rgb, 0.0);
+        unoccludedReflIrradiance = max(iblIrradianceMap.Sample(environmentDirection(R)).rgb, 0.0);
         diffuse = kD * irradiance * baseColor / PI;
         // Blend SSR radiance into the specular term at the same BRDF weight, replacing the
         // prefiltered env sample where SSR confidence is high.
@@ -1001,6 +1013,9 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, vec3 baseColor, float
         diffuse = lerp(diffuse, bounced, weight);
     }
 
+    const uint channel = uint(lighting.light.iblDebugInfo.w);
+    if(channel == kOutputDiffuseGI) return diffuse * ao;
+    if(channel == kOutputReflection) return finalSpecular;
     const uint debugMode = uint(lighting.light.iblDebugInfo.x);
     if(debugMode == 1u)
     {
@@ -1337,6 +1352,16 @@ float3 mobileIndirect(float3 world, float3 N, float3 V, float3 base, float metal
 }
 #endif
 
+float2 surfaceMotion(float3 worldPos, float aux)
+{
+    float4 currentClip = mul(camera.unjitteredViewProjection, float4(worldPos, 1.0));
+    float4 previousClip = mul(camera.prevUnjitteredViewProjection, float4(worldPos, 1.0));
+    float2 velocity = ndcToFramebufferUv(currentClip.xy / max(currentClip.w, 1.0e-5))
+                    - ndcToFramebufferUv(previousClip.xy / max(previousClip.w, 1.0e-5));
+    if(camera.motionOptions.x > 0 && aux < 0) velocity += decodeMotionAux(aux);
+    return velocity;
+}
+
 [shader("fragment")]
 float4 fragmentHdrMain(VSOutput input) : SV_Target
 {
@@ -1351,6 +1376,8 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     float4 emissiveSample  = getBindlessTexture(kGBufferEmissiveIndex).Sample(input.uv);
     float  depthSample     = getBindlessTexture(kGBufferDepthIndex).Sample(input.uv).r;
 #endif
+    const uint channel = uint(lighting.light.iblDebugInfo.w);
+    if(channel != 0 && depthSample <= 0.0001) return float4(0, 0, 0, 1);
 
 #ifdef MGIP_COMPACT_RASTER
     if (depthSample <= 0.0001)
@@ -1438,6 +1465,16 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
     }
     vec3 emissiveAreaLights = evaluateFlaxEmissiveAreaLights(N, V, worldPos, baseColor, metallic, roughness);
 
+    if(channel != 0)
+    {
+        float3 incident = directColor + emissiveAreaLights;
+        if(channel == kOutputSun)
+            incident = evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness).color;
+        if(channel == kOutputLocal)
+            incident = evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness) + emissiveAreaLights;
+        return float4(frontierOutput(channel, incident, ambient, emissiveSample.rgb,
+            baseColor, N, roughness, metallic, viewDepth, surfaceMotion(worldPos, packedSample.a)), 1.0);
+    }
     vec3 hdrColor =
         max(ambient + directColor + emissiveAreaLights + emissiveSample.rgb, 0.0);
     // Term isolation views: 9 = direct + shadows, 10 = indirect (GI). Lets a dark patch be
@@ -1484,6 +1521,7 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 [shader("fragment")]
 float4 fragmentSkyboxMain(VSOutput input) : SV_Target
 {
+    if(lighting.light.iblDebugInfo.w != 0) return float4(0, 0, 0, 1);
     return float4(evaluateEnvironmentBackground(input.uv), 1.0);
 }
 
@@ -1753,20 +1791,10 @@ float4 fragmentVelocityMain(VSOutput input) : SV_Target
     float4 currentClip = float4(currentNdc, depthSample, 1.0);
     float4 worldPos = mul(camera.inverseViewProjection, currentClip);
     worldPos.xyz /= max(worldPos.w, 1.0e-5);
-    worldPos.w = 1.0;
-
-    float4 currentUnjitteredClip = mul(camera.unjitteredViewProjection, worldPos);
-    float2 currentUnjitteredUv = ndcToFramebufferUv(
-        currentUnjitteredClip.xy / max(currentUnjitteredClip.w, 1.0e-5));
-    float4 previousClip = mul(camera.prevUnjitteredViewProjection, worldPos);
-    float2 previousUv = ndcToFramebufferUv(
-        previousClip.xy / max(previousClip.w, 1.0e-5));
-    float2 velocity = currentUnjitteredUv - previousUv;
-    if(camera.motionOptions.x>0){
-        float aux=combinedTextureLoad(getBindlessTexture(kGBufferPackedNormalMaterialIndex),int3(int2(input.position.xy),0)).a;
-        if(aux<0) velocity+=decodeMotionAux(aux);
-    }
-    return float4(velocity, 0.0, 1.0);
+    float aux = 0;
+    if(camera.motionOptions.x > 0)
+        aux = combinedTextureLoad(getBindlessTexture(kGBufferPackedNormalMaterialIndex),int3(int2(input.position.xy),0)).a;
+    return float4(surfaceMotion(worldPos.xyz, aux), 0.0, 1.0);
 }
 
 float3 rgbToYCoCg(float3 c)

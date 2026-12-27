@@ -15,6 +15,9 @@ constexpr RendererType types[]{RendererType::mobile,RendererType::frontier,Rende
 constexpr const char* frontierModes[]{"DiagnosticRaster","PathTracing","HybridRT"};
 constexpr const char* reuseModes[]{"Off","GI","PT"};
 constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal","ReflectionMotion"};
+// Identical public channels for raster + HybridRT, independent of visibility backend.
+constexpr const char* frontierOutputs[]{"Beauty","Direct","IndirectDiffuse","IndirectSpecular","Emission",
+                                        "Albedo","Normal","Roughness","Metallic","ViewDepth","Raw","Sun","Local","Motion"};
 constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission"};
 constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity","Probes","DDGI Irradiance","DDGI Visibility","DDGI Cascades"};
 constexpr const char* probeCascades[]{"Near","Far","Both","Outer","All"};
@@ -86,6 +89,8 @@ constexpr FeatureParameter entries[]{
   {P::textureBudget,"vt_mb","Texture payload budget (MiB)","Renderer",K::scalar,0,0,16384,"Frontier"},
   {P::frameBudget,"rt_frame_ms","GPU graph budget (ms)","Renderer",K::scalar,0,0,200,"Frontier"},
   {P::texturePages,"vt_pages","Paged base color","Renderer",K::toggle,0,0,1,"Frontier"},
+  {P::frontierAov,"frontier_aov","Frontier linear output","Debug",K::choice,0,0,
+      float(std::size(frontierOutputs)-1),"Frontier","",frontierOutputs},
 };
 static_assert(std::size(entries)==size_t(P::count));
 static_assert([]{for(size_t i=0;i<std::size(entries);++i) if(size_t(entries[i].id)!=i)return false; return true;}());
@@ -149,9 +154,11 @@ void RenderSettings::set(std::string_view key,std::string_view value)
 RendererType RenderSettings::type() const { return types[int((*this)[P::pipeline])]; }
 ScreenFeatures RenderSettings::screen() const
 {
-  if(reference() || hybrid()) return {.gtao=false,.ssr=false,.bloom=false,.history=false};
-  return {.gtao=bool((*this)[P::gtao]),.ssr=bool((*this)[P::ssr]),.bloom=bool((*this)[P::bloom]),
-          .history=bool((*this)[P::taa])};
+  const bool beauty=!(*this)[P::frontierAov] && !(*this)[P::debugView];
+  if(reference() || hybrid()) return {.gtao=false,.ssr=false,
+    .bloom=hybrid() && beauty && !(*this)[P::rayView] && bool((*this)[P::bloom]),.history=false};
+  return {.gtao=bool((*this)[P::gtao]),.ssr=bool((*this)[P::ssr]),.bloom=!(*this)[P::frontierAov] && bool((*this)[P::bloom]),
+          .history=!(*this)[P::frontierAov] && bool((*this)[P::taa])};
 }
 ScreenFeatures RenderSettings::residentScreen() const
 {
@@ -176,6 +183,8 @@ void RenderSettings::validate() const
   for(auto& p:entries)
     if(*p.pipeline && std::string_view(p.pipeline)!=rendererName(type()) && (*this)[p.id]!=p.initial)
       throw std::runtime_error(std::string(p.key)+" is only available on "+p.pipeline);
+  if((*this)[P::frontierAov] && (reference() || (*this)[P::debugView] || (*this)[P::rayView]))
+    throw std::runtime_error("frontier_aov requires a real-time Frontier mode without debug_view or rt_view");
   if((*this)[P::cyclesLights] && !(reference() || hybrid()))
     throw std::runtime_error("cycles_lights requires Frontier PathTracing or HybridRT");
   if((*this)[P::tvb2] && (reference() || type()==RendererType::mobile))
@@ -193,7 +202,8 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
   const auto features=screen();
   d.enableIBL=v[P::sky]>0;
   d.iblIntensity=v[P::sky];
-  if(reference() || hybrid()){
+  if(type()==RendererType::frontier){
+    d.frontierAov=uint32_t(v[P::frontierAov]);
     d.referenceSkyYaw=glm::radians(v[P::skyYaw]);
   }
   d.enableGPUFrustumCulling=v[P::frustum];

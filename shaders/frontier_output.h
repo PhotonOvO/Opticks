@@ -1,0 +1,38 @@
+#ifndef OPTICKS_FRONTIER_OUTPUT
+#define OPTICKS_FRONTIER_OUTPUT
+// Mirrors frontierOutputs in FeatureCatalog. One definition of raw radiance
+// and material guides for both primary-visibility frontends and both light paths.
+static const uint kOutputDirect = 1;
+static const uint kOutputDiffuseGI = 2;
+static const uint kOutputReflection = 3;
+static const uint kOutputEmission = 4;
+static const uint kOutputAlbedo = 5;
+static const uint kOutputNormal = 6;
+static const uint kOutputRoughness = 7;
+static const uint kOutputMetallic = 8;
+static const uint kOutputDepth = 9;
+static const uint kOutputRaw = 10;
+static const uint kOutputSun = 11;
+static const uint kOutputLocal = 12;
+static const uint kOutputMotion = 13;
+
+float3 frontierOutput(uint channel, float3 direct, float3 indirect, float3 emission,
+                      float3 base, float3 normal, float roughness, float metallic,
+                      float viewDepth, float2 velocity)
+{
+    switch(channel)
+    {
+        // Sun vs local and diffuse vs specular are isolated at the producer.
+        case kOutputDirect: case kOutputSun: case kOutputLocal: return direct;
+        case kOutputDiffuseGI: case kOutputReflection: return indirect;
+        case kOutputEmission: return emission;
+        case kOutputAlbedo: return base;
+        case kOutputNormal: return normal * 0.5 + 0.5;
+        case kOutputRoughness: return float3(roughness);
+        case kOutputMetallic: return float3(metallic);
+        case kOutputDepth: return float3(viewDepth);
+        case kOutputMotion: return float3(velocity, 0.0);
+        default: return direct + indirect + emission;
+    }
+}
+#endif

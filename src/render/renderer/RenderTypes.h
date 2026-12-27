@@ -96,6 +96,7 @@ namespace demo
         bool frontierObjectMotion{};
         bool frontierUpscale{};
         bool frontierMaterials{}, frontierCompact{};
+        uint32_t frontierAov{}; // Unfiltered scene-linear primary surface or lighting term.
         float frontierJitterX{}, frontierJitterY{};
         float frontierLodPixels{}, frontierLodWorldLimit{};
 		bool enableIBL{true};

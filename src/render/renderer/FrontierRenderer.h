@@ -108,7 +108,7 @@ namespace demo
                 if(hybrid.settings.resolutionBudgetMs>0) hybrid.settings.upscale=true;
                 options.renderScale=hybrid.selectScale(options.renderScale);
                 const auto view=hybrid.settings.view;
-                options.frontierUpscale=hybrid.settings.upscale && (view==0 || view==12 || view==13)
+                options.frontierUpscale=!options.frontierAov && hybrid.settings.upscale && (view==0 || view==12 || view==13)
                     && options.renderScale<1.f;
                 if(options.frontierUpscale) options.renderScale=std::max(.5f,options.renderScale);
                 options.enableTAA=false;
