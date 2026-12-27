@@ -12,13 +12,13 @@ from embreex.mesh_construction import TriangleMesh
 from embreex.rtcore_scene import EmbreeScene
 
 
-def write_hdr(path, image):
+def write_hdr(path, image, *, signed=False):
     """RGBA16F KTX2, tightly packed mip chain, smallest mip stored first."""
     h, w = image.shape[:2]
     mips = []
     while True:
         rgba = np.ones((*image.shape[:2], 4), dtype="<f2")
-        rgba[..., :3] = np.clip(np.nan_to_num(image), 0, 65504)
+        rgba[..., :3] = np.clip(np.nan_to_num(image), -65504 if signed else 0, 65504)
         mips.append(rgba.tobytes())
         if image.shape[:2] == (1, 1):
             break
@@ -57,16 +57,17 @@ def transform(node):
     return m
 
 
-def capture(path, center, sky):
+def external(path, uri):
+    p = (path.parent / unquote(uri)).resolve()
+    if not p.is_relative_to(path.parent.resolve()):
+        raise ValueError("External asset outside scene")
+    return p
+
+
+def geometry(path):
     doc = json.loads(path.read_bytes())
 
-    def external(uri):
-        p = (path.parent / unquote(uri)).resolve()
-        if not p.is_relative_to(path.parent.resolve()):
-            raise ValueError("External asset outside scene")
-        return p
-
-    buffers = [external(b["uri"]).read_bytes() for b in doc["buffers"]]
+    buffers = [external(path, b["uri"]).read_bytes() for b in doc["buffers"]]
 
     def read(idx):
         a = doc["accessors"][idx]
@@ -78,10 +79,14 @@ def capture(path, center, sky):
                           (view.get("byteStride", dt.itemsize*n), dt.itemsize))
 
     triangles, mapping, materials = [], [], []
+    lights = {}
 
     def visit(idx, parent):
         node = doc["nodes"][idx]
         world = parent @ transform(node)
+        light = node.get("extensions", {}).get("KHR_lights_punctual")
+        if light:
+            lights[light["light"]] = world[:3, 3]
         if "mesh" in node:
             for p in doc["meshes"][node["mesh"]]["primitives"]:
                 if p.get("mode", 4) != 4 or "material" not in p:
@@ -101,6 +106,13 @@ def capture(path, center, sky):
     tri, uv, mids = map(np.concatenate, (triangles, mapping, materials))
     scene = EmbreeScene()
     mesh = TriangleMesh(scene, tri)
+    return doc, tri, uv, mids, mesh, scene, lights
+
+
+def capture(path, center, sky, *, bake_depth=None):
+    doc, tri, uv, mids, mesh, scene, lights = geometry(path)
+    if bake_depth is not None:
+        bake_depth(scene, lights)
     h, w = sky.shape[:2]
     y, x = np.mgrid[:h, :w]
     yaw = ((x+.5)/w-.5)*2*np.pi
@@ -132,7 +144,7 @@ def capture(path, center, sky):
         if not texture:
             return 1.
         source = doc["textures"][texture["index"]]["source"]
-        with Image.open(external(doc["images"][source]["uri"])) as img:
+        with Image.open(external(path, doc["images"][source]["uri"])) as img:
             img.thumbnail((256, 256))
             rgb = np.array(img.convert("RGB")) / 255.
         return rgb[(texcoords[:, 1]*img.height).astype(int) % img.height,
