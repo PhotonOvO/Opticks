@@ -108,8 +108,9 @@ namespace demo
                 if(hybrid.settings.resolutionBudgetMs>0) hybrid.settings.upscale=true;
                 options.renderScale=hybrid.selectScale(options.renderScale);
                 const auto view=hybrid.settings.view;
-                options.frontierUpscale=!options.frontierAov && hybrid.settings.upscale && (view==0 || view==12 || view==13)
-                    && options.renderScale<1.f;
+                // The same resolve provides native AA and reconstruction below display resolution.
+                options.frontierUpscale=!options.frontierAov && hybrid.settings.upscale && (view==0 || view==12 || view==13);
+                hybrid.settings.upscale=options.frontierUpscale;
                 if(options.frontierUpscale) options.renderScale=std::max(.5f,options.renderScale);
                 options.enableTAA=false;
                 options.enableSSR=false;
@@ -124,7 +125,7 @@ namespace demo
 #endif
             m_pipeline.m_policy.externalRayLighting = path == RenderPath::hybridRT;
             if (path != RenderPath::hybridRT) hybrid.deactivate();
-            const bool storageChanged=previous.worldCache!=hybrid.settings.worldCache ||
+            const bool storageChanged=previous.upscale!=hybrid.settings.upscale || previous.worldCache!=hybrid.settings.worldCache ||
                 previous.adaptive!=hybrid.settings.adaptive || previous.pathReuse!=hybrid.settings.pathReuse ||
                 previous.guiding!=hybrid.settings.guiding;
             if(path==RenderPath::hybridRT && storageChanged && m_frame.m_lifeOps.activePath==path)
@@ -147,6 +148,7 @@ namespace demo
             if (output.recorded && hybrid.settings.enabled) output.denoiser = hybrid.denoiser;
             output.frontierVisibilityRecorded = output.recorded && surface && surface->frontierVisibilityRecorded;
             output.computeAtlas = output.recorded && atlas && atlas->computeRecorded;
+            output.frontierReconstruction = output.recorded && path==RenderPath::hybridRT && options.frontierUpscale;
             output.asyncVisibility = output.frontierVisibilityRecorded && surface->asyncVisibility;
 			m_display.publishSubmittedOutput(output);
 		}

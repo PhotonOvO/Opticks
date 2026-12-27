@@ -53,7 +53,7 @@ struct FrontierHybridFeature::State {
  std::array<BufferHandle,6> buffers{};
  uint64_t revision{}, geometryRevision{};
  std::vector<glm::mat4> submittedInstances;
- bool cacheStorage{}, momentStorage{};
+ bool cacheStorage{}, momentStorage{}, temporalStorage{};
  unsigned reuseLobes{};
  float rayScale{1};
  uint32_t serial{},frame{};
@@ -147,7 +147,7 @@ struct FrontierHybridFeature::State {
    const uint64_t tileCount=uint64_t((size.width+7)/8)*((size.height+7)/8);
    // Keep the reservoir ABI. Append moments and two 256K hash tables only on demand.
    const uint64_t stride=momentStorage?40:32;
-   const bool temporal=!native && (output.width!=size.width || output.height!=size.height);
+   const bool temporal=!native && temporalStorage;
    const uint64_t persistent=pixels*stride+(cacheStorage?2ull*262144*16:0)
        +pixels*96*reuseLobes
        +(temporal?uint64_t(output.width)*output.height*16:0);
@@ -286,7 +286,7 @@ void FrontierHybridFeature::schedule(PassExecutor& graph,IndirectLighting& light
     std::erase_if(retired,[](const auto& old){
         return !old->latest.isValid() || old->owner->isComplete(old->latest);
     });
-    if(!state || state->reuseLobes!=std::max(settings.pathReuse,unsigned(settings.guiding)) || state->output.width!=output.width || state->output.height!=output.height || state->cacheStorage!=settings.worldCache || state->momentStorage!=settings.adaptive || state->size.width!=extent.width || state->size.height!=extent.height){
+    if(!state || state->temporalStorage!=settings.upscale || state->reuseLobes!=std::max(settings.pathReuse,unsigned(settings.guiding)) || state->output.width!=output.width || state->output.height!=output.height || state->cacheStorage!=settings.worldCache || state->momentStorage!=settings.adaptive || state->size.width!=extent.width || state->size.height!=extent.height){
         // A size change invalidates screen history, but the ray controller
         // has already exhausted the optional samples before dropping scale.
         const float carry=state && settings.frameBudgetMs>0 && state->previous==settings
@@ -314,6 +314,7 @@ void FrontierHybridFeature::schedule(PassExecutor& graph,IndirectLighting& light
             }
         }
         next->cacheStorage=settings.worldCache;next->momentStorage=settings.adaptive;
+        next->temporalStorage=settings.upscale;
         next->initialize(targets.getSceneDepthFormat());
         if(state) retired.push_back(state);
         state=std::move(next);

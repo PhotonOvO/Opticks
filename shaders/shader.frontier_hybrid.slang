@@ -835,7 +835,9 @@ void resolveTemporal(uint2 p){
     uint base=pathBase()+96u*sizePx().x*sizePx().y*reuseLobes();
     uint generation=uint(introConst.params0.y)&1u;
     uint stride=dst.x*dst.y*8u;
-    float2 velocity=motionGuide[closest].xy;
+    // The denoiser's guide can follow a secondary reflection. Reproject
+    // the composite with the visible surface's unjittered motion instead.
+    float2 velocity=-motionBuffer[closest];
     float2 prev=(uv+velocity)*dst-.5;
     if(introConst.params3.x>0 && all(prev>=0) && all(prev<float2(dst)-1)){
         uint2 corner=uint2(prev);

@@ -24,7 +24,7 @@ void HybridStagePass::declare(Stage step, const std::array<TextureHandle,12>& im
         for(auto handle:{kPassSceneDepthHandle,kPassGBuffer0Handle,kPassGBuffer1Handle,kPassGBuffer2Handle})
             inputs.push_back(D::texture(handle,R::read,compute,writes,S::ShaderRead).required());
     }
-    if(step==Stage::direct || step==Stage::candidates || (native && step==Stage::denoise))
+    if(step==Stage::direct || step==Stage::candidates || step==Stage::composite || (native && step==Stage::denoise))
         inputs.push_back(D::texture(kPassVelocityHandle,R::read,compute,writes,S::ShaderRead).required());
     if(step!=Stage::denoise)
         buffer(4,step==Stage::candidates?R::write:R::readWrite);
