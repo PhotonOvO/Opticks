@@ -12,6 +12,13 @@
 #include "../render/view/SceneViewResolver.h"
 #include "../render/renderer/RendererFactory.h"
 #include "../render/renderer/MobileQuality.h"
+#ifdef MGIP_TILE_DEFERRED
+#include "BistroDusk.h"
+#include "BistroGrass.h"
+#endif
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+#include "../scene/geometry/MobileMeshPartition.h"
+#endif
 #include <sys/system_properties.h>
 #include <fstream>
 #include "../render/features/Presentation/ImGuiRhiRenderer.h"
@@ -19,6 +26,11 @@
 #include <android/asset_manager.h>
 #include <android/log.h>
 #include <android/window.h>
+#if defined(MGIP_PLAYBACK_HEIGHT) && __ANDROID_API__ >= 30
+#include <android/thermal.h>
+#include "../render/renderer/MobileFrameBudget.h"
+#include "../render/renderer/MobileTemporal.h"
+#endif
 #include <android_native_app_glue.h>
 #include <imgui.h>
 #include <backends/imgui_impl_android.h>
@@ -105,6 +117,56 @@ public:
                                                 demo::mobileScreenFeatures(m_quality)))
   {
     demo::applyMobileQuality(m_quality, m_debugOptions);
+#ifdef MGIP_TILE_DEFERRED
+    char look[PROP_VALUE_MAX]{};
+    __system_property_get("debug.mgip.look", look);
+    if (auto* field = AAssetManager_open(app->activity->assetManager, "Lighting/bistro_dusk.ktx2", AASSET_MODE_STREAMING))
+    {
+      AAsset_close(field);
+      m_debugOptions.bistroDusk = std::string_view(look) != "original";
+      if (m_debugOptions.bistroDusk) demo::bistro::grade(m_debugOptions);
+    }
+    LOGI("[FrameTrace] look=%s", m_debugOptions.bistroDusk ? "dusk" : "original");
+    char upscaler[PROP_VALUE_MAX]{}, velocity[PROP_VALUE_MAX]{};
+    __system_property_get("debug.mgip.upscaler", upscaler);
+    __system_property_get("debug.mgip.velocity", velocity);
+    m_debugOptions.mobileSgsr2 = std::string_view(upscaler) != "taau";
+    m_debugOptions.showVelocity = std::string_view(velocity) == "1";
+    LOGI("[FrameTrace] resolve=%s vectors=rg16f visualize=%d",
+         m_debugOptions.mobileSgsr2 ? "sgsr2" : "taau", m_debugOptions.showVelocity);
+#endif
+#if defined(MGIP_PLAYBACK_HEIGHT) && __ANDROID_API__ >= 30
+    ceiling = m_debugOptions.renderScale;
+    char pose[PROP_VALUE_MAX]{};
+    if (__system_property_get("debug.mgip.pose", pose))
+    {
+      char* end = nullptr;
+      const long second = std::strtol(pose, &end, 10);
+      if (*end == 0 && second >= 0 && second < 120) fixedTime = float(second);
+    }
+    char hiz[PROP_VALUE_MAX]{};
+    if (__system_property_get("debug.mgip.hiz", hiz) && std::string_view(hiz) == "0")
+      m_debugOptions.enableGPUOcclusionCulling = false;
+    LOGI("[FrameTrace] hiz=%d", m_debugOptions.enableGPUOcclusionCulling);
+    char percent[PROP_VALUE_MAX]{};
+    if (__system_property_get(fixedTime >= 0 ? "debug.mgip.pose_scale" : "debug.mgip.scale", percent))
+    {
+      char* end = nullptr;
+      const long scale = std::strtol(percent, &end, 10);
+      if (*end == 0 && scale >= 65 && scale <= 100)
+        ceiling = m_debugOptions.renderScale = std::min(1.f, std::nextafter(float(scale) / 100.f, 1.f));
+    }
+    LOGI("[FrameTrace] fixed_time=%.1f", fixedTime);
+#ifdef MGIP_GPU_SKINNING
+    char animate[PROP_VALUE_MAX]{};
+    animatePose = fixedTime >= 0 && __system_property_get("debug.mgip.animate", animate)
+                  && std::string_view(animate) == "1";
+#endif
+    char jitter[PROP_VALUE_MAX]{};
+    if (fixedTime >= 0 && __system_property_get("debug.mgip.jitter", jitter) &&
+        std::string_view(jitter) == "0")
+      m_debugOptions.taaJitterScale = 0.f;
+#endif
   }
 
   ~AndroidDemoApp() { shutdown(); }
@@ -160,6 +222,11 @@ public:
     if (!std::filesystem::is_regular_file(environment))
       throw std::runtime_error("Missing mobile HDR environment");
     setenv("MGIP_ENVIRONMENT_PATH", environment.c_str(), 1);
+#ifdef MGIP_TILE_DEFERRED
+    // An APK update can leave old assets in the app's extraction directory.
+    if (m_debugOptions.bistroDusk) setenv("MGIP_BISTRO_DUSK", "1", 1);
+    else unsetenv("MGIP_BISTRO_DUSK");
+#endif
     std::ifstream probe(lighting / "probe.txt");
     auto& center = m_debugOptions.reflectionProbeCenter;
     auto& extent = m_debugOptions.reflectionProbeExtent;
@@ -255,9 +322,31 @@ public:
 #ifdef MGIP_PLAYBACK_HEIGHT
     if(!m_modelLoaded) return;
     const auto now=Clock::now();
-    const float elapsed=std::chrono::duration<float>(now-start).count();
+    const float elapsed=fixedTime >= 0 ? fixedTime : std::chrono::duration<float>(now-start).count();
     const float dt=std::chrono::duration<float>(now-previous).count();
     previous=now;
+#if __ANDROID_API__ >= 30
+    if (adaptiveScale && fixedTime < 0)
+    {
+      if (frames % 120 == 0 && thermal)
+        hot = AThermal_getCurrentThermalStatus(thermal.get()) >= ATHERMAL_STATUS_MODERATE;
+      double gpuMs = 0;
+#ifdef MGIP_FRAME_TRACE
+      gpuMs = frame_trace::lastGpuMs;
+      frame_trace::lastGpuMs = 0;
+#endif
+      const float oldRange = budget.grassRange(softwareGrass);
+      const float scale = budget.update(dt, gpuMs, hot, m_debugOptions.renderScale, ceiling,
+                                        grassActive && !softwareGrass);
+      if (oldRange != budget.grassRange(softwareGrass))
+        LOGI("[FrameTrace] grass_range=%.1f elapsed=%.3f hot=%d", budget.grassRange(softwareGrass), elapsed, hot);
+      if (scale != m_debugOptions.renderScale)
+      {
+        LOGI("[FrameTrace] scale=%.3f elapsed=%.3f hot=%d", scale, elapsed, hot);
+        m_debugOptions.renderScale = scale;
+      }
+    }
+#endif
     const float phase=std::fmod(elapsed,120.0f);
     if (m_bistro)
     {
@@ -287,11 +376,30 @@ public:
     }
     m_camera.update();
     demo::populateCameraUniforms(m_camera.getViewMatrix(),m_camera.getProjectionMatrix(),m_camera.getPosition(),m_cameraUniforms);
+#if __ANDROID_API__ >= 30
+    if (grassActive)
+    {
+      const float previousRange = grassRange;
+      const float step = std::clamp(dt, 0.f, .05f) * 3.f;
+      grassRange += std::clamp(budget.grassRange(softwareGrass)-grassRange, -step, step);
+      const float windStep = fixedTime >= 0 || !frames ? 0.f : std::clamp(dt,0.f,.05f);
+      m_cameraUniforms.shadowDirectionAndSlopeBias = glm::vec4(grassRange, previousRange, windStep, 0.f);
+    }
+#endif
     demo::RenderParams params{};
     params.viewportSize=m_viewportSize;
 #ifdef MGIP_GPU_SKINNING
     params.skinning = &m_skinning;
-    params.dynamicCasterBounds = m_actor->sample(elapsed, m_actorWorld, m_skinning.skinPalette);
+    const float animationTime = animatePose ? std::chrono::duration<float>(now-start).count() : elapsed;
+    params.dynamicCasterBounds = m_actor->sample(animationTime, m_actorWorld, m_skinning.skinPalette);
+#ifdef MGIP_TILE_DEFERRED
+    if (m_debugOptions.bistroDusk)
+    {
+      m_debugOptions.footCenters[0] = m_actor->footCenter(m_actorWorld, false);
+      m_debugOptions.footCenters[1] = m_actor->footCenter(m_actorWorld, true);
+    }
+#endif
+    demo::mobile::beginPose(m_skinning.skinPalette, m_skinning.previousPalette, m_poseValid && dt < .25f);
     if (frames % 120 == 0)
     {
       const auto b = params.dynamicCasterBounds;
@@ -299,6 +407,9 @@ public:
     }
 #endif
     params.cameraUniforms=&m_cameraUniforms;
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+    params.grassPatches = m_grass;
+#endif
     params.renderUi=false;
     params.timeSeconds=elapsed;
     params.deltaTime=dt;
@@ -358,6 +469,11 @@ public:
     m_rendering.renderer->record({&params}, output);
 #ifdef MGIP_PLAYBACK_HEIGHT
     if(!output.recorded)throw std::runtime_error(output.diagnostic?output.diagnostic:"Android recording failed");
+#ifdef MGIP_GPU_SKINNING
+    // The frame slot has its own uploaded copy. Advance only after recording.
+    demo::mobile::commitPose(m_skinning.skinPalette, m_skinning.previousPalette);
+    m_poseValid = true;
+#endif
 #ifdef MGIP_FRAME_TRACE
     const double recordMs = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
     std::fprintf(frame_trace::trace, "[FrameTrace] serial=%u frame_id=%llu cpu_record_ms=%.4f\n",
@@ -484,6 +600,42 @@ private:
     m_loadStatus = "Preparing GPU upload...";
 #ifdef MGIP_PLAYBACK_HEIGHT
     demo::SceneAssetBuilder::BuildOptions build{};
+#ifdef MGIP_TILE_DEFERRED
+    if (m_debugOptions.bistroDusk) demo::bistro::relight(model);
+#if defined(MGIP_RASTER_LOD) && __ANDROID_API__ >= 30
+    char grass[PROP_VALUE_MAX]{};
+    __system_property_get("debug.mgip.grass", grass);
+    size_t grassTufts = 0;
+    m_grass.clear();
+    if (m_bistro && std::string_view(grass) != "0")
+    {
+      // An older APK may have left unrelated files in the extraction directory.
+      if (auto* patches = AAssetManager_open(assetManager, "Bistro/grass-patches.bin", AASSET_MODE_STREAMING))
+      {
+        AAsset_close(patches);
+        grassTufts = demo::grass::plant(model, std::filesystem::path(gltfPath).parent_path(),
+                                      std::string_view(grass) == "cards" ? nullptr : &m_grass);
+      }
+    }
+    grassActive = grassTufts > 0;
+    softwareGrass = !m_grass.empty();
+    grassRange = budget.grassRange(softwareGrass);
+    LOGI("[FrameTrace] grassTufts=%zu raster=%s grass_range=%.1f", grassTufts,
+         !grassActive ? "off" : m_grass.empty() ? "cards" : "software", grassActive ? grassRange : 0.f);
+#endif
+#endif
+#if __ANDROID_API__ >= 30
+    char adaptive[PROP_VALUE_MAX]{};
+    __system_property_get("debug.mgip.adaptive", adaptive);
+    adaptiveScale = std::string_view(adaptive) == "1";
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+    // The native 720p grass preset keeps its actual render extent on a
+    // normal launch as well as in a fixed-budget benchmark.
+    if (!adaptive[0])
+      adaptiveScale = !(softwareGrass && MGIP_PLAYBACK_HEIGHT == 720 && m_quality == demo::MobileQuality::quality);
+#endif
+    LOGI("[FrameTrace] adaptive=%d", adaptiveScale);
+#endif
 #ifdef MGIP_RASTER_LOD
     build.buildMeshLod = true;
 #endif
@@ -491,6 +643,17 @@ private:
     const auto base = std::filesystem::path(gltfPath).parent_path();
     m_actor = std::make_unique<demo::animation::AnimationPlayer>(
         base / "skeleton.ozz", base / "dance.ozz", base / "actor.skin");
+#endif
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+#ifdef MGIP_GPU_SKINNING
+    const int actorMesh = int(m_actor->meshIndex());
+#else
+    const int actorMesh = -1;
+#endif
+    demo::partitionMobileMeshes(model, actorMesh);
+    LOGI("[FrameTrace] spatial partitions=%zu", model.meshes.size());
+#endif
+#ifdef MGIP_GPU_SKINNING
     const auto actor = std::find_if(model.meshes.begin(), model.meshes.end(), [&](const auto& mesh) {
       return mesh.documentMeshIndex == int(m_actor->meshIndex());
     });
@@ -519,6 +682,9 @@ private:
     m_sceneModel->lights = std::move(model.lights);
     m_sceneModel->nodes = std::move(model.nodes);
     m_lightSettings = resolveLightSettings();
+#ifdef MGIP_TILE_DEFERRED
+    if (m_debugOptions.bistroDusk) demo::bistro::sun(m_lightSettings);
+#endif
     for(const auto& light : m_sceneModel->lights) {
       if(light.type == demo::SceneLightType::point) {
         LOGI("[FrameTrace] first point intensity=%.4f", light.intensity);
@@ -529,6 +695,9 @@ private:
     m_modelLoaded=true;
     m_isLoading=false;
     start=previous=Clock::now();
+#ifdef MGIP_GPU_SKINNING
+    m_poseValid = false;
+#endif
     frames=0;
     __android_log_print(ANDROID_LOG_INFO,"MGIP","[FrameTrace] %s ready", assetDir.c_str());
 #else
@@ -600,6 +769,16 @@ private:
   using Clock=std::chrono::steady_clock;
   Clock::time_point start{},previous{};
   unsigned frames{};
+  float fixedTime = -1;
+#if __ANDROID_API__ >= 30
+  demo::MobileFrameBudget budget;
+  bool grassActive{}, softwareGrass{};
+  float grassRange{};
+  bool adaptiveScale{}, hot{};
+  float ceiling{};
+  std::unique_ptr<AThermalManager, decltype(&AThermal_releaseManager)> thermal{
+      AThermal_acquireManager(), AThermal_releaseManager};
+#endif
   std::optional<demo::SceneAsset> resident;
   demo::SceneUploadResult binding;
 #endif
@@ -617,11 +796,16 @@ private:
   glm::mat4 m_actorWorld{1.0f};
 #endif
   bool m_bistro = false;
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+  demo::grass::Field m_grass;
+#endif
   demo::Camera m_camera;
   demo::rhi::Extent2D m_viewportSize{1, 1};
   shaderio::CameraUniforms m_cameraUniforms{};
 #ifdef MGIP_GPU_SKINNING
   shaderio::SkinningUniforms m_skinning{};
+  bool m_poseValid = false;
+  bool animatePose = false;
 #endif
   demo::DirectionalLightSettings m_lightSettings{};
   demo::DebugPassOptions m_debugOptions{};

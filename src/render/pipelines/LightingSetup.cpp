@@ -636,9 +636,10 @@ namespace demo
         for (uint32_t i = 0; i <= kLightPassDepthTextureIndex; ++i)
             texViews[i] = fallbackColor;
         texViews[kLightPassAOIndex] = fallbackColor;
-        texViews[kLightPassVelocityIndex] = fallbackColor;
         // Tile lighting and screen-space reflection are mutually exclusive.
         texViews[kLightPassSSRIndex] = viewOr(m_lightingFeature.localProbeView, fallbackColor);
+        // Tile has no live DDGI atlas. Its slot carries the baked diffuse field.
+        texViews[kLightPassDDGIIrradianceIndex] = viewOr(m_lightingFeature.bistroDuskView, fallbackColor);
 #endif
 		const bool useSeparateSamplerBinding =
 			m_submission.getRHIDevice().getBackendInfo().type == rhi::BackendType::metal;
@@ -877,6 +878,7 @@ namespace demo
 			#ifdef MGIP_TILE_DEFERRED
             taaWrites[kLightPassDepthTextureIndex].textureView = fallbackDepth;
             taaWrites[kLightPassDepthTextureIndex].sampler = m_shadowFeature.shadowPointClampSamplerHandle;
+            taaWrites[kLightPassVelocityIndex].sampler = m_shadowFeature.shadowPointClampSamplerHandle;
 #endif
             m_deviceState.updateArgumentTable(m_reconstructionFeature.taaResolveInputArgumentTables[frameIndex], taaWrites.data(),
 			                               static_cast<uint32_t>(writes.size()));

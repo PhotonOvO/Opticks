@@ -1,4 +1,7 @@
 #include "GBufferPass.h"
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+#include "../../resources/GrassRaster.h"
+#endif
 #include "../../graph/RenderScope.h"
 
 #include "../../resources/ArgumentTables.h"
@@ -116,7 +119,12 @@ namespace demo
 		}
 		const rhi::Extent2D extent = {frameTargets->surface.sceneDepthExtent.width, frameTargets->surface.sceneDepthExtent.height};
 
-		std::array<rhi::RenderTargetDesc, kPackedGBufferTargetCount + 1> colorTargets{};
+#ifdef MGIP_TILE_DEFERRED
+		constexpr unsigned localOutputCount = 2;
+#else
+		constexpr unsigned localOutputCount = 1;
+#endif
+		std::array<rhi::RenderTargetDesc, kPackedGBufferTargetCount + localOutputCount> colorTargets{};
 		for (uint32_t i = 0; i < kPackedGBufferTargetCount; ++i)
 		{
 			colorTargets[i] = {
@@ -170,6 +178,21 @@ namespace demo
 		}
 
         bool resolveOpaque = false;
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+        GrassRaster* grass = nullptr;
+        if (next && view.grassDevice && context.params->cameraUniforms && !context.params->grassPatches.empty())
+        {
+            if (m_grassSlots.size() <= context.frameIndex) m_grassSlots.resize(context.frameIndex + 1);
+            auto& slot = m_grassSlots[context.frameIndex];
+            if (!slot || !slot->fits(extent))
+            {
+                auto fresh = std::make_shared<GrassRaster>(*view.grassDevice);
+                fresh->init(extent, view.grassColors, view.grassDepth, view.grassHdr);
+                slot = std::move(fresh);
+            }
+            if (slot->record(*context.commandBuffer, *context.params)) grass = slot.get();
+        }
+#endif
 #ifdef DEMO_HAS_TVB2
         auto* tvb = !next && useCurrentRawStream && context.cameraAllocValid
                   ? prepareTVB2(context) : nullptr;
@@ -239,15 +262,19 @@ namespace demo
 		const std::array<rhi::InputAttachmentDesc,4> inputs{{
             {colorTargets[0].view},{colorTargets[1].view},{colorTargets[2].view},{depthTarget.view}}};
         if(next) {
+            colorTargets.back()=colorTargets[2];
+#ifdef MGIP_TILE_DEFERRED
             colorTargets[3]=colorTargets[2];
+            colorTargets[3].view=frameTargets->temporal.velocityView;
+#endif
             for(unsigned i=0;i<kPackedGBufferTargetCount;++i)
                 colorTargets[i].storeOp=rhi::StoreOp::dontCare;
-            colorTargets[3].view=frameTargets->surface.sceneColorHdrView;
-            colorTargets[3].clearColor={0,0,0,1};
+            colorTargets.back().view=frameTargets->surface.sceneColorHdrView;
+            colorTargets.back().clearColor={0,0,0,1};
         }
         rhi::RenderPassDesc passDesc{
 			.renderArea = {{0, 0}, extent},
-			.colorTargets = std::span(colorTargets).first(kPackedGBufferTargetCount + (next ? 1 : 0)),
+			.colorTargets = std::span(colorTargets).first(kPackedGBufferTargetCount + (next ? localOutputCount : 0)),
 			.depthTarget = &depthTarget,
 		};
 		if(next) {
@@ -296,7 +323,12 @@ namespace demo
             if (countFragments) encoder.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex);
             drawPhase(encoder, false);
         });
-		scope.phase([&](rhi::RenderEncoder& encoder) { drawPhase(encoder, true); });
+		scope.phase([&](rhi::RenderEncoder& encoder) {
+            drawPhase(encoder, true);
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+            if (grass) grass->resolve(encoder);
+#endif
+        });
 		if(next) scope.phase([&](rhi::RenderEncoder& enc){
             if (countFragments) enc.endFragmentInvocations();
             enc.nextLocalPhase(context.phaseTimingPool, context.phaseTimingBase + context.passIndex);

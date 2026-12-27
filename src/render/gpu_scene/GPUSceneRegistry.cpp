@@ -787,6 +787,12 @@ namespace demo
 				.geometricError = desc.lodLevels[level].geometricError,
 			};
 		}
+#if defined(MGIP_TILE_DEPTH) && defined(MGIP_RASTER_LOD)
+		// Preserve GPUCullObject's ABI. These two words are independent
+		// of lodLevelCount, including meshes without derived levels.
+		object.lodLevels[0]._padding = derivedBase + desc.occluderOffset;
+		object.lodLevels[1]._padding = desc.visible ? desc.occluderCount : 0u;
+#endif
 		return object;
 	}
 } // namespace demo

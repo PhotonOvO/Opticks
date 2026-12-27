@@ -1084,6 +1084,12 @@ namespace demo
 			.alphaTestPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestPipelineHandle(),
 			.opaqueMDIPipeline = m_surfaceFeature.pipelines.getGBufferOpaqueMDIPipelineHandle(),
 			.alphaTestMDIPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestMDIPipelineHandle(),
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+            .grassDevice = &m_submission.getRHIDevice(),
+            .grassColors = m_sceneTargets.getGBufferFormats(),
+            .grassDepth = m_sceneTargets.getSceneDepthFormat(),
+            .grassHdr = m_sceneTargets.getSceneColorHdrFormat(),
+#endif
 		});
 	}
 

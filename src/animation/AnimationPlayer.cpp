@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace demo::animation
@@ -27,6 +28,7 @@ namespace demo::animation
         ozz::animation::SamplingJob::Context context;
         ozz::vector<ozz::math::SoaTransform> locals;
         ozz::vector<ozz::math::Float4x4> models;
+        int feet[2][2]{{-1, -1}, {-1, -1}};
     };
 
     template<class T>
@@ -52,6 +54,15 @@ namespace demo::animation
         s.context.Resize(s.clip.num_tracks());
         s.locals.resize(s.skeleton.num_soa_joints());
         s.models.resize(s.skeleton.num_joints());
+        for (int i = 0; i < s.skeleton.num_joints(); ++i)
+        {
+            std::string_view name(s.skeleton.joint_names()[i]);
+            name.remove_prefix(name.rfind(':') + 1);
+            if (name == "LeftFoot") s.feet[0][0] = i;
+            if (name == "LeftToeBase") s.feet[0][1] = i;
+            if (name == "RightFoot") s.feet[1][0] = i;
+            if (name == "RightToeBase") s.feet[1][1] = i;
+        }
         std::ifstream in(skinPath, std::ios::binary);
         in.exceptions(std::ios::badbit | std::ios::failbit);
         auto read = [&](void* dst, size_t size) { in.read(static_cast<char*>(dst), size); };
@@ -83,6 +94,16 @@ namespace demo::animation
     unsigned AnimationPlayer::meshIndex() const { return state->mesh; }
     std::span<const float> AnimationPlayer::influences() const { return state->influences; }
     float AnimationPlayer::duration() const { return state->clip.duration(); }
+
+    glm::vec4 AnimationPlayer::footCenter(const glm::mat4& world, bool right) const
+    {
+        const auto& joints = state->feet[right ? 1 : 0];
+        if (joints[0] < 0 || joints[1] < 0) return glm::vec4(0);
+        glm::vec4 ankle, toe;
+        ozz::math::StorePtrU(state->models[joints[0]].cols[3], glm::value_ptr(ankle));
+        ozz::math::StorePtrU(state->models[joints[1]].cols[3], glm::value_ptr(toe));
+        return world * ((ankle + toe) * .5f);
+    }
 
     glm::vec4 AnimationPlayer::sample(float seconds, const glm::mat4& world, std::span<glm::mat4> palette)
     {

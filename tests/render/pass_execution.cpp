@@ -376,5 +376,15 @@ int main()
     colors[3].view.index = 4;
     inputs[0].state = rhi::ResourceState::General;
     if (rhi::validDeferredInputs(scope)) return 97;
+    inputs[0].state = rhi::ResourceState::ShaderRead;
+    std::array<rhi::RenderTargetDesc, 5> motionTargets{colors[0], colors[1], colors[2], color, colors[3]};
+    motionTargets[3].view.index = 6;
+    scope.colorTargets = motionTargets;
+    if (renderScopeSupport(scope, simulated) != ScopeSupport::supported) return 98;
+    for (auto alias : {depth.view, colors[1].view, colors[3].view})
+    {
+        motionTargets[3].view = alias;
+        if (rhi::validDeferredInputs(scope)) return 99;
+    }
 	return 0;
 }

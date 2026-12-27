@@ -30,7 +30,7 @@ static const float kHiZPixelBoundaryEpsilon = 1.0e-4;
 static const float kHiZClipBoundaryEpsilon = 1.0e-5;
 // Screen-space error budget for derived LOD selection, in pixels.
 #ifdef MGIP_TILE_DEFERRED
-static const float kLodPixelErrorThreshold = 1.0;
+static const float kLodPixelErrorThreshold = 1.5;
 #else
 static const float kLodPixelErrorThreshold = 4.0;
 #endif
@@ -170,17 +170,17 @@ float sampleHiZFootprintMinDepth(uint mipLevel, int2 sampleMin, int2 sampleMax)
     return conservativeDepth;
 }
 
-bool tryProjectConservativeSphereBounds(float3 centerView,
-                                        float radius,
-                                        out float2 minNdc,
-                                        out float2 maxNdc,
-                                        out float nearestDepth)
+bool tryProjectConservativeBounds(float3 centerView,
+                                  float3 halfExtent,
+                                  out float2 minNdc,
+                                  out float2 maxNdc,
+                                  out float nearestDepth)
 {
     minNdc = float2(1.0e30, 1.0e30);
     maxNdc = float2(-1.0e30, -1.0e30);
     nearestDepth = 0.0;
 
-    // The view-space AABB contains the sphere. With clip.w positive over the
+    // The view-space AABB contains the geometry. With clip.w positive over the
     // entire box, every x/w, y/w, and z/w extremum of this convex box occurs
     // at a corner, so projecting all eight corners is a conservative bound for
     // perspective (including off-axis/wide-FOV) and orthographic matrices.
@@ -191,7 +191,7 @@ bool tryProjectConservativeSphereBounds(float3 centerView,
             (cornerIndex & 1u) != 0u ? 1.0 : -1.0,
             (cornerIndex & 2u) != 0u ? 1.0 : -1.0,
             (cornerIndex & 4u) != 0u ? 1.0 : -1.0);
-        const float3 cornerView = centerView + cornerSign * radius;
+        const float3 cornerView = centerView + cornerSign * halfExtent;
         const float4 cornerClip =
             mul(gpuCullingUniforms.projectionMatrix, float4(cornerView, 1.0));
         const float clipTolerance =
@@ -215,22 +215,32 @@ bool tryProjectConservativeSphereBounds(float3 centerView,
         minNdc = min(minNdc, cornerNdc.xy);
         maxNdc = max(maxNdc, cornerNdc.xy);
         // Reverse-Z stores the nearest point at the largest depth. The AABB
-        // maximum is an upper bound for every point in the enclosed sphere.
+        // maximum is an upper bound for every point in the enclosed geometry.
         nearestDepth = max(nearestDepth, saturate(cornerNdc.z));
     }
 
     return true;
 }
 
-bool isOccluded(float3 center, float radius)
+bool isOccluded(float3 center, float radius, float3 extent)
 {
     const float conservativeRadius = radius * 1.1 + 0.1;
     const float3 centerView = mul(gpuCullingUniforms.viewMatrix, float4(center, 1.0)).xyz;
     float2 minNdc;
     float2 maxNdc;
     float nearestDepth;
-    if(!tryProjectConservativeSphereBounds(
-           centerView, conservativeRadius, minNdc, maxNdc, nearestDepth))
+    float3 halfExtent = float3(conservativeRadius);
+#ifdef MGIP_TILE_DEFERRED
+    // Both the sphere and transformed world box enclose the draw. Intersect
+    // their view-space bounds so thin walls do not span most of the pyramid.
+    if (any(extent > 0.0))
+    {
+        float3 projected = mul(abs((float3x3)gpuCullingUniforms.viewMatrix), extent);
+        halfExtent = min(halfExtent, projected * 1.001 + 0.005);
+    }
+#endif
+    if(!tryProjectConservativeBounds(
+           centerView, halfExtent, minNdc, maxNdc, nearestDepth))
     {
         InterlockedAdd(cullStats[0].hizRejectedNearCount, 1u);
         return false;
@@ -275,7 +285,12 @@ bool isOccluded(float3 center, float radius)
     InterlockedAdd(cullStats[0].hizTestedCount, 1u);
     const float hizDepth = sampleHiZFootprintMinDepth(mipLevel, sampleMin, sampleMax);
 
-    const float depthEpsilon = gpuCullingUniforms.cullingInfo.w;
+    float depthEpsilon = gpuCullingUniforms.cullingInfo.w;
+#ifdef MGIP_TILE_DEFERRED
+    // A fixed reverse-Z bias can exceed the entire depth of a distant wall.
+    // Keep the one-pixel guard above and a floor for depth quantization.
+    depthEpsilon = min(depthEpsilon, max(0.00001, nearestDepth * 0.005));
+#endif
     if(hizDepth <= depthEpsilon)
     {
         // Reverse-Z clear/empty depth is zero. Any empty sample means the
@@ -514,7 +529,16 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         extent = float3(0.0);
     }
 #endif
-    if(enableFrustumCulling && !isInsideFrustum(center, radius, extent))
+    bool beyondGrassRange = false;
+#ifdef MGIP_RASTER_LOD
+    if ((objectData.flags & LGPUCullFlagGrass) != 0u)
+    {
+        const float3 delta = center - gpuCullingUniforms.cameraPositionAndMeshletInfo.xyz;
+        const float limit = gpuCullingUniforms.cameraRight.w + radius;
+        beyondGrassRange = dot(delta, delta) > limit * limit;
+    }
+#endif
+    if(beyondGrassRange || (enableFrustumCulling && !isInsideFrustum(center, radius, extent)))
     {
         InterlockedAdd(cullStats[0].frustumCulledCount, 1u);
         cullResults[objectIndex] = LGPUCullResultFrustumCulled;
@@ -535,7 +559,7 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     if(enableOcclusionCulling && useOcclusion)
     {
         InterlockedAdd(cullStats[0].hizCandidateCount, 1u);
-        if(isOccluded(center, radius))
+        if(isOccluded(center, radius, extent))
         {
             InterlockedAdd(cullStats[0].occlusionCulledCount, 1u);
             cullResults[objectIndex] = LGPUCullResultOcclusionCulled;
@@ -558,16 +582,24 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         // When even that level exceeds the pixel budget the correct choice is the source range,
         // which the command already holds, so selection starts at "no level chosen".
 #ifdef MGIP_TILE_DEFERRED
-        const float lodDistance = max(viewDepth - radius, 1.0e-4);
+        // Project the same conservative support as the frustum test along
+        // the view axis so large flat facades can select a valid LOD.
+        const float supportZ = any(extent > 0.0)
+            ? min(radius, dot(abs(gpuCullingUniforms.viewMatrix[2].xyz), extent)) : radius;
+        const float lodDistance = max(viewDepth - supportZ, 1.0e-4);
 #else
         const float lodDistance = viewDepth;
 #endif
         int chosenLevel = -1;
+        const float outputHeight = max(gpuCullingUniforms.cameraPositionAndMeshletInfo.w,
+                                       gpuCullingUniforms.screenSizeAndPyramidSize.y);
         for(uint level = 0u; level < objectData.lodLevelCount; ++level)
         {
             const float projectedError = objectData.lodLevels[level].geometricError
-                * 0.5 * gpuCullingUniforms.screenSizeAndPyramidSize.y * projScaleY / lodDistance;
-            if(projectedError <= kLodPixelErrorThreshold)
+                * 0.5 * outputHeight * projScaleY / lodDistance;
+            const float threshold = (objectData.flags & LGPUCullFlagAlphaMask) != 0u
+                ? 0.75 : kLodPixelErrorThreshold;
+            if(projectedError <= threshold)
             {
                 chosenLevel = int(level);
             }
@@ -578,7 +610,8 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
         if(chosenLevel >= 0)
         {
-#ifdef MGIP_TILE_DEFERRED
+#if defined(MGIP_TILE_DEFERRED) && !defined(MGIP_GPU_SKINNING)
+            // SKN1 builds reserve these counters for actor visibility.
             InterlockedAdd(cullStats[0]._padding1, 1u);
             InterlockedAdd(cullStats[0]._padding2, command.indexCount - objectData.lodLevels[uint(chosenLevel)].indexCount);
 #endif
@@ -615,17 +648,28 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         // Keep the opaque counter and draw identities. Only the bootstrap stream
         // omits high-cost or small occluders. Main visibility is never inferred
         // from this heuristic, only from actual depth coverage.
+        // Do not use a simplified silhouette from the previous LOD as
+        // occlusion evidence. Its holes may differ from the current mesh.
         GPUCullIndirectCommand occluder = command;
+#ifdef MGIP_RASTER_LOD
+        occluder.firstIndex = objectData.lodLevels[0]._padding;
+        occluder.indexCount = objectData.lodLevels[1]._padding;
+        if(occluder.indexCount == 0u)
+            occluder.instanceCount = 0u;
+#else
+        occluder.indexCount = objectData.indexCount;
+        occluder.firstIndex = objectData.firstIndex;
         float3 area = extent.xyz * extent.yzx;
         float faceArea = 4.0 * max(area.x, max(area.y, area.z));
         float3 eye = mul(gpuCullingUniforms.viewMatrix, float4(center, 1.0)).xyz;
         float nearDistance = max(1.0, -eye.z - radius);
         if(faceArea < 0.012 * nearDistance * nearDistance ||
-           command.indexCount > min(12288.0, faceArea * 192.0))
+           occluder.indexCount > min(12288.0, faceArea * 192.0))
         {
             occluder.indexCount = 0u;
             occluder.instanceCount = 0u;
         }
+#endif
         indirectCommands[4u * objectCount + compactIndex] = occluder;
 #endif
         compactIndex += objectCount;

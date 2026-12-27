@@ -1,10 +1,16 @@
 param(
   [Parameter(Mandatory)] [string]$Build,
   [string]$Deps,
+  [string]$SlangRoot,
+  [ValidatePattern('^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')]
+  [string]$Package="com.vkdemo",
+  [string]$PreparedAssets,
   [string]$ValidationLayer,
   [switch]$Dance,
   [switch]$Astc,
   [switch]$BistroML,
+  [switch]$BistroDusk,
+  [switch]$BistroGrass,
   [ValidateSet("Performance","Balanced","Quality")] [string]$Quality="Quality",
   [string]$BakePython="python",
   [string]$OzzSource,
@@ -14,7 +20,7 @@ param(
   [string]$VulkanSdk = $env:VULKAN_SDK,
   [ValidateSet("Debug","Release")] [string]$Config = "Release",
   [ValidateSet(720,900,1080)] [int]$Height=900,
-  [ValidateSet("full","frustum","hiz","none","tile","tilehiz","tilelod")] [string]$Profile="frustum",
+  [ValidateSet("full","frustum","hiz","none","tile","tilehiz","tilehizlod","tilelod")] [string]$Profile="frustum",
   [ValidateSet("Bistro","Sponza")] [string]$SceneName="Bistro",
   [int]$Jobs=10
 )
@@ -38,16 +44,21 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_DISABLE_FRUSTUM=$($Profile -eq 'none')",
   "-DMGIP_TILE_DEFERRED=$($Profile.StartsWith('tile'))",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
-  "-DMGIP_RASTER_LOD=$($Profile -eq 'tilelod')",
+  "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",
   "-DMGIP_DEPTH_PYRAMID=$($Profile -notin 'frustum','none','tile','tilelod')")
-if ($BistroML -and $Profile -in 'tile','tilehiz' -and !$PSBoundParameters.ContainsKey("Dance")) {
+if ($BistroML -and $Profile -in 'tile','tilehiz','tilehizlod' -and !$PSBoundParameters.ContainsKey("Dance")) {
   $Dance = $true
 }
 $opts+="-DMGIP_GPU_SKINNING=$($Dance.IsPresent)"
 if ($BistroML -and $SceneName -ne "Bistro") { throw "BistroML requires Bistro" }
+if ($BistroDusk -and (!$BistroML -or $Profile -notlike 'tile*')) { throw "BistroDusk requires BistroML and a Tile profile" }
+if ($BistroML -and $BistroDusk -and $Profile -eq 'tilehizlod' -and !$PSBoundParameters.ContainsKey('BistroGrass')) {
+  $BistroGrass = $true
+}
+if ($BistroGrass -and (!$BistroML -or $Profile -notin 'tilehizlod','tilelod')) { throw "BistroGrass requires BistroML and a Tile LOD profile" }
 if ($Astc -and $SceneName -ne "Sponza" -and !$BistroML) { throw "Use -BistroML or -SceneName Sponza for ASTC" }
-if ($Dance -and ($SceneName -ne "Bistro" -or $Profile -notin 'tile','tilehiz')) {
-  throw "Dance requires Bistro with tile or tilehiz"
+if ($Dance -and ($SceneName -ne "Bistro" -or $Profile -notin 'tile','tilehiz','tilehizlod')) {
+  throw "Dance requires Bistro with tile, tilehiz or tilehizlod"
 }
 if ($OzzSource) { $opts+="-DFETCHCONTENT_SOURCE_DIR_OZZ=$((Resolve-Path $OzzSource).Path)" }
 if ($Deps) {
@@ -55,10 +66,20 @@ if ($Deps) {
   foreach($lib in 'glm','meshoptimizer','tinygltf','volk','vulkanmemoryallocator') {
     $opts+="-DFETCHCONTENT_SOURCE_DIR_$($lib.ToUpperInvariant())=$Deps/$lib-src"
   }
-  $opts+="-DSlang_ROOT=$Deps/Slang-windows-x86_64-2026.3.1"
+  $slang="$Deps/Slang-windows-x86_64-2026.3.1"
+  if (!(Test-Path $slang)) { $slang=$VulkanSdk }
+  $opts+="-DSlang_ROOT=$slang"
 }
+if ($SlangRoot) { $opts+="-DSlang_ROOT=$SlangRoot" }
 $model=if ($BistroML) { "GLTF_Bistro_ML/bistro" } elseif ($SceneName -eq "Bistro") { "GLTF_Bistro/bistro" } else { "Sponza/Sponza" }
-if (!(Test-Path "$root/resources/scene/$model.gltf")) {
+if ($PreparedAssets) {
+  $PreparedAssets=(Resolve-Path -LiteralPath $PreparedAssets).Path
+  if (!(Test-Path "$PreparedAssets/$SceneName/$(Split-Path $model -Leaf).gltf") -or
+      !(Test-Path "$PreparedAssets/Lighting/environment.ktx2") -or
+      $Dance.IsPresent -ne (Test-Path "$PreparedAssets/$SceneName/actor.skin")) {
+    throw "Prepared assets must match the scene and -Dance setting"
+  }
+} elseif (!(Test-Path "$root/resources/scene/$model.gltf")) {
   throw "Missing resources/scene/$model.gltf. Select -SceneName Sponza for Opticks_Assets. GLTF_Bistro_ML cannot replace the original Bistro workload."
 }
 Invoke-CheckedTool cmake $opts
@@ -66,47 +87,70 @@ Invoke-CheckedTool cmake @('--build',$Build,'--target','DemoAndroid','-j',"$Jobs
 $stage=Join-Path $Build ("package-"+[guid]::NewGuid().ToString('N'))
 $lib="$stage/lib/arm64-v8a"
 New-Item -ItemType Directory -Path $lib,"$stage/assets/$SceneName" | Out-Null
-if ($SceneName -eq "Bistro") {
-  $track = if ($BistroML) { "BistroML.camera" } else { "Bistro.camera" }
-  Invoke-CheckedTool python @("$PSScriptRoot/bake_camera.py","$PSScriptRoot/$track","$stage/assets/Bistro/camera.bin")
-  if ($BistroML) {
-    $params=@("$PSScriptRoot/../prepare_bistro_ml.py","$root/resources/scene/GLTF_Bistro_ML","$stage/assets/Bistro","--mobile")
-    Invoke-CheckedTool python $params
-  } else {
-    Invoke-CheckedTool python @("$PSScriptRoot/prepare_bistro.py","$root/resources/scene/GLTF_Bistro","$stage/assets/Bistro")
-  }
-  if ($Dance) {
-    $actorArgs=@("$PSScriptRoot/prepare_dance.py","$root/resources/animation/stormtrooper","$stage/assets/Bistro")
-    if ($BistroML) { $actorArgs+="--ml" }
-    Invoke-CheckedTool python $actorArgs
-    Copy-Item "$Build/_deps/ozz-license.txt" "$stage/assets/Bistro/ozz-license.txt"
-  }
+$lighting="$stage/assets/Lighting"
+if ($Profile -like 'tile*') {
+  Copy-Item -LiteralPath "$root/shaders/sgsr2/LICENSE" -Destination "$stage/assets/sgsr2-LICENSE.txt"
+}
+if ($PreparedAssets) {
+  Copy-Item -LiteralPath "$PreparedAssets/$SceneName","$PreparedAssets/Lighting" -Destination "$stage/assets" -Recurse -Force
 } else {
-  $src = "$root/resources/scene/Sponza"
-  $dst = "$stage/assets/Sponza"
-  if ($Astc) {
-    $doc = Get-Content "$src/Sponza.gltf" -Raw | ConvertFrom-Json
-    foreach ($buffer in $doc.buffers) {
-      if ($buffer.uri -ne 'Sponza.bin') { throw "Unexpected Sponza buffer URI" }
-      Copy-Item -LiteralPath "$src/Sponza.bin" -Destination $dst
+  if ($SceneName -eq "Bistro") {
+    $track = if ($BistroML) { "BistroML.camera" } else { "Bistro.camera" }
+    Invoke-CheckedTool python @("$PSScriptRoot/bake_camera.py","$PSScriptRoot/$track","$stage/assets/Bistro/camera.bin")
+    if ($BistroML) {
+      $params=@("$PSScriptRoot/../prepare_bistro_ml.py","$root/resources/scene/GLTF_Bistro_ML","$stage/assets/Bistro","--mobile")
+      Invoke-CheckedTool python $params
+    } else {
+      Invoke-CheckedTool python @("$PSScriptRoot/prepare_bistro.py","$root/resources/scene/GLTF_Bistro","$stage/assets/Bistro")
     }
-    foreach ($image in $doc.images) {
-      if ($image.uri -notmatch '^[a-zA-Z0-9_-]+\.(jpg|png)$') { throw "Unexpected Sponza image URI" }
-      $image.uri = [IO.Path]::ChangeExtension($image.uri, 'mobile.ktx2')
-      $image | Add-Member -NotePropertyName mimeType -NotePropertyValue 'image/ktx2' -Force
-      Copy-Item -LiteralPath "$src/$($image.uri)" -Destination $dst
+    if ($Dance) {
+      $actorArgs=@("$PSScriptRoot/prepare_dance.py","$root/resources/animation/stormtrooper","$stage/assets/Bistro")
+      if ($BistroML) { $actorArgs+="--ml" }
+      Invoke-CheckedTool python $actorArgs
+      Copy-Item "$Build/_deps/ozz-license.txt" "$stage/assets/Bistro/ozz-license.txt"
     }
-    [IO.File]::WriteAllText("$dst/Sponza.gltf", ($doc | ConvertTo-Json -Depth 100 -Compress))
   } else {
-    Copy-Item "$src/*" -Destination $dst -Include '*.gltf','*.bin','*.jpg','*.png'
+    $src = "$root/resources/scene/Sponza"
+    $dst = "$stage/assets/Sponza"
+    if ($Astc) {
+      $doc = Get-Content "$src/Sponza.gltf" -Raw | ConvertFrom-Json
+      foreach ($buffer in $doc.buffers) {
+        if ($buffer.uri -ne 'Sponza.bin') { throw "Unexpected Sponza buffer URI" }
+        Copy-Item -LiteralPath "$src/Sponza.bin" -Destination $dst
+      }
+      foreach ($image in $doc.images) {
+        if ($image.uri -notmatch '^[a-zA-Z0-9_-]+\.(jpg|png)$') { throw "Unexpected Sponza image URI" }
+        $image.uri = [IO.Path]::ChangeExtension($image.uri, 'mobile.ktx2')
+        $image | Add-Member -NotePropertyName mimeType -NotePropertyValue 'image/ktx2' -Force
+        Copy-Item -LiteralPath "$src/$($image.uri)" -Destination $dst
+      }
+      [IO.File]::WriteAllText("$dst/Sponza.gltf", ($doc | ConvertTo-Json -Depth 100 -Compress))
+    } else {
+      Copy-Item "$src/*" -Destination $dst -Include '*.gltf','*.bin','*.jpg','*.png'
+    }
+  }
+  Invoke-CheckedTool $BakePython @("$PSScriptRoot/bake_mobile_lighting.py","$root/resources",$lighting,$model)
+}
+[IO.File]::WriteAllText("$lighting/quality.txt",$Quality)
+if ($BistroDusk) {
+  Invoke-CheckedTool $BakePython @("$PSScriptRoot/bake_bistro_dusk.py","$stage/assets/Bistro/bistro.gltf","$lighting/bistro_dusk.ktx2")
+} elseif (Test-Path -LiteralPath "$lighting/bistro_dusk.ktx2") {
+  Remove-Item -LiteralPath "$lighting/bistro_dusk.ktx2"
+}
+if ($BistroML -and $PreparedAssets) {
+  # Clear generated files only in this new staging directory.
+  foreach ($item in 'bistro-grass.gltf','grass.bin','grass-patches.bin','grass-bed.ktx2','grass-tuft.ktx2') {
+    if (Test-Path -LiteralPath "$stage/assets/Bistro/$item") {
+      Remove-Item -LiteralPath "$stage/assets/Bistro/$item"
+    }
   }
 }
-$lighting="$stage/assets/Lighting"
-Invoke-CheckedTool $BakePython @("$PSScriptRoot/bake_mobile_lighting.py","$root/resources",$lighting,$model)
-[IO.File]::WriteAllText("$lighting/quality.txt",$Quality)
+if ($BistroGrass) {
+  Invoke-CheckedTool $BakePython @("$PSScriptRoot/prepare_bistro_grass.py","$stage/assets/Bistro/bistro.gltf")
+}
 Copy-Item "$ndk/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" $lib
 Invoke-CheckedTool "$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe" @('--strip-debug',"$Build/libDemoAndroid.so",'-o',"$lib/libDemoAndroid.so")
-$manifest=[IO.File]::ReadAllText("$root/platforms/android/app/src/main/AndroidManifest.xml").Replace('<manifest ','<manifest package="com.vkdemo" android:versionCode="1" android:versionName="m60" ')
+$manifest=[IO.File]::ReadAllText("$root/platforms/android/app/src/main/AndroidManifest.xml").Replace('<manifest ','<manifest package="com.vkdemo" android:versionCode="1" android:versionName="m60" ').Replace('package="com.vkdemo"', ('package="'+$Package+'"'))
 [IO.File]::WriteAllText("$stage/AndroidManifest.xml",$manifest)
 Push-Location $stage
 try {
@@ -118,6 +162,8 @@ try {
   }
   Invoke-CheckedTool "$tools/zipalign.exe" @('-f','4','base.apk','aligned.apk')
   $suffix=if ($ValidationLayer) { '-validation' } else { '' }
+  if ($BistroGrass) { $suffix="-Grass$suffix" }
+  if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }
   if ($Dance) { $suffix="-Dance$suffix" }
   if ($BistroML) { $suffix="-BistroML512$suffix" } elseif ($SceneName -eq "Bistro") { $suffix="-Bistro512$suffix" }

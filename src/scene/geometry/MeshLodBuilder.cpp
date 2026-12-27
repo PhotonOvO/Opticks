@@ -81,13 +81,25 @@ namespace demo
 
 		// Weights, one per cached attribute, relative to the position metric.
 		std::vector<float> attributeWeights;
+#ifdef MGIP_RASTER_LOD
+		// Keep geometric error dominant on meshes with tiled UVs. The
+		// shader applies a projected pixel error test before changing level.
+		constexpr float normalWeight = .005f;
+		constexpr float uvWeight = .002f;
+#else
+		constexpr float normalWeight = kNormalAttributeWeight;
+		constexpr float uvWeight = kUvAttributeWeight;
+#endif
 		if (attributeCount != 0u)
 		{
 			if (attributes.normals)
-				attributeWeights.insert(attributeWeights.end(), 3u, kNormalAttributeWeight);
+				attributeWeights.insert(attributeWeights.end(), 3u, normalWeight);
 			if (attributes.uv)
-				attributeWeights.insert(attributeWeights.end(), 2u, kUvAttributeWeight);
+				attributeWeights.insert(attributeWeights.end(), 2u, uvWeight);
 		}
+		// Dense cutouts consist of isolated cards. Shared edges of opaque
+		// surfaces must remain locked; a card can collapse within its error budget.
+		const unsigned int options = attributes.denseCutout ? 0u : kSimplifyOptions;
 
 		// Simplify from the previous level rather than from the source, so the chain stays
 		// monotonic: no level can contain detail that its parent already dropped.
@@ -111,13 +123,13 @@ namespace demo
 					destination.data(), source.data(), source.size(), vertices, vertexCount,
 					vertexStride, packedAttributes.data(), attributeCount * sizeof(float),
 					attributeWeights.data(), attributeCount, nullptr, targetIndexCount, FLT_MAX,
-					kSimplifyOptions, &relativeError);
+					options, &relativeError);
 			}
 			else
 			{
 				simplifiedCount = meshopt_simplify(
 					destination.data(), source.data(), source.size(), vertices, vertexCount,
-					vertexStride, targetIndexCount, FLT_MAX, kSimplifyOptions, &relativeError);
+					vertexStride, targetIndexCount, FLT_MAX, options, &relativeError);
 			}
 			// A zero result means the mesh could not be simplified at all, and a result that is
 			// not smaller than its parent carries no information for a level switch.
@@ -128,6 +140,10 @@ namespace demo
 			// so every level keeps referencing the caller's vertex buffer.
 			meshopt_optimizeVertexCache(destination.data(), destination.data(), simplifiedCount,
 			                            vertexCount);
+#ifdef MGIP_RASTER_LOD
+			meshopt_optimizeOverdraw(destination.data(), destination.data(), simplifiedCount,
+			                          vertices, vertexCount, vertexStride, 1.05f);
+#endif
 
 			MeshLodChain::Level entry{};
 			entry.indexOffset = static_cast<uint32_t>(chain.indices.size());
@@ -141,13 +157,14 @@ namespace demo
 			              destination.begin() + static_cast<std::ptrdiff_t>(simplifiedCount));
 		}
 
-		// One derived level alone costs a lookup and saves no draw work, so require at least two
-		// before the chain is worth carrying.
+#ifndef MGIP_RASTER_LOD
+		// The raster path can use a single derived level in an indirect draw.
 		if (chain.levels.size() < 2u)
 		{
 			chain.levels.clear();
 			chain.indices.clear();
 		}
+#endif
 		return chain;
 	}
 } // namespace demo

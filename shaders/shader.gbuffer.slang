@@ -120,6 +120,10 @@ struct VertexOutputMdi
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
     nointerpolation uint drawIndex : TEXCOORD4;
+#ifdef MGIP_TILE_DEFERRED
+    float3 previousClip : TEXCOORD5;
+    float2 currentClip : TEXCOORD6;
+#endif
 };
 
 [shader("vertex")]
@@ -131,6 +135,13 @@ VertexOutputMdi vertexMdiMain(VertexInput input)
 VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INSTANCE_SEMANTIC)
 {
 #endif
+#ifdef MGIP_TILE_DEFERRED
+#ifdef MGIP_GPU_SKINNING
+    float3 previousLocal = previousSkinPosition(input.position, input.tangent);
+#else
+    float3 previousLocal = input.position;
+#endif
+#endif
 #ifdef MGIP_GPU_SKINNING
     skinVertex(input.position, input.normal, input.tangent);
 #endif
@@ -138,6 +149,23 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     VertexOutputMdi output;
 
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
+#ifdef MGIP_TILE_DEFERRED
+    float4 previousWorld = mul(mdiDraw.prevModelMatrix, float4(previousLocal, 1.0));
+    // World-space vertical cards. Collapse each tip into its own root
+    // continuously, including in the previous frame for SGSR2 and TAAU.
+    if (input.tangent.w > 2.0)
+    {
+        float height = input.tangent.w - 2.0;
+        float3 rootOffset = float3(0, height, 0);
+        float d = length(worldPos.xyz - rootOffset - camera.cameraPosition);
+        float prevD = length(mul(camera.prevView, float4(previousWorld.xyz - rootOffset, 1.0)).xyz);
+        const float2 range = max(camera.shadowDirectionAndSlopeBias.xy, float2(1.0));
+        worldPos.y -= height * smoothstep(range.x * .5, range.x, d);
+        previousWorld.y -= height * smoothstep(range.y * .5, range.y, prevD);
+    }
+    output.previousClip = mul(camera.prevUnjitteredViewProjection, previousWorld).xyw;
+    output.currentClip = mul(camera.unjitteredViewProjection, worldPos).xy;
+#endif
     output.position = mul(camera.viewProjection, worldPos);
     output.uv = input.texCoord;
     output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
@@ -188,7 +216,13 @@ float filterRoughness(float perceptualRoughness, float3 worldNormal)
     const float roughness = perceptualRoughness * perceptualRoughness;
     const float kernelRoughness = min(2.0 * variance, kSpecularAAThreshold);
     const float squareRoughness = saturate(roughness * roughness + kernelRoughness);
+#ifdef MGIP_TILE_DEFERRED
+    // Leave zero for the software grass tag. The lighting pass already
+    // enforces a minimum perceptual roughness of .045.
+    return max(.045, sqrt(sqrt(squareRoughness)));
+#else
     return sqrt(sqrt(squareRoughness));
+#endif
 }
 
 struct GBufferOutput
@@ -196,6 +230,9 @@ struct GBufferOutput
     float4 gbuffer0 : SV_Target0;
     float4 gbuffer1 : SV_Target1;
     float4 gbuffer2 : SV_Target2;
+#ifdef MGIP_TILE_DEFERRED
+    float2 velocity : SV_Target3;
+#endif
 };
 
 [shader("fragment")]
@@ -285,12 +322,17 @@ GBufferOutput fragmentMain(
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, 0.0);
+#ifdef MGIP_TILE_DEFERRED
+    // The mobile tile path uses MDI. Keep the legacy variant initialized.
+    output.velocity = float2(0.0);
+#endif
     return output;
 }
 
 GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha)
 {
     const DrawUniformsStorage draw = drawData[input.drawIndex];
+    uint workflow = uint(draw.materialWorkflow);
     float4 color = draw.baseColorFactor;
     if(draw.baseColorTextureIndex >= 0)
     {
@@ -308,14 +350,33 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     }
 
     float3 worldNormal = normalize(input.worldNormal);
+#ifdef MGIP_TILE_DEFERRED
+    // The grass bed uses the second slot for turf instead of a stone normal.
+    // Both layers share the authored stone UVs and a single opaque depth write.
+    if (workflow == LGrassBedWorkflow && draw.normalTextureIndex >= 0)
+    {
+        uint turf = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
+        float3 bed = sampleBindlessTexture(turf, input.uv).rgb;
+        color.rgb = lerp(bed, color.rgb, .18);
+        workflow = 0u;
+    }
+    else
+#endif
     if(draw.normalTextureIndex >= 0)
     {
         uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
         float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
         float xy2 = dot(nXY, nXY);
+#ifdef MGIP_TILE_DEFERRED
+        // Clamping XY also determines Z. The resulting vector is already
+        // unit length, so the final world-space normalize is sufficient.
+        nXY *= rsqrt(max(1.0, xy2 * (1.0 / 0.85)));
+        float3 tangentNormal = float3(nXY, sqrt(1.0 - min(xy2, 0.85)));
+#else
         if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
         float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
         float3 tangentNormal = normalize(float3(nXY, nZ));
+#endif
         float3 N = worldNormal;
         float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
         float tLen2 = dot(Traw, Traw);
@@ -338,7 +399,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         uint index = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.metallicRoughnessTextureIndex));
         mrSample = sampleBindlessTexture(index, input.uv);
     }
-    const float2 mr = materialMetalRough(uint(draw.materialWorkflow),
+    const float2 mr = materialMetalRough(workflow,
         float2(draw.metallicFactor, draw.roughnessFactor), mrSample);
     const float metallic = mr.x;
     const float roughness = mr.y;
@@ -360,6 +421,13 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
     output.gbuffer2 = float4(emissive, 0.0);
+#ifdef MGIP_TILE_DEFERRED
+    // Perspective-correct interpolation, then divide. SV_Position.w is
+    // reciprocal clip W. Projection jitter never contributes to motion.
+    float2 currentUv = demoNdcToFramebufferUv(input.currentClip * input.position.w);
+    float2 previousUv = demoNdcToFramebufferUv(input.previousClip.xy / max(1e-5, input.previousClip.z));
+    output.velocity = input.previousClip.z > 1e-5 ? clamp(currentUv - previousUv, -2.0, 2.0) : float2(2.0);
+#endif
     return output;
 }
 

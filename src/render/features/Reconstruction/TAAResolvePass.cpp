@@ -1,4 +1,5 @@
 #include "TAAResolvePass.h"
+#include "../../renderer/MobileTemporal.h"
 
 #include "../../resources/ArgumentTables.h"
 #include "../../graph/PassBindings.h"
@@ -27,10 +28,8 @@ namespace demo
 			                                rhi::ResourceState::ShaderRead).required(),
 			PassResourceDependency::texture(kPassSceneDepthHandle, ResourceAccess::read, rhi::StageFlags::fragmentShader, rhi::HazardFlags::textureWrites,
 			                                rhi::ResourceState::ShaderRead).required(),
-#ifndef MGIP_TILE_DEFERRED
 			PassResourceDependency::texture(kPassVelocityHandle, ResourceAccess::read, rhi::StageFlags::fragmentShader, rhi::HazardFlags::textureWrites,
 			                                rhi::ResourceState::ShaderRead).required(),
-#endif
 			PassResourceDependency::texture(kPassSceneColorHistoryReadHandle, ResourceAccess::read,
 			                                rhi::StageFlags::fragmentShader, rhi::HazardFlags::textureWrites, rhi::ResourceState::ShaderRead).required(false),
 			PassResourceDependency::texture(kPassSceneColorHistoryWriteHandle, ResourceAccess::write,
@@ -235,7 +234,7 @@ namespace demo
 		enc->setArgumentTable(rhi::ShaderStage::fragment, shaderio::LSetTextures, inputTable);
 
 		const TransientAllocator::Allocation& cameraAlloc = context.cameraAlloc;
-		const shaderio::PostProcessUniforms postProcessUniforms{
+		shaderio::PostProcessUniforms postProcessUniforms{
 			.params0 = glm::vec4(options.postExposure,
 			                     options.bloomIntensity,
 			                     options.bloomThreshold,
@@ -260,6 +259,30 @@ namespace demo
 			                     std::clamp(options.taaBlendWeight, 0.0f, 0.98f),
 			                     0.0f),
 		};
+#ifdef MGIP_TILE_DEFERRED
+		const auto scale = mobile::temporalScale(renderExtent.width, renderExtent.height,
+		                                         displayExtent.width, displayExtent.height);
+		postProcessUniforms.params5.w = options.mobileSgsr2 ? 1.f : 0.f;
+		postProcessUniforms.params2.w = options.enableAdaptiveExposure
+			? mobile::meterBlend(context.params->deltaTime, taa.taaHistoryValid) : 0.f;
+		if (options.mobileSgsr2)
+			postProcessUniforms.params0 = glm::vec4(scale.kernel, scale.box, 0.f, 0.f);
+		// Resolve owns this binding. Reuse unused fields for frame-constant Lanczos weights.
+		if (options.taaFilterInput && !options.mobileSgsr2)
+		{
+			for (int i = 0; i < 9; ++i)
+			{
+				const float x = float(i % 3 - 1) + postProcessUniforms.params2.x;
+				const float y = float(i / 3 - 1) + postProcessUniforms.params2.y;
+				const float r = std::sqrt(x * x + y * y);
+				const float a = 3.14159265f * r;
+				const float sinc = r <= 1e-5f ? 1.f : (r >= 1.f ? 0.f : std::sin(a) / a);
+				float& weight = i < 4 ? postProcessUniforms.params0[i] :
+				                i < 8 ? postProcessUniforms.params3[i - 4] : postProcessUniforms.params2.z;
+				weight = sinc * sinc;
+			}
+		}
+#endif
 		const TransientAllocator::Allocation postProcessAlloc =
 			context.transientAllocator->allocate(sizeof(postProcessUniforms), 256);
 		std::memcpy(postProcessAlloc.cpuPtr, &postProcessUniforms, sizeof(postProcessUniforms));

@@ -24,6 +24,7 @@ namespace demo
 	{
 		bool normals{false};
 		bool uv{false};
+		bool denseCutout{false};
 	};
 
 	// Simplifications of one mesh, produced at load time with meshoptimizer.

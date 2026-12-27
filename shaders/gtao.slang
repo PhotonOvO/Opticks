@@ -56,8 +56,9 @@ void kernelGTAO(uint3 dispatchThreadId : SV_DispatchThreadID)
              - depthTexture.Load(int3(max(p - int2(1,0), 0), 0));
     float dy = depthTexture.Load(int3(min(p + int2(0,1), edge), 0))
              - depthTexture.Load(int3(max(p - int2(0,1), 0), 0));
-    float angle = float((p.x/2 + 2*(p.y/2)) & 3) * 0.39269908;
-    float2 axis = float2(cos(angle), sin(angle));
+    const float2 axes[4] = {float2(1,0), float2(0.92387953,0.38268343),
+                            float2(0.70710678,0.70710678), float2(0.38268343,0.92387953)};
+    float2 axis = axes[(p.x/2 + 2*(p.y/2)) & 3];
     float visible = 0.0;
     [unroll] for(int slice=0; slice<2; ++slice)
     {

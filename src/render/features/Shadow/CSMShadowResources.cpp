@@ -715,13 +715,44 @@ namespace demo
 			cascadeData.receiverCenter = boundingSphere.center;
 			cascadeData.receiverRadius = boundingSphere.radius;
 
-			const float diameter = boundingSphere.radius * 2.0f;
+			float diameter = boundingSphere.radius * 2.0f;
+			glm::vec3 stableCenterLightSpace = glm::vec3(lightRotationView * glm::vec4(boundingSphere.center, 1.0f));
+#ifdef MGIP_TILE_DEFERRED
+			bool sceneAnchored = false;
+#endif
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+			// A larger near map keeps the same texel density while allowing
+			// more camera travel between cache misses.
+			if (useCasterBounds && cascadeIndex == 0)
+				diameter *= 2.f;
+			else if (useCasterBounds && cascadeIndex + 1 == m_cascadeCount)
+			{
+				// Anchor the outer cascade only when the entire caster footprint
+				// fits within a bounded texel budget. Beyond that footprint no
+				// static caster can shadow a receiver along the sun direction.
+				glm::vec2 lo(std::numeric_limits<float>::max());
+				glm::vec2 hi(std::numeric_limits<float>::lowest());
+				for (const auto& corner : casterCorners)
+				{
+					const glm::vec2 xy(lightRotationView * glm::vec4(corner, 1.f));
+					lo = glm::min(lo, xy);
+					hi = glm::max(hi, xy);
+				}
+				const float span = std::max(hi.x - lo.x, hi.y - lo.y);
+				if (span > 0.f && span <= 3.5f * diameter)
+				{
+					const glm::vec2 center = .5f * (lo + hi);
+					stableCenterLightSpace.x = center.x;
+					stableCenterLightSpace.y = center.y;
+					diameter = span * 1.02f;
+					sceneAnchored = true;
+				}
+			}
+#endif
 			const StableProjectionGrid projectionGrid =
 				makeStableProjectionGrid(diameter, m_cascadeResolution);
 
-			// Position the cascade on a stable light-space texel grid. This keeps static shadows
-			// from swimming when the camera moves by sub-texel amounts.
-			glm::vec3 stableCenterLightSpace = glm::vec3(lightRotationView * glm::vec4(boundingSphere.center, 1.0f));
+			// Snap the center to keep static shadows stable under sub-texel motion.
 			const glm::vec2 snappedCenterXY =
 				snapCenterToTexelGrid(glm::vec2(stableCenterLightSpace), projectionGrid.texelSize);
 			stableCenterLightSpace.x = snappedCenterXY.x;
@@ -783,7 +814,7 @@ namespace demo
 			// A sun map remains valid while all receiver corners (including the
 			// blend overlap and PCF footprint) fit. Recenter only on a miss.
 			// Shadow content, version and texture invalidation stay in CSMShadowCache.
-			if (useCasterBounds)
+			if (useCasterBounds && !sceneAnchored)
 			{
 				const auto& old = previous.cascades[cascadeIndex];
 				const float inner = projectionGrid.halfExtent

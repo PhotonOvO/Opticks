@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 
 namespace demo
@@ -57,6 +58,9 @@ namespace demo
 		mutable DrawStreamWriter m_directStream;
 		mutable std::vector<const MeshRecord*> m_directMeshes;
 		Bindings m_bindings{};
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+        mutable std::vector<std::shared_ptr<class GrassRaster>> m_grassSlots;
+#endif
 #ifdef DEMO_HAS_TVB2
         mutable std::vector<std::unique_ptr<TVB2Surface>> m_tvbSlots;
         TVB2Surface* prepareTVB2(const PassContext&) const;

@@ -30,7 +30,11 @@ namespace demo
 #else
                 .cascadeCount = 4,
 #endif
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+				.cascadeResolution = 2048,
+#else
 				.cascadeResolution = 1024,
+#endif
 				.shadowFormat = rhi::TextureFormat::d32Sfloat,
 				.projectionConvention = clipspace::getProjectionConvention(
 					toClipSpaceBackend(renderer.submission.getRHIDevice().getBackendInfo().type)),

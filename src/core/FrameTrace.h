@@ -10,6 +10,7 @@ namespace frame_trace
 // The NativeActivity render thread owns the stream for the process lifetime.
 // A surface recreation must not truncate an in-progress capture.
 inline std::FILE* trace = nullptr;
+inline double lastGpuMs = 0;
 inline bool measureLightingReplay = false;
 
 inline bool openTrace(const char* directory)

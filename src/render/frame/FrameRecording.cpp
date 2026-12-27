@@ -220,6 +220,10 @@ namespace demo
 			.meshCount = params.gltfModel ? static_cast<uint32_t>(params.gltfModel->meshes.size()) : 0u,
 			.timeSeconds = params.timeSeconds,
 			.renderUi = params.renderUi,
+			.deltaTime = params.deltaTime,
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+            .grassPatches = params.grassPatches,
+#endif
 		};
 		const demo::PassContext context{
 			.transientAllocator = prepared.transientAllocator,

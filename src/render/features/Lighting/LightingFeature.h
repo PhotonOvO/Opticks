@@ -80,6 +80,10 @@ namespace demo
 		rhi::TextureHandle localProbeImage{};
         rhi::TextureViewHandle localProbeView{};
         uint32_t localProbeMips{};
+#ifdef MGIP_TILE_DEFERRED
+        rhi::TextureHandle bistroDuskImage{};
+        rhi::TextureViewHandle bistroDuskView{};
+#endif
         rhi::TextureHandle iblEnvironmentImage{};
 		rhi::TextureViewHandle iblEnvironmentView{};
 		IBLResources iblResources{};

@@ -50,14 +50,18 @@ void shadowCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     command.vertexOffset = objectData.vertexOffset;
     command.firstInstance = objectData.firstInstance;
 
+#ifdef MGIP_DYNAMIC_CSM
+    // Animated bounds are fitted separately. Never cull the actor against its bind pose.
+    if (objectIndex == shadowCullPushConstants.dynamicCasterIndex)
+        command.instanceCount = dynamicLayer ? 1u : 0u;
+    else
+#endif
     if(isInsideShadowFrustum(objectData.sphereCenterRadius.xyz, max(objectData.sphereCenterRadius.w, 0.0)))
     {
         command.instanceCount = 1u;
     }
 
 #ifdef MGIP_DYNAMIC_CSM
-    if (objectIndex == shadowCullPushConstants.dynamicCasterIndex)
-        command.instanceCount = dynamicLayer ? 1u : 0u;
     shadowIndirectCommands[dynamicLayer ? 0u : objectIndex] = command;
 #else
     shadowIndirectCommands[objectIndex] = command;

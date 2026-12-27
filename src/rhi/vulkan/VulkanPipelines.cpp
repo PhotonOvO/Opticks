@@ -197,14 +197,19 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineCreateI
   if(desc.local.phase!=LocalPhase::none){
       key.local=true;
       key.colors=4;
+#ifdef MGIP_TILE_DEFERRED
+      key.colors=5;
+      key.attachments[3]={VK_FORMAT_R16G16_SFLOAT,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+          VK_ATTACHMENT_LOAD_OP_CLEAR,VK_ATTACHMENT_STORE_OP_STORE};
+#endif
       key.depth=true;
       key.attachments[0]=key.attachments[1]={VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
           VK_ATTACHMENT_LOAD_OP_CLEAR,VK_ATTACHMENT_STORE_OP_DONT_CARE};
       key.attachments[2]={toVkFormat(desc.local.emissive),VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
           VK_ATTACHMENT_LOAD_OP_CLEAR,VK_ATTACHMENT_STORE_OP_DONT_CARE};
-      key.attachments[3]={toVkFormat(desc.local.hdr),VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      key.attachments[key.colors-1]={toVkFormat(desc.local.hdr),VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
           VK_ATTACHMENT_LOAD_OP_CLEAR,VK_ATTACHMENT_STORE_OP_STORE};
-      key.attachments[4]={toVkFormat(desc.local.depth),VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      key.attachments[key.colors]={toVkFormat(desc.local.depth),VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
           VK_ATTACHMENT_LOAD_OP_CLEAR,VK_ATTACHMENT_STORE_OP_STORE};
   }
   for(auto& state:dynamicStates) {

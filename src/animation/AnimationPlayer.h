@@ -18,6 +18,8 @@ namespace demo::animation
         unsigned meshIndex() const;
         std::span<const float> influences() const;
         float duration() const;
+        // World-space ankle/toe midpoint after sample(). w=0 if the rig lacks the pair.
+        glm::vec4 footCenter(const glm::mat4& world, bool right) const;
         glm::vec4 sample(float seconds, const glm::mat4& world, std::span<glm::mat4> palette);
     private:
         struct State;

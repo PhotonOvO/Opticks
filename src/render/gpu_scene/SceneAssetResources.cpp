@@ -6,6 +6,7 @@
 #include "SceneAssetResources.h"
 #include "../../loader/GltfLoader.h"
 #include "../../scene/SceneAsset.h"
+#include "../../scene/geometry/GrassPatch.h"
 #include "SceneUploadPlan.h"
 #include "../resources/MipmapGenerator.h"
 #include "../../loader/Ktx2Loader.h"
@@ -1144,7 +1145,10 @@ namespace demo
 				else if (material->alphaMode == shaderio::LAlphaMask)
 				{
 					result.alphaTestMeshIndices.push_back(meshPlan.meshIndex);
-					result.shadowCasterIndices.push_back(meshPlan.meshIndex);
+					// Darkened roots supply local contact. Distant cards collapse
+					// in the main pass and must not leave full-height CSM shadows.
+					if (material->name != grass::tuftMaterial)
+						result.shadowCasterIndices.push_back(meshPlan.meshIndex);
 				}
 				else
 				{
@@ -1219,7 +1223,8 @@ namespace demo
 			}
 			else if (bucket == SceneDrawBucket::AlphaMask)
 			{
-				result.shadowCasterDrawIndices.push_back(drawRecordIndex);
+				if (materialIndex >= asset.materials.size() || asset.materials[materialIndex].name != grass::tuftMaterial)
+					result.shadowCasterDrawIndices.push_back(drawRecordIndex);
 				result.alphaTestDrawIndices.push_back(drawRecordIndex);
 			}
 			else
@@ -2044,7 +2049,29 @@ namespace demo
 
 			const uint32_t* sourceIndices = reinterpret_cast<const uint32_t*>(asset.indexPayload.data() +
 				indexByteOffset);
-			for (uint32_t index = 0; index < mesh.indexCount; ++index)
+			uint32_t shadowIndexCount = mesh.indexCount;
+#ifdef MGIP_RASTER_LOD
+			// Static opaque shadows have their own index buffer. Use the coarsest
+			// available silhouette within a centimetre at the instance scale.
+			if (!mesh.skinned && !mesh.dynamicShadowCaster && drawData.alphaMode == shaderio::LAlphaOpaque
+			    && meshIndex < asset.meshLodPayloads.size())
+			{
+				const auto& chain = asset.meshLodPayloads[meshIndex];
+				const auto& m = drawData.modelMatrix;
+				const float scale = std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])),
+				                              glm::length(glm::vec3(m[2]))});
+				float error = 0.f;
+				for (const auto& level : chain.levels)
+				{
+					error += scale * level.geometricError;
+					if (!(error <= .01f) || !level.indexCount ||
+					    size_t(level.indexOffset) + level.indexCount > chain.indexData.size()) break;
+					sourceIndices = chain.indexData.data() + level.indexOffset;
+					shadowIndexCount = level.indexCount;
+				}
+			}
+#endif
+			for (uint32_t index = 0; index < shadowIndexCount; ++index)
 			{
 				packedIndexData.push_back(vertexBase + sourceIndices[index]);
 			}
@@ -2053,7 +2080,7 @@ namespace demo
 				.dynamicShadowCaster = mesh.dynamicShadowCaster || mesh.skinned,
 				.meshIndex = meshIndex,
 				.drawRecordIndex = drawRecordIndex,
-				.indexCount = mesh.indexCount,
+				.indexCount = shadowIndexCount,
 				.firstIndex = firstIndex,
 				.vertexOffset = 0,
 				.boundsSphere = boundsSphere,

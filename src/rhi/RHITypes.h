@@ -616,16 +616,20 @@ struct RenderPassDesc
 // Reusing any source as an output would introduce an unsupported feedback loop.
 [[nodiscard]] inline bool validDeferredInputs(const RenderPassDesc& pass) noexcept
 {
-  if (!pass.enableLocalRead || pass.colorTargets.size() != 4 || !pass.depthTarget
+  const auto count = pass.colorTargets.size();
+  if (!pass.enableLocalRead || (count != 4 && count != 5) || !pass.depthTarget
       || pass.inputAttachments.size() != 4)
     return false;
-  const auto hdr = pass.colorTargets[3].view;
+  const auto hdr = pass.colorTargets.back().view;
   if (hdr.isNull()) return false;
+  const auto velocity = pass.colorTargets[3].view;
+  if (count == 5 && (velocity.isNull() || velocity == hdr)) return false;
   for (size_t i = 0; i < 4; ++i)
   {
     const auto& input = pass.inputAttachments[i];
     const auto expected = i == 3 ? pass.depthTarget->view : pass.colorTargets[i].view;
     if (input.view.isNull() || input.view != expected || input.view == hdr
+        || (count == 5 && input.view == velocity)
         || input.state != ResourceState::ShaderRead)
       return false;
     for (size_t previous = 0; previous < i; ++previous)

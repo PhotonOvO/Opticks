@@ -88,7 +88,7 @@ VertexOutputMdi vertexMdiMain(VertexInput input)
 VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INSTANCE_SEMANTIC)
 {
 #endif
-#ifdef MGIP_GPU_SKINNING
+#if defined(MGIP_GPU_SKINNING) && !defined(MGIP_STATIC_DEPTH)
     skinVertex(input.position, input.normal, input.tangent);
 #endif
     const DrawUniformsStorage mdiDraw = drawData[drawIndex];

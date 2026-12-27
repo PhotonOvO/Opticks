@@ -5,6 +5,9 @@
 #include "geometry/MeshletConverter.h"
 #include "../core/logger.h"
 
+#ifdef MGIP_RASTER_LOD
+#include <meshoptimizer.h>
+#endif
 #include <algorithm>
 #include <cstring>
 
@@ -225,6 +228,24 @@ void SceneAssetBuilder::buildMeshes(SceneAsset& asset, const GltfModel& model, c
       mesh.alphaCutoff = mat.alphaCutoff;
     }
 
+#ifdef MGIP_RASTER_LOD
+    // Reorder the source as well as derived LODs. Preserve blend order and
+    // move complete vertex records, including packed skin weights.
+    constexpr int blendMode = 2;
+    if (mesh.alphaMode != blendMode && mesh.indexCount >= 3 &&
+        mesh.indexCount % 3 == 0 && mesh.vertexCount > 0) {
+      auto* indices = reinterpret_cast<uint32_t*>(indexPayload.data() + indexByteOffset);
+      if (*std::max_element(indices, indices + mesh.indexCount) < mesh.vertexCount) {
+        meshopt_optimizeVertexCache(indices, indices, mesh.indexCount, mesh.vertexCount);
+        if (mesh.alphaMode == 0 && mesh.indexCount >= 384)
+          meshopt_optimizeOverdraw(indices, indices, mesh.indexCount,
+                                    reinterpret_cast<const float*>(vertexSpan.data()), mesh.vertexCount,
+                                    kInterleavedVertexStride, 1.05f);
+        meshopt_optimizeVertexFetch(vertexSpan.data(), indices, mesh.indexCount, vertexSpan.data(),
+                                    mesh.vertexCount, kInterleavedVertexStride);
+      }
+    }
+#endif
     vertexByteOffset += vertexDataSize;
     indexByteOffset  += indexDataSize;
 
@@ -436,6 +457,9 @@ void SceneAssetBuilder::buildMeshLodChains(SceneAsset& asset, const GltfModel& m
     const MeshLodAttributes attributes{
         .normals = !source.normals.empty(),
         .uv = !source.texCoords.empty(),
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+        .denseCutout = mesh.alphaMode == 1 && mesh.indexCount >= 4096 * 3,
+#endif
     };
     const MeshLodChain chain = MeshLodBuilder::build(
         vertices + mesh.vertexOffset / sizeof(float),
@@ -447,6 +471,7 @@ void SceneAssetBuilder::buildMeshLodChains(SceneAsset& asset, const GltfModel& m
         kMeshLodLevelCapacity - 1u);
 
     SceneAsset::MeshLodPayload payload{};
+    payload.denseCutout = attributes.denseCutout;
     payload.indexData = chain.indices;
     payload.levels.reserve(chain.levels.size());
     for(const MeshLodChain::Level& level : chain.levels) {
@@ -459,6 +484,31 @@ void SceneAssetBuilder::buildMeshLodChains(SceneAsset& asset, const GltfModel& m
     if(!payload.levels.empty()) {
       ++chainedMeshCount;
     }
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+    // Append an exact depth-only subset after the last derived level. A facade
+    // can contain thousands of decorative triangles and just a few large walls.
+    // Never invent a proxy or fill holes in a window, railing or alpha mask.
+    if (mesh.alphaMode == 0 && !mesh.dynamicShadowCaster && mesh.indexCount % 3 == 0) {
+      const auto offset = payload.indexData.size();
+      const auto* src = indices + mesh.indexOffset / sizeof(uint32_t);
+      const float* base = vertices + mesh.vertexOffset / sizeof(float);
+      const glm::mat3 linear(mesh.exportTransform);
+      const auto position = [base](uint32_t i) {
+        const auto* p = base + size_t(i) * (kInterleavedVertexStride / sizeof(float));
+        return glm::vec3(p[0], p[1], p[2]);
+      };
+      for (uint32_t i = 0; i < mesh.indexCount; i += 3) {
+        if (std::max({src[i], src[i+1], src[i+2]}) >= mesh.vertexCount) continue;
+        const auto a = position(src[i]);
+        const auto area = glm::cross(linear * (position(src[i+1]) - a),
+                                     linear * (position(src[i+2]) - a));
+        // Length of the cross product is twice world-space area.
+        if (glm::dot(area, area) >= .04f * .04f)
+          payload.indexData.insert(payload.indexData.end(), src+i, src+i+3);
+      }
+      payload.occluderIndexCount = static_cast<uint32_t>(payload.indexData.size() - offset);
+    }
+#endif
     sourceIndexCount += mesh.indexCount;
     derivedIndexCount += payload.indexData.size();
     asset.meshLodPayloads.push_back(std::move(payload));

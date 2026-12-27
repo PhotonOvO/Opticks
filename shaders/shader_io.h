@@ -195,13 +195,14 @@ struct CameraUniforms
   mat4 prevJitteredViewProjection;
   vec3 cameraPosition;
   float shadowConstantBias;
-  vec4 shadowDirectionAndSlopeBias;
+  vec4 shadowDirectionAndSlopeBias; // Main tile view only: xy hold current and previous grass range.
 };
 
 STATIC_CONST int LBindSkinning = 5;
 struct SkinningUniforms
 {
   mat4 skinPalette[65];
+  mat4 previousPalette[65];
 };
 
 // Per-draw uniform buffer (dynamic)
@@ -719,6 +720,8 @@ STATIC_CONST uint32_t LGPUCullFlagFrustumCulling = 0x1u;
 STATIC_CONST uint32_t LGPUCullFlagOcclusionCulling = 0x2u;
 STATIC_CONST uint32_t LGPUCullFlagTransparent = 0x4u;
 STATIC_CONST uint32_t LGPUCullFlagAlphaMask = 0x8u;
+STATIC_CONST uint32_t LGPUCullFlagGrass = 0x20u;
+STATIC_CONST uint32_t LGrassBedWorkflow = 2u;
 #ifdef MGIP_GPU_SKINNING
 STATIC_CONST uint32_t LGPUCullFlagSkinned = 0x10u;
 #endif
@@ -736,13 +739,13 @@ struct GPUCullingUniforms
   vec4 frustumPlanes[LGPUCullingFrustumPlaneCount];
   vec4 cameraRight;
   vec4 cameraUp;
-  vec4 screenSizeAndPyramidSize;  // xy = screen size, zw = depth pyramid size
+  vec4 screenSizeAndPyramidSize;  // xy = scene depth extent, zw = depth pyramid size
   vec4 cullingInfo;               // x = object count, y = mip count, z = use occlusion, w = depth epsilon
   vec4 cullingControls;           // x = enable frustum, y = enable occlusion, z = meshlet path, w = meshlet cone
 #ifdef MGIP_GPU_SKINNING
   vec4 dynamicBounds;
 #endif
-  vec4 cameraPositionAndMeshletInfo;  // xyz = camera position, w = reserved
+  vec4 cameraPositionAndMeshletInfo;  // xyz = camera position, w = output height for LOD
 };
 
 // ---------------------------------------------------------------------------
@@ -876,7 +879,7 @@ struct LightParams
   vec4 iblParams;                         // x = enabled, y = intensity, z = max env mip, w = valid env texture
   vec4 reflectionProbeCenter; // xyz = capture point, w = maximum mip
   vec4 reflectionProbeExtent; // xyz = influence half size, w = enabled
-  vec4 iblDebugInfo;                      // x = debug mode, yzw = reserved
+  vec4 iblDebugInfo;                      // x = debug mode, y = split sum, z = mobile dusk field
   vec4 indirectLightingLifecycleInfo;                        // x = AO enabled, y = SSR enabled, zw = reserved until atlas sampling lands
 
   // DDGI lighting-pass sampling (Wave D3-1). Runtime gate only: when
@@ -910,6 +913,9 @@ struct LightParams
 	vec4 ddgiFlaxFallbackIrradiance;        // rgb = fallback, w = normal bias
 	uvec4 ddgiFlaxRadianceSourceParams;      // x = valid source count
 	FlaxDDGIRadianceSource ddgiFlaxRadianceSources[LFlaxDDGIMaxRadianceSources];
+#ifdef MGIP_TILE_DEFERRED
+  vec4 footCenters[2];                    // xyz = animated world centers, w = valid
+#endif
 };
 
 struct LightingUniforms

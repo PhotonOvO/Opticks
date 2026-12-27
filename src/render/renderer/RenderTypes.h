@@ -10,6 +10,9 @@
 #include "../../rhi/RHITypes.h"
 #include "../../scene/SceneLight.h"
 #include "../../scene/SceneAsset.h"
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+#include "../../scene/geometry/GrassPatch.h"
+#endif
 #include "../../loader/GltfLoader.h"
 #include "../../scene/MaterialPreview.h"
 #include "FlaxGIDebugModel.h"
@@ -93,6 +96,7 @@ namespace demo
 		bool enableColorGrading{true};
 		bool enableLensEffects{false};
 		bool enableTAA{true};
+		bool mobileSgsr2{false};
 		bool enableIBL{true};
 		bool showVelocity{false};
 		int upscalingMode{1}; // 0=Off, 1=TAA, 2=Spatial fallback, 3=MetalFX temporal (Metal-only)
@@ -124,6 +128,10 @@ namespace demo
 		float iblIntensity{1.0f};
         glm::vec3 reflectionProbeCenter{};
         glm::vec3 reflectionProbeExtent{};
+#ifdef MGIP_TILE_DEFERRED
+        bool bistroDusk{false};
+        glm::vec4 footCenters[2]{};
+#endif
 		float referenceSkyYaw{}; // radians around world Y
 		int iblDebugMode{0}; // 0=Off, 1=Diffuse, 2=Specular, 3=Fallback ambient, 4=Environment
 		bool enableAO{false};
@@ -362,6 +370,10 @@ namespace demo
 		uint32_t meshCount{};
 		float timeSeconds{};
 		bool renderUi{};
+		float deltaTime{};
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+        std::span<const grass::Patch> grassPatches{};
+#endif
 	};
 
 	struct RenderParams
@@ -370,6 +382,9 @@ namespace demo
 		rhi::Extent2D viewportSize{};
 		float deltaTime{0.0F};
 		float timeSeconds{0.0F};
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+        std::span<const grass::Patch> grassPatches{};
+#endif
 		MaterialHandle materialHandle{};
 		std::optional<MaterialPreview> materialPreview;
 		rhi::ClearColorValue clearColor{0.2F, 0.2F, 0.3F, 1.0F};

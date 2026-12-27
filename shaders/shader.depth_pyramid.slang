@@ -21,12 +21,10 @@ static const uint kGroupSizeY = 16;
 // reverse-Z far value and never use them for occlusion.
 static const uint kGeneratedMipCount = 5;
 
-// 用于在组内保存“当前正在被继续 reduce 的那一层”。
-// 初始先存 mip0 的 16x16。
-// 然后前 8x8 线程覆盖写 mip1。
-// 然后前 4x4 覆盖写 mip2。
-// ...
+// Alternate buffers between levels. An in-place reduction can overwrite
+// another wave's input before it reads it, even with a barrier after each mip.
 groupshared float gsMip[kGroupSizeY][kGroupSizeX];
+groupshared float gsOddMip[kGroupSizeY / 2][kGroupSizeX / 2];
 
 uint2 getSourceSize()
 {
@@ -112,10 +110,10 @@ void depthPyramid(uint3 groupId: SV_GroupID,
             float r = min4(
                 gsMip[localXY.y * 2 + 0][localXY.x * 2 + 0],
                 gsMip[localXY.y * 2 + 0][localXY.x * 2 + 1],
-                           gsMip[localXY.y * 2 + 1][localXY.x * 2 + 0],
+                gsMip[localXY.y * 2 + 1][localXY.x * 2 + 0],
                 gsMip[localXY.y * 2 + 1][localXY.x * 2 + 1]);
 
-            gsMip[localXY.y][localXY.x] = r;
+            gsOddMip[localXY.y][localXY.x] = r;
 
             if (mip1Coord.x < mip1Size.x && mip1Coord.y < mip1Size.y)
             {
@@ -137,10 +135,10 @@ void depthPyramid(uint3 groupId: SV_GroupID,
             uint2 mip2Size = getMipSize(2);
 
             float r = min4(
-                gsMip[localXY.y * 2 + 0][localXY.x * 2 + 0],
-                gsMip[localXY.y * 2 + 0][localXY.x * 2 + 1],
-                           gsMip[localXY.y * 2 + 1][localXY.x * 2 + 0],
-                gsMip[localXY.y * 2 + 1][localXY.x * 2 + 1]);
+                gsOddMip[localXY.y * 2 + 0][localXY.x * 2 + 0],
+                gsOddMip[localXY.y * 2 + 0][localXY.x * 2 + 1],
+                gsOddMip[localXY.y * 2 + 1][localXY.x * 2 + 0],
+                gsOddMip[localXY.y * 2 + 1][localXY.x * 2 + 1]);
 
             gsMip[localXY.y][localXY.x] = r;
 
@@ -166,10 +164,10 @@ void depthPyramid(uint3 groupId: SV_GroupID,
             float r = min4(
                 gsMip[localXY.y * 2 + 0][localXY.x * 2 + 0],
                 gsMip[localXY.y * 2 + 0][localXY.x * 2 + 1],
-                           gsMip[localXY.y * 2 + 1][localXY.x * 2 + 0],
+                gsMip[localXY.y * 2 + 1][localXY.x * 2 + 0],
                 gsMip[localXY.y * 2 + 1][localXY.x * 2 + 1]);
 
-            gsMip[localXY.y][localXY.x] = r;
+            gsOddMip[localXY.y][localXY.x] = r;
 
             if (mip3Coord.x < mip3Size.x && mip3Coord.y < mip3Size.y)
             {
@@ -191,12 +189,10 @@ void depthPyramid(uint3 groupId: SV_GroupID,
             uint2 mip4Size = getMipSize(4);
 
             float r = min4(
-                gsMip[0][0],
-                gsMip[0][1],
-                gsMip[1][0],
-                gsMip[1][1]);
-
-            gsMip[0][0] = r;
+                gsOddMip[0][0],
+                gsOddMip[0][1],
+                gsOddMip[1][0],
+                gsOddMip[1][1]);
 
             if (mip4Coord.x < mip4Size.x && mip4Coord.y < mip4Size.y)
             {

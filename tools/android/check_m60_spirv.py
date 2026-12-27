@@ -10,8 +10,9 @@ import subprocess
 
 def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
-    dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$",
-                      (build / "CMakeCache.txt").read_text()) is not None
+    cache = (build / "CMakeCache.txt").read_text()
+    dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
+    static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
     modules = ["shader.gbuffer", "shader.light_gpu_driven", "shader.gpu_culling",
                "clustered_light_cull", "shader.shadow", "shader.shadow_culling", "shader.forward"]
@@ -20,6 +21,8 @@ def check(build, sdk, tile, hiz=False):
                         "shader.ibl_irradiance", "shader.ibl_prefilter"))
     if hiz:
         modules.extend(("shader.depth_prepass", "shader.depth_pyramid"))
+    if tile and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache):
+        modules.append("grass_raster")
     for module in modules:
         path = root / (module + ".slang.spv")
         header = path.with_suffix(".h").read_text(encoding="utf-8")
@@ -31,6 +34,15 @@ def check(build, sdk, tile, hiz=False):
         asm = subprocess.check_output([sdk / "Bin/spirv-dis.exe", path], encoding="utf-8")
         if re.search(r"OpCapability (Int64|UniformAndStorageBuffer16BitAccess)\b|OpConvertUToPtr", asm):
             raise ValueError(f"{module}: unsupported mobile capability")
+        if module == "grass_raster":
+            required = ("grassClear", "grassBlades", "grassScreen", "grassSurface")
+            if any(f'"{name}"' not in asm for name in required) or "OpAtomicUMax" not in asm:
+                raise ValueError("Missing grass raster stage or visibility atomic")
+            if "DepthReplacing" not in asm or "OpDecorate %entryPointParam_grassSurface_velocity Location 3" not in asm:
+                raise ValueError("Grass must write scene depth and motion")
+            for i, offset in enumerate((0, 64, 128, 192, 256, 272, 288, 304, 320, 336)):
+                if not re.search(rf"OpMemberDecorate %GrassCamera\w* {i} Offset {offset}\b", asm):
+                    raise ValueError(f"Invalid grass camera ABI at {offset}")
         if tile and module == "shader.light":
             if asm.count("OpEntryPoint ") != 1 or '"fragmentHdrMain"' not in asm:
                 raise ValueError("Local lighting must have exactly one fragment entry")
@@ -41,9 +53,9 @@ def check(build, sdk, tile, hiz=False):
             for slot, name in ((9, "iblIrradianceMap"), (10, "iblPrefilteredMap")):
                 if f"OpDecorate %{name} Binding {slot}" not in asm:
                     raise ValueError(f"Missing split-sum resource {name}")
-            for field in ("reflectionProbeCenter", "reflectionProbeExtent"):
+            for field in ("reflectionProbeCenter", "reflectionProbeExtent", "footCenters"):
                 if f'"{field}"' not in asm:
-                    raise ValueError(f"Missing probe field {field}")
+                    raise ValueError(f"Missing tile lighting field {field}")
             if asm.count("OpImageRead ") != 4:
                 raise ValueError("Expected four current-pixel loads")
         elif "OpCapability InputAttachment" in asm:
@@ -56,9 +68,16 @@ def check(build, sdk, tile, hiz=False):
             locations = re.findall(r"OpDecorate %entryPointParam_fragmentMdiMain_gbuffer\d Location (\d+)", asm)
             if sorted(locations) != ["0", "1", "2"]:
                 raise ValueError(f"Unexpected GBuffer outputs: {locations}")
+            if tile and not re.search(r"OpDecorate %entryPointParam_fragmentMdiMain_velocity Location 3\b", asm):
+                raise ValueError("Tile path must export RG motion in target 3")
+            if tile and dance and not re.search(r"OpMemberDecorate %\w*SkinningUniforms\w* 1 Offset 4160", asm):
+                raise ValueError("Missing previous frame palette at byte 4160")
         if module == "shader.gpu_culling" and ("depthPyramidTexture" in asm) != hiz:
             raise ValueError("Depth pyramid binding does not match the visibility profile")
-        if dance and module in {"shader.gbuffer", "shader.shadow", "shader.depth_prepass", "shader.gpu_culling"}:
+        if static_depth and module == "shader.depth_prepass":
+            if "OpDecorate %skinning " in asm or '"skinPalette"' in asm:
+                raise ValueError("Static occluder prepass must not read the actor palette")
+        elif dance and module in {"shader.gbuffer", "shader.shadow", "shader.depth_prepass", "shader.gpu_culling"}:
             if module != "shader.gpu_culling" and not all(
                     f"OpDecorate %skinning {key}" in asm for key in ("DescriptorSet 1", "Binding 5")):
                 raise ValueError(f"{module}: missing independent skinning binding")
@@ -75,6 +94,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("build", type=Path)
     parser.add_argument("sdk", type=Path)
-    parser.add_argument("profile", choices=("frustum", "tile", "tilehiz", "tilelod"))
+    parser.add_argument("profile", choices=("frustum", "tile", "tilehiz", "tilehizlod", "tilelod"))
     args = parser.parse_args()
-    print(json.dumps(check(args.build, args.sdk, args.profile.startswith("tile"), args.profile == "tilehiz"), indent=2))
+    print(json.dumps(check(args.build, args.sdk, args.profile.startswith("tile"), args.profile.startswith("tilehiz")), indent=2))

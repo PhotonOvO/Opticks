@@ -28,6 +28,9 @@ inline void applyMobileQuality(MobileQuality tier, DebugPassOptions& options)
     options.enablePostProcessing = true;
     options.enableColorGrading = true;
     options.enableTAA = true;
+#ifdef MGIP_TILE_DEFERRED
+    options.mobileSgsr2 = true;
+#endif
     options.enableBloom = true;
     options.enableSSR = false;
     options.enableAO = !fast;

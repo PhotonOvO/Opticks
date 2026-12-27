@@ -385,7 +385,11 @@ namespace demo
 
 	void buildGBufferPipelines(rhi::Device& device, const RasterPipelineInputs& inputs, PipelineResources& outPipelines)
 	{
+#ifdef MGIP_TILE_DEFERRED
+		constexpr uint32_t kGBufferColorTargetCount = 4u;
+#else
 		constexpr uint32_t kGBufferColorTargetCount = 3u;
+#endif
 		const auto mdiDrawIndexRootBindings = mdiRootBindings(inputs.backend);
 		const uint32_t* gbufferSpirvCode = shader_gbuffer_slang;
 		const size_t gbufferSpirvSize = std::size(shader_gbuffer_slang) * sizeof(uint32_t);
@@ -435,17 +439,23 @@ namespace demo
 		// No blending for GBuffer
 		const std::array<rhi::BlendAttachmentState, kGBufferColorTargetCount> gbufferBlendStates{
 			{
+#ifdef MGIP_TILE_DEFERRED
+				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
+#endif
 				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
 				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
 				rhi::BlendAttachmentState{.blendEnable = false, .colorWriteMask = rhi::ColorComponentFlags::all},
 			}
 		};
 
-		// Packed GBuffer formats: 3 color attachments + depth
+		// Three local material attachments plus persistent motion on mobile.
 		const std::array<rhi::TextureFormat, kGBufferColorTargetCount> gbufferColorFormats{
 			inputs.colorFormats[0],
 			inputs.colorFormats[1],
 			inputs.colorFormats[2],
+#ifdef MGIP_TILE_DEFERRED
+			rhi::TextureFormat::rg16Sfloat,
+#endif
 		};
 
 		// Specialization constant for alpha test (uint32_t = 4 bytes)

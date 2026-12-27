@@ -169,7 +169,13 @@ float Geometry_Smith(float NdotV, float NdotL, float roughness)
 
 vec3 Fresnel_Schlick(float cosTheta, vec3 F0)
 {
+#ifdef MGIP_TILE_DEFERRED
+    float t = saturate(1.0 - cosTheta);
+    float t2 = t * t;
+    return F0 + (1.0 - F0) * (t2 * t2 * t);
+#else
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+#endif
 }
 
 vec3 Fresnel_Schlick_Roughness(float cosTheta, vec3 F0, float roughness)
@@ -389,6 +395,16 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
     float4 v10 = float4(receiverDepth >= g10);
     float4 v01 = float4(receiverDepth >= g01);
     float4 v11 = float4(receiverDepth >= g11);
+    if (lighting.light.iblDebugInfo.z > .5)
+    {
+        // Bilinear 3x3 PCF. Gather lanes are BL, BR, TR, TL. Account for
+        // subtexel motion without extra reads or a stochastic shadow pattern.
+        float x = fracUv.x, y = fracUv.y;
+        return (dot(v00, float4(1-x, 1, 1-y, (1-x)*(1-y))) +
+                dot(v10, float4(1, x, x*(1-y), 1-y)) +
+                dot(v01, float4((1-x)*y, y, 1, 1-x)) +
+                dot(v11, float4(y, x*y, x, 1))) * (1.0/9.0);
+    }
     return (dot(v00, float4(1.0)) + dot(v10, float4(1.0))
           + dot(v01, float4(1.0)) + dot(v11, float4(1.0))) * (1.0 / 16.0);
 #else
@@ -482,11 +498,21 @@ vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 baseColor, f
     vec3 F0 = lerp(vec3(0.04, 0.04, 0.04), baseColor, metallic);
     float D = NDF_GGX(NdotH, roughness);
     vec3 F = Fresnel_Schlick(VdotH, F0);
+#ifdef MGIP_TILE_DEFERRED
+    // Combine Schlick-Smith with the BRDF denominator. Retain the
+    // original clamp at grazing angles and use one reciprocal.
+    float r = roughness + 1.0;
+    float k = (r * r) * 0.125;
+    float cosProduct = NdotV * NdotL;
+    float smithDenom = lerp(NdotV, 1.0, k) * lerp(NdotL, 1.0, k);
+    vec3 specular = F * (D * cosProduct / (smithDenom * max(4.0 * cosProduct, 0.001)));
+#else
     float G = Geometry_Smith(NdotV, NdotL, roughness);
 
     vec3 numerator = D * G * F;
     float denominator = max(4.0 * NdotV * NdotL, 0.001);
     vec3 specular = numerator / denominator;
+#endif
 
     vec3 kS = F;
     vec3 kD = (1.0 - kS) * (1.0 - metallic);
@@ -511,6 +537,17 @@ DirectionalLightEvaluation evaluateDirectionalLight(
 {
     vec3 L = normalize(lighting.light.lightDirectionAndShadowStrength.xyz);
     vec3 radiance = lighting.light.lightColorAndNormalBias.rgb;
+#ifdef MGIP_TILE_DEFERRED
+    // Back-facing receivers contribute zero direct light and cannot
+    // benefit from a shadow-history rejection on that light.
+    if (dot(N, L) <= 0.0)
+    {
+        DirectionalLightEvaluation unlit;
+        unlit.color = vec3(0.0);
+        unlit.shadowSignal = 1.0;
+        return unlit;
+    }
+#endif
     vec3 direct = evaluateDirectBRDF(N, V, L, radiance, baseColor, metallic, roughness);
 
     const float shadowStrength = saturate(lighting.light.lightDirectionAndShadowStrength.w);
@@ -638,7 +675,11 @@ uint computeClusterId(float2 uv, float viewDepth)
     const uint clusterY = min(uint(uv.y * float(clusterCountY)), clusterCountY - 1u);
     const float nearZ = max(clusteredLight.clipInfo.x, 1.0e-4);
     const float farZ = max(clusteredLight.clipInfo.y, nearZ + 1.0e-3);
+#ifdef MGIP_COMPACT_RASTER
+    const float normalizedDepth = saturate(log2(max(viewDepth, nearZ) / nearZ) / log2(farZ / nearZ));
+#else
     const float normalizedDepth = saturate((viewDepth - nearZ) / max(farZ - nearZ, 1.0e-3));
+#endif
     const uint clusterZ = min(uint(normalizedDepth * float(clusterCountZ)), clusterCountZ - 1u);
     return clusterX + clusterY * clusterCountX + clusterZ * clusterCountX * clusterCountY;
 }
@@ -1288,6 +1329,36 @@ float4 fragmentMain(VSOutput input) : SV_Target
     return float4(color, shadowSignal); // linear HDR, see fragmentFinalColorMain
 }
 
+#ifdef MGIP_TILE_DEFERRED
+float3 mobileBistroLight(float3 world, float3 normal)
+{
+    // World-space sky visibility and colored bounce, baked by bake_bistro_dusk.py.
+    // Bias away from walls, clamp in texel centers to avoid leaking across slices.
+    float3 p = world + .23 * normal;
+    float2 xz = (p.xz - float2(-46, -28)) / 64.0;
+    float2 uv = clamp(xz, .5/128.0, 127.5/128.0);
+    float y = clamp(p.y - .25, 0.0, 15.0);
+    float layer = min(floor(y), 14.0);
+    uv.y = (layer + uv.y) / 16.0;
+    float3 a = getBindlessTexture(kDDGIIrradianceAtlasIndex).SampleLevel(uv, 0).rgb;
+    float3 b = getBindlessTexture(kDDGIIrradianceAtlasIndex).SampleLevel(uv + float2(0,1.0/16.0), 0).rgb;
+    float2 edge = min(xz, 1.0-xz);
+    float weight = saturate(min(edge.x, edge.y)*16.0) * saturate(16.25-p.y);
+    return lerp(float3(1), lerp(a, b, y-layer), weight);
+}
+
+float footOcclusion(float3 world, float4 center)
+{
+    float3 delta = center.xyz - world;
+    // A lifted foot produces a softer, fainter contact patch. Keep it off
+    // surfaces above the ankle and let the normal gate exclude vertical walls.
+    float height = saturate((delta.y - .095) * 3.5);
+    float r2 = dot(delta.xz,delta.xz);
+    float falloff = exp2(-r2 * lerp(44.0, 13.0, height));
+    return center.w * saturate(delta.y*30.0) * (1.0-height) * falloff;
+}
+#endif
+
 #ifdef MGIP_COMPACT_RASTER
 float3 mobileIndirect(float3 world, float3 N, float3 V, float3 base, float metal, float rough, float ao)
 {
@@ -1330,6 +1401,14 @@ float3 mobileIndirect(float3 world, float3 N, float3 V, float3 base, float metal
         if(weight < 1)
             spec = lerp(sampleEquirectEnvironment(R,mip), spec, weight);
     }
+#ifdef MGIP_TILE_DEFERRED
+    if (lighting.light.iblDebugInfo.z > .5)
+    {
+        float3 field = mobileBistroLight(world, N);
+        diffuse *= field * float3(.90, .99, 1.18);
+        spec *= lerp(.52, 1.15, saturate(field.g));
+    }
+#endif
     float3 f0 = lerp(float3(0.04),base,metal);
     float2 brdf = approximateEnvironmentBRDF(saturate(dot(N,V)),rough);
     return max(0.0, (diffuse*base*(1.0-metal)*(1.0-f0) + spec*(f0*brdf.x+brdf.y)))
@@ -1341,10 +1420,12 @@ float3 mobileIndirect(float3 world, float3 N, float3 V, float3 base, float metal
 float4 fragmentHdrMain(VSOutput input) : SV_Target
 {
 #ifdef MGIP_TILE_DEFERRED
+    float depthSample=tileDepth.SubpassLoad().r;
+    if (depthSample <= 0.0001)
+        return float4(evaluateEnvironmentBackground(input.uv), 1.0);
     float4 baseColorSample=tileBase.SubpassLoad();
     float4 packedSample=tileMaterial.SubpassLoad();
     float4 emissiveSample=tileEmissive.SubpassLoad();
-    float depthSample=tileDepth.SubpassLoad().r;
 #else
     float4 baseColorSample = getBindlessTexture(kGBufferBaseColorIndex).Sample(input.uv);
     float4 packedSample    = getBindlessTexture(kGBufferPackedNormalMaterialIndex).Sample(input.uv);
@@ -1353,19 +1434,48 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 #endif
 
 #ifdef MGIP_COMPACT_RASTER
+#ifndef MGIP_TILE_DEFERRED
     if (depthSample <= 0.0001)
         return float4(evaluateEnvironmentBackground(input.uv), 1.0);
+#endif
     float3 worldPos = reconstructWorldPosition(input.uv, depthSample);
     float3 N = decodeNormalOct(packedSample.rg);
     float3 V = normalize(camera.cameraPosition - worldPos);
     float3 baseColor = saturate(baseColorSample.rgb);
     float metallic = saturate(packedSample.b);
     float roughness = saturateRoughness(baseColorSample.a);
+#ifdef MGIP_TILE_DEFERRED
+    // Zero is reserved by the geometry subpass for software grass. Use
+    // [2,3] in the transient FP16 alpha to carry its shadow signal to resolve.
+    const bool grassPixel = baseColorSample.a == 0.0;
+    if (grassPixel) roughness = .86;
+#endif
     DirectionalLightEvaluation sun = evaluateDirectionalLight(N, V, worldPos, baseColor, metallic, roughness);
     float3 direct = sun.color + evaluatePointLights(input.uv, N, V, worldPos, baseColor, metallic, roughness);
     float3 ambient = mobileIndirect(worldPos,N,V,baseColor,metallic,roughness,saturate(packedSample.a));
     float3 hdrColor = max(ambient + direct + emissiveSample.rgb, 0.0);
     float shadowSignal = sun.shadowSignal;
+#ifdef MGIP_TILE_DEFERRED
+    if (lighting.light.iblDebugInfo.z > .5)
+    {
+        float contact = 0;
+        float3 offset = worldPos - lighting.light.footCenters[0].xyz;
+        if (N.y > .25 && dot(offset,offset) < 9.0 && lighting.light.footCenters[0].w > .5)
+        {
+            contact = max(footOcclusion(worldPos, lighting.light.footCenters[0]),
+                          footOcclusion(worldPos, lighting.light.footCenters[1]));
+            contact *= saturate((N.y-.25)*2.0);
+        }
+        hdrColor = max(ambient * (1.0-.82*contact) + direct * (1.0-.45*contact) + emissiveSample.rgb, 0.0);
+        shadowSignal *= 1.0 - contact;
+        // Thin aerial perspective over the street. Attenuate distant lights
+        // before the single display transform. Keep near-field contrast intact.
+        float distance = length(camera.cameraPosition - worldPos);
+        float transmission = exp2(-.0025 * max(0.0, distance-6.5));
+        return float4(lerp(float3(.14,.16,.19),hdrColor,transmission),shadowSignal + (grassPixel ? 2.0 : 0.0));
+    }
+    if (grassPixel) shadowSignal += 2.0;
+#endif
 #else
     if(lightCoarseCulling.debugInfo.x > 0.5)
     {
@@ -1568,6 +1678,21 @@ float4 sampleBloomUpsampleTent(int textureIndex, float2 uv, float2 texelSize, fl
 
 float computeAdaptiveExposure()
 {
+#ifdef MGIP_TILE_POST
+    if (postProcess.params5.x > 0.5)
+    {
+        // One reserved history alpha stores negative scene luminance.
+        float meter = -getBindlessTexture(kSceneColorHistoryWriteIndex).SampleLevel(0.5*postProcess.params1.xy,0).a;
+        if (meter > 0.0)
+            return clamp(postProcess.params2.y / meter, postProcess.params2.z, postProcess.params2.w);
+    }
+    if (postProcess.params0.w > 0.5)
+    {
+        // The last bloom upsample has already reduced all 16 meter regions.
+        float meter = getBindlessTexture(kBloomOutputIndex).SampleLevel(float2(0.5), 0).a;
+        return clamp(postProcess.params2.y / max(meter, 1.0e-4), postProcess.params2.z, postProcess.params2.w);
+    }
+#endif
     float total = 0.0;
     [unroll]
     for(int y = 0; y < 4; ++y)
@@ -1576,12 +1701,7 @@ float computeAdaptiveExposure()
         for(int x = 0; x < 4; ++x)
         {
             float2 uv = float2((float(x) + 0.5) * 0.25, (float(y) + 0.5) * 0.25);
-#ifdef MGIP_TILE_POST
-            if (postProcess.params0.w > 0.5)
-                total += getBindlessTexture(kBloomOutputIndex).SampleLevel(uv, 0).a;
-            else
-#endif
-                total += luminance(getBindlessTexture(selectTemporalSceneColorIndex()).Sample(uv).rgb);
+            total += luminance(getBindlessTexture(selectTemporalSceneColorIndex()).Sample(uv).rgb);
         }
     }
     float averageLum = max(total * (1.0 / 16.0), 1.0e-4);
@@ -1620,9 +1740,11 @@ float3 applyColorGrade(float3 color, float2 uv)
     float gray = luminance(color);
     color = lerp(float3(gray, gray, gray), color, postProcess.params3.x);
     color = (color - 0.5) * postProcess.params3.y + 0.5;
-    color = pow(max(color, 0.0), float3(1.0 / max(postProcess.params3.z, 0.01)));
+    color = max(color, 0.0);
+    if (postProcess.params3.z != 1.0)
+        color = pow(color, float3(1.0 / max(postProcess.params3.z, 0.01)));
     const int tonemapMode = int(postProcess.params4.w + 0.5);
-    if (tonemapMode != 2)
+    if (tonemapMode != 2 && postProcess.params4.z > 0.0)
         color = lerp(color, sampleColorGradingLut(color), saturate(postProcess.params4.z));
 
     float2 centeredUv = uv * 2.0 - 1.0;
@@ -1665,11 +1787,14 @@ float4 fragmentBloomDownsampleMain(VSOutput input) : SV_Target
     float4 reduced = sampleBloomDownsample13Tap(sourceIndex, input.uv, postProcess.params1.xy);
 #ifdef MGIP_TILE_POST
     // At eighth resolution, each of the 4x4 regions represents an 8x8
-    // grid of filtered quarter-res footprints. Final color samples the
-    // region centers, well away from boundaries after the tent upsample.
-    if (sourceIndex == kBloomQuarterIndex && postProcess.params2.x > 0.5)
+    // grid of filtered quarter-res footprints. Only the center and its
+    // tent + bilinear filtering footprint feed the final reduction.
+    float2 region = floor(input.uv * 4.0);
+    float2 offset = abs(input.uv - (region + 0.5) * 0.25);
+    if (sourceIndex == kBloomQuarterIndex && postProcess.params2.x > 0.5 && postProcess.params5.x < 0.5 &&
+        all(offset <= 3.0 * postProcess.params1.zw))
     {
-        float2 origin = floor(input.uv * 4.0) * 0.25;
+        float2 origin = region * 0.25;
         float sum = 0;
         [loop] for (int y = 0; y < 8; ++y)
             [unroll] for (int x = 0; x < 8; ++x)
@@ -1689,6 +1814,20 @@ float4 fragmentBloomUpsampleMain(VSOutput input) : SV_Target
     float radius = max(postProcess.params5.w, 0.25);
     float3 current = samplePostTexture(currentIndex, input.uv);
     float4 lower = sampleBloomUpsampleTent(lowerIndex, input.uv, postProcess.params1.xy, radius);
+#ifdef MGIP_TILE_POST
+    // Replicate the result over the texels used by the center bilinear
+    // lookup, including odd target dimensions. RGB bloom is unchanged.
+    if (lowerIndex == kBloomUpsampleQuarterIndex && postProcess.params2.x > 0.5 && postProcess.params5.x < 0.5 &&
+        all(abs(input.uv - 0.5) <= postProcess.params1.zw))
+    {
+        float total = 0.0;
+        [unroll] for (int y = 0; y < 4; ++y)
+            [unroll] for (int x = 0; x < 4; ++x)
+                total += getBindlessTexture(kBloomUpsampleQuarterIndex).SampleLevel(
+                    (float2(x, y) + 0.5) * 0.25, 0).a;
+        lower.a = total * (1.0 / 16.0);
+    }
+#endif
     return float4(current + lower.rgb, lower.a);
 }
 
@@ -1718,7 +1857,9 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
     float bloomEnabled = postProcess.params0.w;
     float exposure = postProcess.params2.x > 0.5 ? computeAdaptiveExposure() : postProcess.params0.x;
     float lensEnabled = postProcess.params4.x;
-    float lensDirt = proceduralLensDirt(input.uv) * postProcess.params4.y * lensEnabled;
+    float lensDirt = 0.0;
+    if (lensEnabled != 0.0 && postProcess.params4.y != 0.0)
+        lensDirt = proceduralLensDirt(input.uv) * postProcess.params4.y * lensEnabled;
     float3 lensBloom = bloom * lensDirt;
     float3 color = (hdrColor + (bloom + lensBloom) * postProcess.params0.y * bloomEnabled) * exposure;
     // Single display transform for the whole frame (0=ACES, 1=AgX, 2=Single-pass HDR Log2-shaper 3D LUT).
@@ -1852,23 +1993,50 @@ float3 taaClipToBox(float3 boxMin, float3 boxMax, float3 filtered, float3 histor
     return clamp(history, boxMin, boxMax);
 }
 
-[shader("fragment")]
-float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
+#ifdef MGIP_TILE_POST
+#include "sgsr2/resolve.h"
+
+// Only history pixel (0,0) runs the reduction. Accumulate in EV space with
+// a frame-rate-independent response. Scene and bloom RGB stay unchanged.
+float mobileMeter()
+{
+    float sum = 0.0;
+    [loop] for (int y = 0; y < 16; ++y)
+        [unroll] for (int x = 0; x < 16; ++x)
+        {
+            float2 uv = (float2(x,y)+0.5)/16.0;
+            float3 rgb = getBindlessTexture(kSceneColorHdrIndex).SampleLevel(uv,0).rgb;
+            sum += clamp(luminance(rgb),0.0,2.0);
+        }
+    float current = max(sum/256.0, 1e-4);
+    if (postProcess.params5.y < 0.5 || postProcess.params2.w >= 1.0) return current;
+    float previous = -getBindlessTexture(kSceneColorHistoryReadIndex).SampleLevel(0.5*postProcess.params1.zw,0).a;
+    if (!(previous > 0.0)) return current;
+    return previous * exp2(clamp(log2(current/previous), -1.0, 1.0) * postProcess.params2.w);
+}
+#endif
+
+float4 resolveTemporalColor(VSOutput input)
 {
     const float4 currentSceneColor =
         getBindlessTexture(kSceneColorHdrIndex).SampleLevel(input.uv, 0.0);
     float3 currentColor = currentSceneColor.rgb;
-    // The producer writes [0,1]. Treat malformed/uninitialized alpha as neutral
-    // so the reactive path fails safe instead of rejecting history everywhere.
-    const float currentShadowSignal =
-        currentSceneColor.a >= 0.0 && currentSceneColor.a <= 1.0
-            ? currentSceneColor.a
-            : 1.0;
+    // Decode the tag before every history write, including the first frame
+    // and the TAAU fallback. History alpha remains a plain shadow signal.
+    float signal = currentSceneColor.a;
+#ifdef MGIP_TILE_POST
+    if (signal >= 2.0 && signal <= 3.0) signal -= 2.0;
+#endif
+    const float currentShadowSignal = signal >= 0.0 && signal <= 1.0 ? signal : 1.0;
     // TAA 关闭早退（行为不变）
     if(postProcess.params5.x <= 0.5 || postProcess.params5.y <= 0.5)
     {
         return float4(max(currentColor, 0.0), currentShadowSignal);
     }
+#ifdef MGIP_TILE_POST
+    if (postProcess.params5.w > 0.5)
+        return sgsrResolve(input.uv);
+#endif
 
     // 调试开关（params4 = filterInput / varianceBox / lottes / catmullRom）与当前帧 jitter（params2.xy，像素单位）
     const bool useFilterInput = postProcess.params4.x > 0.5;
@@ -1884,17 +2052,7 @@ float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
     // filterInput=true 时 resolve 重建未抖动像素中心，velocity 需在当前抖动覆盖位置采样；
     // filterInput=false 时当前样本代表 input.uv + jitterUv，对应 velocity 直接采 input.uv。
     const float2 targetCurrentUv  = useFilterInput ? input.uv : input.uv + jitterUv;
-#ifdef MGIP_TILE_POST
-    // Reproject directly from stored depth without a full-resolution velocity attachment.
-    float2 sampleUv = targetCurrentUv - jitterUv;
-    float depth = getBindlessTexture(kGBufferDepthIndex).SampleLevel(sampleUv,0).r;
-    float4 world = mul(camera.inverseViewProjection,float4(framebufferUvToNdc(sampleUv),depth,1));
-    float4 prev = mul(camera.prevUnjitteredViewProjection,world);
-    if(prev.w <= 1e-5) return currentSceneColor;
-    float2 velocity = targetCurrentUv - ndcToFramebufferUv(prev.xy/prev.w);
-#else
     float2 velocity  = getBindlessTexture(kVelocityIndex).SampleLevel(targetCurrentUv - jitterUv, 0.0).xy;
-#endif
     float2 historyUv = targetCurrentUv - velocity;
 
     // --- 2. 历史采样（Catmull-Rom 5-tap 或双线性）---
@@ -1953,11 +2111,28 @@ float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
             // 而面积型高光（多像素一致亮）权重同比缩放、归一化后不受影响。
             const float3 c = rgbS[i];
             const float luma = dot(c, float3(0.299, 0.587, 0.114));
+#ifdef MGIP_TILE_POST
+            const float kernel[9] = {
+                postProcess.params0.x, postProcess.params0.y, postProcess.params0.z, postProcess.params0.w,
+                postProcess.params3.x, postProcess.params3.y, postProcess.params3.z, postProcess.params3.w,
+                postProcess.params2.z };
+            const float w = kernel[i] / (1.0 + luma);
+#else
             const float w = taaLanczos(length(kOffsets[i] + jitterPx), 1.0) / (1.0 + luma);
+#endif
             acc  += c * w;
             wsum += w;
         }
         filteredRgb = wsum > 1.0e-5 ? max(acc / wsum, 0.0) : currentColor;
+#ifdef MGIP_TILE_POST
+        // Recover detail attenuated by bilinear upsampling without another
+        // full-screen pass. Bound the correction around the filtered signal
+        // so emissive edges cannot induce large halos in the history.
+        const float amount = saturate(1.0 - historyTexel.x / inputTexel.x);
+        const float3 crossMean = (rgbS[1] + rgbS[3] + rgbS[5] + rgbS[7]) * 0.25;
+        const float3 limit = filteredRgb * 0.25;
+        filteredRgb += clamp((filteredRgb - crossMean) * amount, -limit, limit);
+#endif
     }
 
     // --- 5. YCoCg 空间 clamp 盒：圆角 3x3 AABB（必开）∩ Salvi 方差盒（可关）---
@@ -2057,4 +2232,15 @@ float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
     // Preserve the current frame's shadow signal in history alpha. Post/Bloom
     // consume RGB only, so RGBA16F layout and no-post color behavior are unchanged.
     return float4(max(resolved, 0.0), currentShadowSignal);
+}
+
+[shader("fragment")]
+float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
+{
+    float4 result = resolveTemporalColor(input);
+#ifdef MGIP_TILE_POST
+    if (postProcess.params2.w > 0.0 && all(input.position.xy < 1.0))
+        result.a = -mobileMeter();
+#endif
+    return result;
 }

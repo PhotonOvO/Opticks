@@ -161,6 +161,11 @@ namespace demo
 		rhi::PipelineHandle alphaTestPipeline{};
 		rhi::PipelineHandle opaqueMDIPipeline{};
 		rhi::PipelineHandle alphaTestMDIPipeline{};
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+        rhi::Device* grassDevice{};
+        std::array<rhi::TextureFormat,3> grassColors{};
+        rhi::TextureFormat grassDepth{}, grassHdr{};
+#endif
 	};
 
 	// Explicit per-frame binding view consumed by ForwardPass for

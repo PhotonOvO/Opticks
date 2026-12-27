@@ -33,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <cstdlib>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -203,6 +204,16 @@ namespace demo
             m_lightingFeature.localProbeMips = probe.mipLevels;
             LOGI("Local reflection probe %ux%u mips=%u",probe.width,probe.height,probe.mipLevels);
         }
+        const auto duskPath = path.parent_path() / "bistro_dusk.ktx2";
+        if (std::getenv("MGIP_BISTRO_DUSK"))
+        {
+            Ktx2Loader::Ktx2Texture field{};
+            if (!loader.load(duskPath,field) || field.format != rhi::TextureFormat::rgba16Sfloat ||
+                field.width != 128 || field.height != 2048 ||
+                !uploadPanorama(field,"BistroDiffuse",m_lightingFeature.bistroDuskImage,m_lightingFeature.bistroDuskView))
+                throw std::runtime_error("Invalid Bistro lighting field: " + duskPath.string());
+            LOGI("Bistro diffuse field %ux%u", field.width, field.height);
+        }
 #endif
 		m_lightingFeature.iblEnvironmentFormat = texture.format;
 		m_lightingFeature.iblEnvironmentExtent = {texture.width, texture.height};
@@ -250,6 +261,14 @@ namespace demo
         m_lightingFeature.localProbeView = {};
         m_lightingFeature.localProbeImage = {};
         m_lightingFeature.localProbeMips = 0;
+#ifdef MGIP_TILE_DEFERRED
+        if (!m_lightingFeature.bistroDuskView.isNull())
+            m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.bistroDuskView);
+        if (!m_lightingFeature.bistroDuskImage.isNull())
+            m_submission.getRHIDevice().destroyTexture(m_lightingFeature.bistroDuskImage);
+        m_lightingFeature.bistroDuskView = {};
+        m_lightingFeature.bistroDuskImage = {};
+#endif
 		if (!m_lightingFeature.iblEnvironmentView.isNull())
 		{
 			m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.iblEnvironmentView);

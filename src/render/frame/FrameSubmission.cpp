@@ -768,7 +768,8 @@ using namespace frame_detail;
 		}
 
 		#ifdef MGIP_GPU_SKINNING
-        static_assert(sizeof(shaderio::SkinningUniforms) == 65 * 64);
+        static_assert(sizeof(shaderio::SkinningUniforms) == 2 * 65 * 64);
+        static_assert(offsetof(shaderio::SkinningUniforms, previousPalette) == 65 * 64);
         static_assert(offsetof(shaderio::GPUCullingUniforms, dynamicBounds) == 368);
         if (params.skinning)
             writeHostVisibleBuffer(m_runtime.device(), frameUserData.skinningBuffer,

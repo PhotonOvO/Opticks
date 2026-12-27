@@ -30,6 +30,10 @@ namespace demo
 		glm::vec4 boundsSphere{0.0f};
 #ifdef MGIP_TILE_DEFERRED
 		glm::vec3 cullExtent{0.0f};
+#ifdef MGIP_TILE_DEPTH
+		uint32_t occluderOffset{0};
+		uint32_t occluderCount{0};
+#endif
 #endif
 		uint32_t flags{0};
 		uint32_t indexCount{0};

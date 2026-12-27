@@ -25,6 +25,11 @@ public:
             }
             edges.push_back(dep);
         }
+#ifdef MGIP_TILE_DEFERRED
+        edges.push_back(PassResourceDependency::texture(kPassVelocityHandle, ResourceAccess::write,
+            rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
+            rhi::ResourceState::ColorAttachment).required());
+#endif
         auto light=l.getDependencies();
         for(unsigned i=0;i<light.count;++i) {
             auto dep=light.data[i];

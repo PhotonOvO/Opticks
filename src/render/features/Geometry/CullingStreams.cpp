@@ -1025,7 +1025,10 @@ using namespace frame_detail;
 	                                                                   uint32_t objectCount) const
 	{
 		shaderio::GPUCullingUniforms uniforms{};
-		const rhi::Extent2D screenExtent = m_peerTargets.m_swapchainDependent.sceneTargets.displayExtent;
+		// Hi-Z mip zero reduces 2x2 scene-depth texels, before upscaling.
+		// Only the geometric LOD error budget is in output pixels.
+		const auto& targets = m_peerTargets.m_swapchainDependent.sceneTargets;
+		const rhi::Extent2D screenExtent = targets.renderExtent;
 		const rhi::Extent2D pyramidExtent = m_peerTargets.m_swapchainDependent.sceneTargets.depthPyramidExtent;
 		const uint32_t mipCount =
 			std::min<uint32_t>(m_peerTargets.m_swapchainDependent.sceneTargets.depthPyramidMipCount,
@@ -1067,6 +1070,9 @@ using namespace frame_detail;
 			uniforms.frustumPlanes[planeIndex] = frustumPlanes[planeIndex];
 		}
 		uniforms.cameraRight = glm::vec4(glm::normalize(glm::vec3(inverseView[0])), 0.0f);
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+		uniforms.cameraRight.w = camera.shadowDirectionAndSlopeBias.x;
+#endif
 		uniforms.cameraUp = glm::vec4(glm::normalize(glm::vec3(inverseView[1])), 0.0f);
 		uniforms.screenSizeAndPyramidSize =
 			glm::vec4(static_cast<float>(screenExtent.width),
@@ -1087,7 +1093,8 @@ using namespace frame_detail;
 		                                     (meshletCulling && params.debugOptions.enableGPUMeshletConeCulling)
 			                                     ? 1.0f
 			                                     : 0.0f);
-		uniforms.cameraPositionAndMeshletInfo = glm::vec4(camera.cameraPosition, 0.0f);
+		uniforms.cameraPositionAndMeshletInfo =
+			glm::vec4(camera.cameraPosition, static_cast<float>(targets.displayExtent.height));
 		if (std::getenv("MGIP_CAM_TRACE") != nullptr)
 		{
 			static int logged = 0;

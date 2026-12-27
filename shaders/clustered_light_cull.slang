@@ -27,12 +27,17 @@ RWStructuredBuffer<uint> clusterLightStats;
 
 STATIC_CONST uint kClusterCullingThreadCount = 64u;
 
-float linearSliceDepth(uint z, uint clusterCountZ)
+float clusterSliceDepth(uint z, uint clusterCountZ)
 {
     const float nearPlane = max(clusteredLight.clipInfo.x, 0.001);
     const float farPlane = max(clusteredLight.clipInfo.y, nearPlane + 0.001);
     const float sliceT = float(z) / float(max(clusterCountZ, 1u));
+#ifdef MGIP_COMPACT_RASTER
+    // Match computeClusterId. Keep near-camera lights out of distant lists.
+    return nearPlane * exp2(sliceT * log2(farPlane / nearPlane));
+#else
     return lerp(nearPlane, farPlane, sliceT);
+#endif
 }
 
 float3 reconstructViewRay(float2 uv)
@@ -57,8 +62,13 @@ void computeClusterViewAabb(uint3 clusterCoord, out float3 minView, out float3 m
 
     const float2 minUv = float2(float(clusterCoord.x), float(clusterCoord.y)) / float2(clusterCountX, clusterCountY);
     const float2 maxUv = float2(float(clusterCoord.x + 1u), float(clusterCoord.y + 1u)) / float2(clusterCountX, clusterCountY);
-    const float nearDepth = linearSliceDepth(clusterCoord.z, clusterCountZ);
-    const float farDepth = linearSliceDepth(clusterCoord.z + 1u, clusterCountZ);
+    float nearDepth = clusterSliceDepth(clusterCoord.z, clusterCountZ);
+    float farDepth = clusterSliceDepth(clusterCoord.z + 1u, clusterCountZ);
+#ifdef MGIP_COMPACT_RASTER
+    // Overlap the boundaries to cover the inverse log mapping's rounding error.
+    nearDepth *= 0.9999;
+    farDepth *= 1.0001;
+#endif
 
     float3 corners[8] =
     {
@@ -93,7 +103,30 @@ bool localLightOverlapsCluster(LightData light, float3 minView, float3 maxView)
 {
     const float4 centerView4 = mul(clusteredLight.viewMatrix, float4(light.positionOrDirection, 1.0));
     const float radius = max(light.range, 0.0);
-    return sphereOverlapsAabb(centerView4.xyz, radius, minView, maxView);
+    if (!sphereOverlapsAabb(centerView4.xyz, radius, minView, maxView))
+        return false;
+#ifdef MGIP_COMPACT_RASTER
+    // A long spotlight's range sphere covers many cells behind and beside
+    // its cone. Only reject when the *entire* box is outside a supporting
+    // plane. A center test alone would make lighting pop at cell boundaries.
+    if (light.lightType == LLightTypeSpot && light.spotOuterAngle > 0.0 &&
+        light.spotOuterAngle < 1.5707963 && dot(light.spotDirection, light.spotDirection) > 1e-8)
+    {
+        float3 axis = normalize(mul((float3x3)clusteredLight.viewMatrix,light.spotDirection));
+        float3 delta = (minView + maxView)*0.5 - centerView4.xyz;
+        float3 halfSize = (maxView - minView)*0.5;
+        float axial = dot(delta,axis);
+        const float guard = max(0.001, radius*0.0001);
+        if (axial + dot(abs(axis),halfSize) < -guard) return false;
+        float3 radial = delta - axial*axis;
+        if (dot(radial,radial) > 1e-8)
+        {
+            float3 plane = normalize(radial)*cos(light.spotOuterAngle) - axis*sin(light.spotOuterAngle);
+            if (dot(delta,plane) > dot(abs(plane),halfSize) + guard) return false;
+        }
+    }
+#endif
+    return true;
 }
 
 bool clusterOverlapsCoarseBounds(uint3 clusterCoord, CoarseBounds packedBounds)

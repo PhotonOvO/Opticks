@@ -245,6 +245,12 @@ namespace demo
         lightingUniforms.light.iblDebugInfo =
 			glm::vec4(static_cast<float>(params.debugOptions.iblDebugMode),
 			          m_lightingFeature.iblResources.isSplitSumReady() ? 1.0f : 0.0f, 0.0f, 0.0f);
+#ifdef MGIP_TILE_DEFERRED
+        lightingUniforms.light.iblDebugInfo.z = params.debugOptions.bistroDusk &&
+            !m_lightingFeature.bistroDuskView.isNull() ? 1.f : 0.f;
+        lightingUniforms.light.footCenters[0] = params.debugOptions.footCenters[0];
+        lightingUniforms.light.footCenters[1] = params.debugOptions.footCenters[1];
+#endif
 		// indirectLightingLifecycleInfo.x: AO active (RTAO if active, else GTAO if RTGI is off & pipelines ready).
 		// indirectLightingLifecycleInfo.y: SSR active (suppressed when RTGI reflections replace SSR).
 		// indirectLightingLifecycleInfo.z: RTGI debug view selector.

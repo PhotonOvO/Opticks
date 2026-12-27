@@ -239,8 +239,10 @@ struct SceneAsset {
       float    geometricError = 0.0f;  // absolute error in mesh units
     };
 
-    std::vector<uint32_t> indexData;   // derived levels, concatenated
+    std::vector<uint32_t> indexData;   // derived levels followed by optional depth-only source indices
     std::vector<Level>    levels;      // empty when no chain was built
+    uint32_t occluderIndexCount = 0;   // size of the suffix, independent of levels
+    bool denseCutout = false;
   };
   std::vector<MeshLodPayload> meshLodPayloads;  // per mesh, same order as meshes
 

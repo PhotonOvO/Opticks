@@ -188,9 +188,10 @@ namespace demo
                 start = std::min(start, queryData[4 * i]);
                 end = std::max(end, queryData[4 * i + 2]);
             }
+            frame_trace::lastGpuMs = double(end - start) * m_state.timestampPeriodNs * 1e-6;
             std::fprintf(frame_trace::trace, "[FrameTrace] frame_id=%llu gpu_span_ms=%.4f\n",
                 static_cast<unsigned long long>(frame.identity.frameNumber),
-                double(end - start) * m_state.timestampPeriodNs * 1e-6);
+                frame_trace::lastGpuMs);
         }
 #endif
 		frame.valid = anyValidPass;

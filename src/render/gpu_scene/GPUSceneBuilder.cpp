@@ -1,4 +1,5 @@
 #include "GPUSceneBuilder.h"
+#include "../../scene/geometry/GrassPatch.h"
 #include "../../scene/geometry/MeshletConverter.h"
 #include "SceneDrawIndex.h"
 #include "SceneUploadMath.h"
@@ -29,12 +30,33 @@ namespace demo
 	{
 #ifdef MGIP_TILE_DEFERRED
 #ifdef MGIP_RASTER_LOD
-		void setOpaqueLods(GPUSceneRegistrationDesc& desc, const SceneAsset& asset)
+		void setRasterLods(GPUSceneRegistrationDesc& desc, const SceneAsset& asset)
 		{
-			if (desc.meshIndex >= asset.meshLodPayloads.size() ||
-			    (desc.flags & (shaderio::LGPUCullFlagTransparent | shaderio::LGPUCullFlagAlphaMask)))
+			if (desc.materialIndex < asset.materials.size() &&
+			    asset.materials[desc.materialIndex].name == grass::tuftMaterial)
+			{
+				desc.flags |= shaderio::LGPUCullFlagGrass;
 				return;
+			}
+#ifdef MGIP_GPU_SKINNING
+			// Rest-pose simplification error does not bound animated silhouettes.
+			if (desc.flags & shaderio::LGPUCullFlagSkinned) return;
+#endif
+			if (desc.meshIndex >= asset.meshLodPayloads.size() || (desc.flags & shaderio::LGPUCullFlagTransparent))
+				return;
+			const bool cutout = (desc.flags & shaderio::LGPUCullFlagAlphaMask) != 0;
 			const auto& chain = asset.meshLodPayloads[desc.meshIndex];
+			if (cutout && !chain.denseCutout) return;
+			if (chain.occluderIndexCount > chain.indexData.size()) return;
+			const size_t levelIndexCount = chain.indexData.size() - chain.occluderIndexCount;
+#ifdef MGIP_TILE_DEPTH
+			// Source triangles selected for the depth bootstrap follow the LODs.
+			if (!cutout && chain.occluderIndexCount > 0)
+			{
+				desc.occluderOffset = static_cast<uint32_t>(levelIndexCount);
+				desc.occluderCount = chain.occluderIndexCount;
+			}
+#endif
 			const auto& m = desc.transform;
 			const float scale = std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])),
 			                              glm::length(glm::vec3(m[2]))});
@@ -42,7 +64,7 @@ namespace demo
 			for (const auto& level : chain.levels)
 			{
 				if (desc.lodLevelCount == shaderio::LGPUCullDerivedLodCount ||
-				    level.indexCount == 0 || uint64_t(level.indexOffset) + level.indexCount > chain.indexData.size())
+				    level.indexCount == 0 || uint64_t(level.indexOffset) + level.indexCount > levelIndexCount)
 					break;
 				// Simplification is incremental. Accumulate the per-level world error.
 				error += scale * level.geometricError;
@@ -337,7 +359,7 @@ namespace demo
 				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
 #ifdef MGIP_RASTER_LOD
-				setOpaqueLods(desc, asset);
+				setRasterLods(desc, asset);
 #endif
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
@@ -437,7 +459,7 @@ namespace demo
 				if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
 #ifdef MGIP_RASTER_LOD
-				setOpaqueLods(desc, asset);
+				setRasterLods(desc, asset);
 #endif
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
@@ -555,7 +577,7 @@ namespace demo
 			if (asset.meshes[desc.meshIndex].skinned) desc.flags |= shaderio::LGPUCullFlagSkinned;
 #endif
 #ifdef MGIP_RASTER_LOD
-			setOpaqueLods(desc, asset);
+			setRasterLods(desc, asset);
 #endif
 #endif
 			const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
