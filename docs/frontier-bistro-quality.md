@@ -238,6 +238,33 @@ build/MGIPViewer.exe build/west/west-cafe.gltf --scene-camera --bistro-quality f
 
 在固定 West 咖啡厅镜头，硬件和 VB2 的粗糙度平均绝对差由 0.05823 降到 0.00109，P99 从 0.42334 降到 0.01563。逐项测试与热切换测试对粗糙度使用与编码法线相同的 0.003 均值门槛。这个数值只用于同光照下的材质一致性检查。
 
+### 雨后石板
+
+`tools/frontier_rain.py` 接受 West 或 West 咖啡厅副本。它在同一目录生成带 `-rain` 后缀的新场景和贴图目录，遇到重名则停止。几何、相机、灯光和原始贴图保持不变。切回原路面时一并恢复对应的光照目录。
+
+```powershell
+python tools/frontier_rain.py build/west/west-cafe.gltf
+$scene = "build/west/west-cafe-rain.gltf"
+python tools/frontier_bake.py $scene build/rain-lighting --rays 256 --local-probes tools/blender/bistro_west_probes.json --lamp-materials LMBR_0000189_glass LMBR_000018b_bulb
+$env:MGIP_FRONTIER_LIGHTING = (Resolve-Path build/rain-lighting).Path
+python tests/render/frontier_switch.py build/MGIPViewer.exe $scene build/rain-check
+python tests/render/frontier_switch.py build/MGIPViewer.exe $scene build/rain-binned --material-bins
+build/MGIPViewer.exe $scene --scene-camera --bistro-quality frontier_mode=PathTracing pt_samples=256 pt_bounces=4 pt_block=4 --hdr rain.exr --output rain.png
+```
+
+从 West 切线空间法线积分出可平铺的相对高度场，叠加平滑的水位变化。低洼部分减弱法线起伏，降低漫反射并增加光泽。感知粗糙度在几何高光抗锯齿之前约为 0.13–0.68。水层按 F0 0.0204 的单层材质近似。四个铺路石材质复用三套贴图，通过现有 glTF SpecularGlossiness 路径供各路径读取。该版本是静态天气变体，近距离仍可能看见平铺重复。
+
+固定机位的纹理数据从 1,202,114,560 增到 1,239,863,296 字节，增加 36 MiB。原路面和雨后版均用 146 盏局部灯、固定曝光、同一组玻璃灯罩和 32 帧预热。以下使用最终 PNG 的显示 RGB MAE。
+
+|切换|原路面|雨后|
+|---|---|---|
+|硬件 → VB2，Raster|0.00042|0.00042|
+|硬件 → VB2，HybridRT|0.00105|0.00121|
+|Raster → HybridRT，硬件|0.02964|0.03207|
+|Raster → HybridRT，VB2|0.02965|0.03203|
+
+前景石板区域取像素 x ∈ [180,610)、y ∈ [390,520)。雨后版在该区域的粗糙度均值从 0.837 降到 0.509。固定机位下，Raster 的反光比 HybridRT 更亮，两者的显示差异比原路面更大。参考图为相同天气下的 256 spp、4 次反弹，仍然有噪点。需继续检查掠射角、屏幕外反射和移动时的亮度稳定性。
+
 ## 08　对照依据与范围
 本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。本节记录改动前的测试配置。后续实测见各节。
 
