@@ -118,6 +118,17 @@ python tests/render/frontier_bistro_preset.py build/MGIPViewer.exe build/west/we
 
 四组合回归额外检查一次开启预设的 HybridRT + VB2 法线输出，并报告两组显示差异。对同光照切换 VB2 暂设 RGB MAE 0.005 的回归上限。切换光照只记录数值，写实程度仍需逐镜头检查。
 
+### 在同一场景中切换路径
+
+```powershell
+build/MGIPViewer.exe build/west/west.gltf --scene-camera --bistro-quality --frontier-matrix build/roundtrip
+python tests/render/frontier_switch.py build/MGIPViewer.exe build/west/west.gltf build/roundtrip
+```
+
+第一条命令对当前 `frontier_aov` 连续采集五次，并在指定目录保存 EXR、PNG 和同名 JSON。第二条命令独立测试 Transmission、F0 和 Beauty。每个通道只上传一次场景，顺序为硬件 Raster → 硬件 HybridRT → VB2 Raster → VB2 HybridRT → 硬件 Raster。最后一张文件名含 `-return`。
+
+切换光照时重启抖动和光追采样序列，保留已提交帧号和物理历史图像的读写次序。验收比较各自预热后的图像，检查实际可见性、矩阵、上传次数和历史写入数。测试不覆盖切换后的首帧、相机运动或长时间帧率。
+
 ## 07　复现分项测试
 
 使用支持 HybridRT 的 MGIPViewer、固定相机的 West 场景和同一张 HDR 环境图。离线测试需要 Python、NumPy、OpenEXR 和 Pillow。

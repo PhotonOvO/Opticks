@@ -56,7 +56,7 @@ struct FrontierHybridFeature::State {
  bool cacheStorage{}, momentStorage{}, temporalStorage{};
  unsigned reuseLobes{};
  float rayScale{1};
- uint32_t serial{},frame{};
+ uint32_t serial{},frame{},sampleFrame{};
  bool valid{},initialized{};
  float previousTime{};
  glm::vec2 previousJitter{};
@@ -441,7 +441,7 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
     pc.right=glm::transpose(prevVP)[3];
     pc.sun=glm::vec4(glm::dot(sun.direction,sun.direction)>0?glm::normalize(-sun.direction):glm::vec3(0,1,0),1);
     pc.color=glm::vec4(sun.color,float(textures.size()));
-    pc.params0={0,float(state.frame&0xffffff),float((cfg.restir?1:0)|(cfg.compact?2:0)|(cfg.lightTree?1024:0)|(cfg.pathReuse<<11)|(cfg.guiding?32768:0)|(cfg.wavefront?65536:0)|
+    pc.params0={0,0,float((cfg.restir?1:0)|(cfg.compact?2:0)|(cfg.lightTree?1024:0)|(cfg.pathReuse<<11)|(cfg.guiding?32768:0)|(cfg.wavefront?65536:0)|
         (cfg.objectMotion?64:0)|(cfg.adaptive && cfg.compact && (cfg.samples>1 || cfg.wavefront)?32:0)|(cfg.worldCache?4:0)|(cfg.adaptive?8:0)|(scene.lastUpdate.revision!=state.geometryRevision?16:0)),
         float(options.frontierAov ? 16u + options.frontierAov : cfg.view)};
     pc.params1={cfg.maxDistance,cfg.bias,options.referenceSkyYaw,options.enableIBL?options.iblIntensity:0.f};
@@ -474,6 +474,10 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
         glm::length(glm::vec3(glm::inverse(state.previousView)[3])-glm::vec3(camera.cameraPosition))>5.f ?
         "camera-jump" : nullptr;
     const bool reset=reason!=nullptr;
+    // RNG and denoiser phase belong to the active integration history.
+    // Keep the submission counter and resource retirement timeline monotonic.
+    const uint32_t sampleFrame=reset ? 0u : state.sampleFrame;
+    pc.params0.y=float(sampleFrame&0xffffff);
     if(reset){
         if(state.initialized)state.rayScale=1;
         state.measurements=0;
@@ -583,7 +587,7 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
         }
         settings.resourceSize[0]=settings.resourceSizePrev[0]=settings.rectSize[0]=settings.rectSizePrev[0]=uint16_t(extent.width);
         settings.resourceSize[1]=settings.resourceSizePrev[1]=settings.rectSize[1]=settings.rectSizePrev[1]=uint16_t(extent.height);
-        settings.frameIndex=state.frame;
+        settings.frameIndex=sampleFrame;
         // Offline warmup reuses the same scene time. Keep the host's fixed 60 Hz step.
         const float dt=params.timeSeconds-state.previousTime;
         settings.timeDeltaBetweenFrames=!reset && dt>0 ? dt*1000.f : 1000.f/60.f;
@@ -596,7 +600,7 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
         state.filter.prepare(settings,state.inputs,index);
     }
 #endif
-    lighting.m_policy.onSubmission=[&state,&f,key,poses=std::move(newInstances),geometry=scene.lastUpdate.revision,time=params.timeSeconds,serial=pass.cameraCut,integrator,view=camera.view,projection,jitter]
+    lighting.m_policy.onSubmission=[&state,&f,key,sampleFrame,poses=std::move(newInstances),geometry=scene.lastUpdate.revision,time=params.timeSeconds,serial=pass.cameraCut,integrator,view=camera.view,projection,jitter]
         (Queue& q,SubmissionToken token) mutable {
 #ifdef MGIP_FRONTIER_NRD
         if(!state.native)state.filter.finish(q,token);
@@ -608,6 +612,7 @@ void FrontierHybridFeature::prepare(IndirectLighting& lighting,const PassContext
         state.latest=f.token=token;state.owner=&q;
         state.previousTime=time;state.revision=key;state.geometryRevision=geometry;state.serial=serial;state.previous=integrator;
         state.previousJitter=jitter;state.previousView=view;state.previousProjection=projection;
+        state.sampleFrame=sampleFrame+1;
         f.frame=state.frame++;
     };
     if(reset || state.frame<8 || std::getenv("MGIP_FRONTIER_STATS"))std::fprintf(stderr,"[FrontierRT] frame=%u extent=%ux%u reset=%d reason=%s lights=%u/%u/%u restir=%d compact=%d motion=%d cache=%d adaptive=%d scale=%.3f denoiser=%s dispatches=%u\n",

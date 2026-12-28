@@ -528,7 +528,12 @@ namespace demo
 				&& (gpuParams.debugOptions.enableTAA || gpuParams.debugOptions.frontierUpscale || m_reconstructionFeature.history.frame.metalFxTemporalActive)
 				&& temporalExtent.width > 0u && temporalExtent.height > 0u)
 			{
-				const uint64_t jitterIndex = m_reconstructionFeature.history.frame.temporalFrameCounter + 1u;
+				// A graph switch starts an independent accumulation sequence. The
+				// frame attempt rolls the index back if recording is abandoned.
+				auto& frame = m_reconstructionFeature.history.frame;
+				const auto& debug = gpuParams.debugOptions;
+				const uint64_t jitterIndex = debug.frontierNativeAA || debug.frontierUpscale
+				    ? ++frame.frontierJitterIndex : frame.temporalFrameCounter + 1u;
 				const glm::vec2 jitter = (glm::vec2(halton(jitterIndex, 2u), halton(jitterIndex, 3u)) - glm::vec2(0.5f))
 					* (2.0f * gpuParams.debugOptions.taaJitterScale);
 				const glm::vec2 jitterNdc = glm::vec2(jitter.x / static_cast<float>(temporalExtent.width),

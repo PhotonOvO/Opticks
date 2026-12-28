@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <iostream>
 #include <fstream>
+#include <filesystem>
 #include <json.hpp>
 #include <thread>
 #include <vector>
@@ -44,13 +45,14 @@ int main(int argc,char** argv)
   {
     if(argc<2 || std::string_view(argv[1])=="--help")
     {
-      std::cout<<"MGIPViewer --list | scene.gltf [--bistro-quality] [--scene-camera] [--output frame.png] [--hdr frame.exr] [--benchmark-seconds N] [key=value ...]\n"
+      std::cout<<"MGIPViewer --list | scene.gltf [--bistro-quality] [--scene-camera] [--frontier-matrix folder | --output frame.png] [--hdr frame.exr] [--benchmark-seconds N] [key=value ...]\n"
                  "Drag to orbit, wheel to zoom, D to cycle debug views, Esc to exit\n";
       return argc<2?1:0;
     }
     if(std::string_view(argv[1])=="--list") { std::cout<<schema()<<'\n'; return 0; }
     RenderSettings settings;
     std::string output, linearOutput;
+    std::filesystem::path matrixFolder;
     bool sceneCamera=false;
     bool once=false;
     int benchmarkSeconds=0;
@@ -59,6 +61,13 @@ int main(int argc,char** argv)
     {
       std::string_view arg=argv[i];
       if(arg=="--bistro-quality") {settings.applyBistroQuality();continue;}
+      if(arg=="--frontier-matrix" && i+1<argc) {
+        matrixFolder=argv[++i];
+        if(matrixFolder.empty()) throw std::runtime_error("Missing matrix output folder");
+        settings.set("pipeline","Frontier");
+        settings.set("frustum","1");
+        continue;
+      }
       if(arg=="--scene-camera") {sceneCamera=true;continue;}
       if(arg=="--hdr" && i+1<argc) {linearOutput=argv[++i];continue;}
       if(arg=="--benchmark-seconds" && i+1<argc) {
@@ -79,6 +88,24 @@ int main(int argc,char** argv)
       auto split=arg.find('=');
       if(split==arg.npos) throw std::runtime_error("Expected key=value");
       settings.set(arg.substr(0,split),arg.substr(split+1));
+    }
+    // Alternate lighting paths so every capture resets its incompatible
+    // histories. The fifth capture checks the original path after the round trip.
+    const auto setMatrixStep=[&](int step){
+      settings.set("frontier_mode",step%2?"HybridRT":"DiagnosticRaster");
+      settings.set("tvb2",step==2 || step==3?"1":"0");
+      const auto& aov=catalog()[size_t(Parameter::frontierAov)];
+      const std::string stem=std::string(settings.modeName())+"-"+(settings[Parameter::tvb2]?"1":"0")+
+          "-"+aov.choices[size_t(settings[Parameter::frontierAov])]+(step==4?"-return":"");
+      output=(matrixFolder/(stem+".png")).string();
+      linearOutput=(matrixFolder/(stem+".exr")).string();
+    };
+    if(!matrixFolder.empty()){
+      if(!output.empty() || !linearOutput.empty() || once || benchmarkSeconds ||
+         settings.type()!=demo::RendererType::frontier || settings.reference() ||
+         settings[Parameter::debugView] || settings[Parameter::rayView] || !settings[Parameter::frustum])
+        throw std::runtime_error("--frontier-matrix requires realtime Frontier, frustum culling and no other output option");
+      setMatrixStep(0);
     }
     settings.validate();
     if(benchmarkSeconds && (output.empty() || !settings.hybrid()))
@@ -113,6 +140,7 @@ int main(int argc,char** argv)
       authoredProjection=glm::perspectiveRH_NO(camera.verticalFieldOfViewRadians,960.f/540.f,
         camera.nearPlane,camera.farPlane>camera.nearPlane?camera.farPlane:size*100);
     }
+    if(!matrixFolder.empty()) std::filesystem::create_directories(matrixFolder);
     std::unique_ptr<Window> window;
     if(output.empty()) window=std::make_unique<Window>();
     RenderHost host(960,540);
@@ -250,7 +278,9 @@ int main(int argc,char** argv)
             if(!(file<<manifest.dump(2))) throw std::runtime_error("Cannot write HDR manifest");
           }
           std::cout<<stats<<'\n';
-          return 0;
+          if(matrixFolder.empty() || shown==5) return 0;
+          setMatrixStep(shown);
+          dirty=true;
         }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(5));

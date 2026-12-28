@@ -63,6 +63,7 @@ namespace demo
 	void FrameHistory::resetTAA() noexcept
 	{
 		frame.taaHistoryValid = false;
+		frame.frontierJitterIndex = 0;
 		frame.taaHistoryWrittenThisFrame = false;
 		frame.currentTAAJitterUv = {};
 		frame.previousTAAJitterUv = {};

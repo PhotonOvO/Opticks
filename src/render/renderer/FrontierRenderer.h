@@ -126,6 +126,11 @@ namespace demo
 #endif
             m_pipeline.m_policy.externalRayLighting = path == RenderPath::hybridRT;
             if (path != RenderPath::hybridRT) hybrid.deactivate();
+            if (path != m_frame.m_lifeOps.activePath) {
+                auto& history=m_pipeline.m_reconstructionFeature.history;
+                history.resetTAA();
+                history.resetMetalFx();
+            }
             const bool storageChanged=previous.upscale!=hybrid.settings.upscale || previous.worldCache!=hybrid.settings.worldCache ||
                 previous.adaptive!=hybrid.settings.adaptive || previous.pathReuse!=hybrid.settings.pathReuse ||
                 previous.guiding!=hybrid.settings.guiding;

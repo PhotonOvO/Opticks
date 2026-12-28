@@ -10,9 +10,11 @@ int main()
 		demo::FrameHistory::Attempt abandoned(history);
 		state.taaHistoryWrittenThisFrame = true;
 		state.previousCameraValid = true;
+		++state.frontierJitterIndex;
 		state.reference.accumulatedSamples += 16;
 		history.recordedDenoise.diffuse = true;
 	}
+	if (state.frontierJitterIndex != 0) return 20;
 	if (!state.taaHistoryValid || state.previousCameraValid || state.taaHistoryWrittenThisFrame
 		|| state.reference.accumulatedSamples != 16 || history.recordedDenoise.diffuse) return 1;
 
@@ -44,7 +46,10 @@ int main()
 	}
 	if (!state.metalFxHistoryValid || state.taaHistoryValid) return 6;
 	state.denoise.diffuse = true;
+	state.frontierJitterIndex = 32;
+	const auto parity = state.taaHistoryWriteIndex;
 	history.resetTAA();
+	if (state.frontierJitterIndex != 0 || state.taaHistoryWriteIndex != parity) return 21;
 	if (!state.metalFxHistoryValid || !state.denoise.diffuse) return 9;
 	history.resetMetalFx();
 	if (state.metalFxHistoryValid || !state.denoise.diffuse) return 10;

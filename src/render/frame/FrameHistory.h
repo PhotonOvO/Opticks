@@ -44,6 +44,7 @@ namespace demo
 		// continue to use temporalFrameCounter.
 		uint32_t taaHistoryWriteIndex{0u};
 		uint64_t temporalFrameCounter{0};
+		uint64_t frontierJitterIndex{}; // Local to one continuous reconstruction history.
 		uint64_t cameraCutSerial{};
 		bool metalFxWritten{};
 		DenoiseHistoryWrites denoise{};
