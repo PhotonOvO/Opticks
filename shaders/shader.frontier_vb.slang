@@ -1,5 +1,6 @@
-// GPU-driven, reverse-Z visibility. The compacted MDI commands select the LOD,
-// index range and material. No CPU-side list of visible triangles is needed.
+// GPU-driven, reverse-Z visibility. Compact commands schedule work, while the
+// raw command at each draw index retains the same selected LOD and index range.
+// Use stable draw indices for the depth tie-breaker and all material lookups.
 #include "shader_io.h"
 #include "material_surface.h"
 
@@ -38,7 +39,7 @@ static const uint maxBin=256;
 uint2 grid() { return (uint2(pc.width,pc.height)+tileSize-1)/tileSize; }
 uint binAddress(uint2 xy) { return (xy.y*grid().x+xy.x)*(maxBin+1)*4; }
 uint pixelAddress(uint2 xy) { xy+=pc.origin; return (xy.y*pc.pitch+xy.x)*8; }
-uint cmdAddress(uint ordinal) { return pc.shadow!=0 ? ordinal*32+16 : (pc.capacity+ordinal)*commandStride; }
+uint cmdAddress(uint ordinal) { return pc.shadow!=0 ? ordinal*32+16 : (ordinal%pc.capacity)*commandStride; }
 struct Triangle {
     float4 a,b,c;
     uint3 offsets;
@@ -58,14 +59,8 @@ float4 casterVertex(uint addr,float4x4 model) {
 Triangle fetch(uint ordinal,uint tri) {
     uint addr=cmdAddress(ordinal);
     Triangle t;
-#ifdef DEMO_METAL
-    // The Metal indexed indirect stream carries drawIndex in firstInstance.
-    t.draw=pc.shadow!=0?ordinal:commands.Load(addr+16);
-    uint range=addr+(pc.shadow!=0?4:8);
-#else
-    t.draw=pc.shadow!=0?ordinal:commands.Load(addr);
-    uint range=addr+(pc.shadow!=0?4:12);
-#endif
+    t.draw=ordinal%pc.capacity;
+    uint range=addr+(pc.shadow!=0?4:commandStride-12);
     uint first=commands.Load(range)+3*tri;
     t.offsets=(indices.Load3(4*first)+commands.Load(range+4))*48;
     if(pc.shadow!=0){
@@ -215,10 +210,15 @@ void frontierVisibility(uint3 group:SV_GroupID,uint lane:SV_GroupIndex) {
         }
         uint opaque=counts.Load(0),cutout=counts.Load(4);
         if(item>=opaque+cutout) return;
-        uint ordinal=item<opaque?item:pc.capacity+(item-opaque);
-        uint addr=cmdAddress(ordinal);
+        // Atomic append order can change between frames. Decode drawIndex
+        // (firstInstance on Metal) before forming a visibility ID.
+        uint compact=item<opaque?item:pc.capacity+(item-opaque);
+        uint addr=(pc.capacity+compact)*commandStride;
         uint args=addr+commandStride-20;
         if(commands.Load(args+4)==0) return;
+        uint draw=commands.Load(addr+(commandStride==20?16:0));
+        if(draw>=pc.capacity) return;
+        uint ordinal=draw+(item<opaque?0:pc.capacity);
         uint n=commands.Load(args)/3;
         for(uint j=firstLane;j<n;j+=64*batches) filterTriangle(ordinal,j);
     } else {
@@ -306,8 +306,7 @@ Surface evaluateMaterial(float2 pixel,uint2 hit){
 // Group similar workflows and texture sets. A collision affects coherence
 // only: every invocation still fetches its own draw and texture indices.
 uint materialClass(uint id){
-    uint addr=cmdAddress((id-1)%(2*pc.capacity));
-    uint draw=commands.Load(addr+(commandStride==20?16:0));
+    uint draw=(id-1)%pc.capacity;
     DrawUniformsStorage d=draws[draw];
     return (uint(d.baseColorTextureIndex+1)*31u+uint(d.normalTextureIndex+1)*7u+
             uint(d.metallicRoughnessTextureIndex+1)*11u+uint(d.materialWorkflow))&255u;
@@ -340,8 +339,7 @@ void materialPhase(uint i){
     if(pc.phase==9){
         uint id=uint(visibility[i]);
         if(!id){bins.Store(1028+4*i,0);return;}
-        uint address=cmdAddress((id-1)%(2*pc.capacity));
-        uint draw=commands.Load(address+(commandStride==20?16:0));
+        uint draw=(id-1)%pc.capacity;
         // Consume the scatter list only after the material dispatch. Quad
         // differences reproduce fragment normal variance without helper lanes.
         Surface m=loadMaterial(i);
