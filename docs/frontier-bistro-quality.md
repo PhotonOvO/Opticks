@@ -125,7 +125,7 @@ build/MGIPViewer.exe build/west/west.gltf --scene-camera --bistro-quality --fron
 python tests/render/frontier_switch.py build/MGIPViewer.exe build/west/west.gltf build/roundtrip
 ```
 
-第一条命令对当前 `frontier_aov` 连续采集五次，并在指定目录保存 EXR、PNG 和同名 JSON。第二条命令独立测试 Transmission、F0 和 Beauty。每个通道只上传一次场景，顺序为硬件 Raster → 硬件 HybridRT → VB2 Raster → VB2 HybridRT → 硬件 Raster。最后一张文件名含 `-return`。
+第一条命令对当前 `frontier_aov` 连续采集五次，并在指定目录保存 EXR、PNG 和同名 JSON。第二条命令独立测试 Roughness、Normal、Transmission、F0 和 Beauty。添加 `--material-bins` 会对 VB2 启用计算着色器材质分箱，在 HybridRT 下同时读取紧凑表面缓存。每个通道只上传一次场景，顺序为硬件 Raster → 硬件 HybridRT → VB2 Raster → VB2 HybridRT → 硬件 Raster。最后一张文件名含 `-return`。
 
 切换光照时重启抖动和光追采样序列，保留已提交帧号和物理历史图像的读写次序。验收比较各自预热后的图像，检查实际可见性、矩阵、上传次数和历史写入数。测试不覆盖切换后的首帧、相机运动或长时间帧率。
 
@@ -231,6 +231,12 @@ build/MGIPViewer.exe build/west/west-cafe.gltf --scene-camera --bistro-quality f
 可见性 ID 原先使用压缩间接指令的位置。并发写入顺序改变时，深度相同的三角形可能由另一个绘制项胜出。改为从压缩指令读取原始绘制编号，再通过原始指令取得该帧选中的索引范围。普通解析、材质分箱和紧凑表面使用同一编号。
 
 按上述采集流程在开启灯芯的原路面场景复测，VB2 的直接光拆分和光照合成都通过逐通道检查。硬件光栅的单张最差结果是 2 个像素，即 6 个颜色分量超差，完整 `--strict` 仍报告失败。保留默认阈值。
+
+### 高光与轮廓
+
+硬件 GBuffer、VB2 的普通解析与计算材质共用 `materialFilteredRoughness`。先把感知粗糙度转换为 GGX 的 α，再将法线方差加入 α²，最后转回感知粗糙度。纹理梯度按 2 × 2 像素组计算。相邻像素属于其他三角形时，用当前三角形的透视插值和法线贴图计算辅助像素，避免把背景法线混入细线和叶片的高光。
+
+在固定 West 咖啡厅镜头，硬件和 VB2 的粗糙度平均绝对差由 0.05823 降到 0.00109，P99 从 0.42334 降到 0.01563。逐项测试与热切换测试对粗糙度使用与编码法线相同的 0.003 均值门槛。这个数值只用于同光照下的材质一致性检查。
 
 ## 08　对照依据与范围
 本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。本节记录改动前的测试配置。后续实测见各节。

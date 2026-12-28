@@ -138,7 +138,7 @@ def main():
                 if args.strict and diff["outside_half_tolerance"]:
                     failures.append(f"{name} {term}: per-channel FP16 closure failed")
             if not vb:
-                hardware = {k: data[k] for k in ("Normal", "Transmission", "F0")}
+                hardware = {k: data[k] for k in ("Normal", "Roughness", "Transmission", "F0")}
             else:
                 for key, reference in hardware.items():
                     error = float(np.abs(reference - data[key]).mean())

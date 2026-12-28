@@ -49,6 +49,15 @@ float surfaceAux(uint workflow,float3 texel,float transmission)
     return transmission;
 }
 
+// Both GBuffer and VB2 use perceptual roughness. Filter the squared
+// GGX alpha, then convert back to perceptual units for storage.
+float materialFilteredRoughness(float perceptual, float3 du, float3 dv)
+{
+    float alpha = perceptual * perceptual;
+    float kernel = min(0.5 * (dot(du, du) + dot(dv, dv)), 0.4);
+    return sqrt(sqrt(saturate(alpha * alpha + kernel)));
+}
+
 bool materialAlphaPass(float alpha, float cutoff)
 {
     return alpha >= cutoff;

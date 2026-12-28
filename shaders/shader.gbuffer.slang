@@ -197,8 +197,6 @@ float2 encodeNormalOct(float3 n)
 // 故按 Filament 在 α=r² 域做加法后开两次方根返回 perceptual 域。
 float filterRoughness(float perceptualRoughness, float3 worldNormal)
 {
-    const float kSpecularAAVariance  = 0.25;  // 上调：jitter 欠采样法线变化幅度更大，需更强折算
-    const float kSpecularAAThreshold = 0.4;   // 上调：允许更大的 kernelRoughness 上限以覆盖 13° 摆动
 #if defined(DEMO_D3D12) && !defined(DEMO_METAL)
     const float3 du = ddx_fine(worldNormal);
     const float3 dv = ddy_fine(worldNormal);
@@ -206,11 +204,7 @@ float filterRoughness(float perceptualRoughness, float3 worldNormal)
     const float3 du = ddx(worldNormal);
     const float3 dv = ddy(worldNormal);
 #endif
-    const float variance = kSpecularAAVariance * (dot(du, du) + dot(dv, dv));
-    const float roughness = perceptualRoughness * perceptualRoughness;
-    const float kernelRoughness = min(2.0 * variance, kSpecularAAThreshold);
-    const float squareRoughness = saturate(roughness * roughness + kernelRoughness);
-    return sqrt(sqrt(squareRoughness));
+    return materialFilteredRoughness(perceptualRoughness, du, dv);
 }
 
 struct GBufferOutput

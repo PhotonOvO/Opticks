@@ -100,8 +100,10 @@ struct Grad { float2 value,dx,dy; };
 Grad gradient(Triangle t,float2 p,float3 w) {
     Grad g;
     g.value=texcoord(t,w);
-    g.dx=texcoord(t,weights(t,p+float2(1,0)))-g.value;
-    g.dy=texcoord(t,weights(t,p+float2(0,1)))-g.value;
+    // Match the paired lanes used by a raster quad, including its odd pixels.
+    float2 stepPx=1.0-2.0*float2(uint2(p)&1u);
+    g.dx=(texcoord(t,weights(t,p+float2(stepPx.x,0)))-g.value)*stepPx.x;
+    g.dy=(texcoord(t,weights(t,p+float2(0,stepPx.y)))-g.value)*stepPx.y;
     return g;
 }
 float4 sampleMap(int index,Grad g) {
@@ -255,12 +257,7 @@ struct Surface {
     float4 base,packed,emission;
     float3 normal;
 };
-Surface evaluateMaterial(float2 pixel,uint2 hit){
-    Triangle t=lookup(hit.x);
-    float3 w=weights(t,pixel.xy);
-    Grad g=gradient(t,pixel.xy,w);
-    w/=w.x+w.y+w.z;
-    DrawUniformsStorage d=draws[t.draw];
+float3 mappedNormal(Triangle t,float3 w,Grad g,DrawUniformsStorage d){
     float3 n=0;
     float4 tangent=0;
     [unroll] for(int k=0;k<3;k++) {
@@ -280,6 +277,28 @@ Surface evaluateMaterial(float2 pixel,uint2 hit){
             n=normalize(T*xy.x+cross(n,T)*(tangent.w<0?-xy.y:xy.y)+n*sqrt(max(0.,1-dot(xy,xy))));
         }
     }
+    return n;
+}
+// Hardware helper lanes interpolate the current triangle outside its silhouette.
+// A fullscreen resolve sees the other surface there. Re-evaluate only the
+// missing normal, including at cutouts, instead of widening the edge highlight.
+float3 quadNormalDelta(uint id,uint neighbor,float3 n,float3 delta){
+    if(uint(visibility[neighbor])==id) return delta;
+    Triangle t=lookup(id);
+    float2 p=float2(neighbor%pc.width,neighbor/pc.width)+.5;
+    float3 w=weights(t,p);
+    float total=w.x+w.y+w.z;
+    if(abs(total)<1e-12) return 0;
+    float3 other=mappedNormal(t,w/total,gradient(t,p,w),draws[t.draw]);
+    return all(isfinite(other))?other-n:float3(0);
+}
+Surface evaluateMaterial(float2 pixel,uint2 hit){
+    Triangle t=lookup(hit.x);
+    float3 w=weights(t,pixel.xy);
+    Grad g=gradient(t,pixel.xy,w);
+    w/=w.x+w.y+w.z;
+    DrawUniformsStorage d=draws[t.draw];
+    float3 n=mappedNormal(t,w,g,d);
     float4 mrSample=sampleMap(d.metallicRoughnessTextureIndex,g);
     float2 mr=materialMetalRough(uint(d.materialWorkflow),float2(d.metallicFactor,d.roughnessFactor),
                               mrSample);
@@ -346,9 +365,9 @@ void materialPhase(uint i){
         uint x=i%pc.width,y=i/pc.width;
         uint a=(x^1u)<pc.width?y*pc.width+(x^1u):i;
         uint b=(y^1u)<pc.height?(y^1u)*pc.width+x:i;
-        float3 du=uint(visibility[a])?loadMaterial(a).normal-m.normal:float3(0);
-        float3 dv=uint(visibility[b])?loadMaterial(b).normal-m.normal:float3(0);
-        float rough=sqrt(saturate(m.base.w*m.base.w+min(.5*(dot(du,du)+dot(dv,dv)),.4)));
+        float3 du=quadNormalDelta(id,a,m.normal,uint(visibility[a])?loadMaterial(a).normal-m.normal:float3(0));
+        float3 dv=quadNormalDelta(id,b,m.normal,uint(visibility[b])?loadMaterial(b).normal-m.normal:float3(0));
+        float rough=materialFilteredRoughness(m.base.w,du,dv);
         bins.Store(1028+4*i,((draw+1)&0xffffffu)|(uint(rough*255+.5)<<24));
         return;
     }
@@ -406,7 +425,12 @@ Output frontierResolve(float4 pixel:SV_Position) {
 #else
     float3 du=ddx_fine(n),dv=ddy_fine(n);
 #endif
-    float rough=sqrt(saturate(surface.base.w*surface.base.w+min(.5*(dot(du,du)+dot(dv,dv)),.4)));
+    uint x=uint(pixel.x),y=uint(pixel.y);
+    if((x^1u)<pc.width) du=quadNormalDelta(hit.x,y*pc.width+(x^1u),n,du);
+    else du=0;
+    if((y^1u)<pc.height) dv=quadNormalDelta(hit.x,(y^1u)*pc.width+x,n,dv);
+    else dv=0;
+    float rough=materialFilteredRoughness(surface.base.w,du,dv);
     n/=max(1e-6,abs(n.x)+abs(n.y)+abs(n.z));
     if(n.z<0) n.xy=(1-abs(n.yx))*float2(n.x<0?-1:1,n.y<0?-1:1);
     Output o;

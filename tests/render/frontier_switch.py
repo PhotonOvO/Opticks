@@ -17,6 +17,8 @@ def capture(args, channel):
     if not args.check_only:
         cmd = [args.viewer, args.scene, "--scene-camera", "--bistro-quality",
                "--frontier-matrix", args.output, f"frontier_aov={channel}"]
+        if args.material_bins:
+            cmd.append("vb_materials=1")
         if channel != "Beauty":
             cmd.extend(("rt_frames=2", "raster_frames=2"))
         with (args.output / f"{channel}.log").open("w", encoding="utf-8") as log:
@@ -30,6 +32,7 @@ def capture(args, channel):
         meta = json.loads(path.with_suffix(".exr.json").read_text(encoding="utf-8"))
         if (meta["scene_uploads"] != 1 or meta["mode_switches"] != step or meta["revision"] != step + 1
                 or meta["mode"] != mode or meta["tvb2_active"] != vb or meta["tvb2_requested"] != vb
+                or meta["vb_materials"] != (vb and args.material_bins)
                 or meta["channel"] != channel or meta["camera"] != "scene"):
             raise ValueError(f"Wrong active path or rebuilt scene for {name}")
         matrices = meta["view_column_major"], meta["projection_column_major"]
@@ -60,9 +63,11 @@ def main():
     parser.add_argument("scene", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--material-bins", action="store_true",
+                        help="Check VB2 compute materials and the compact HybridRT surface")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    for channel in ("Transmission", "F0", "Beauty"):
+    for channel in ("Roughness", "Normal", "Transmission", "F0", "Beauty"):
         print(channel, flush=True)
         frames = capture(args, channel)
         pairs = [(0, 2), (1, 3), (0, 4)]
