@@ -185,6 +185,20 @@ build/MGIPViewer.exe build/west/west.gltf --scene-camera pipeline=Frontier front
 
 Raster 对透射表面采用 10 mm 平行薄片与 1.5 折射率近似，用静态命中距离校正窗后视差。这个信号和 HybridRT 一样计入漫反射间接光。街道反射在 SSR 失效时按盒内位置、粗糙度混合，盒外回退天空。单次深度校正无法恢复从采集点看不到的表面，窗景不包含后续移动物体。HybridRT 继续使用射线。
 
+### 咖啡厅补光场景
+
+`tools/frontier_cafe.py` 在原 glTF 旁生成 `west-cafe.gltf`，共用原二进制与贴图。已存在同名副本时会停止写入。灯位和功率来自 dev_hmobile 的 99735fd 版本，四盏吊灯、两盏风扇灯、四盏吧台灯和五盏壁灯均作为实际点光源参与遮挡与反弹。原有节点和灯光索引保持不变。新版本共有 115 盏点光、31 盏聚光和一盏方向光。
+
+```powershell
+python tools/frontier_cafe.py build/west/west.gltf
+python tools/frontier_bake.py build/west/west-cafe.gltf build/cafe-lighting --local-probes tools/blender/bistro_west_probes.json --rays 256
+$env:MGIP_FRONTIER_LIGHTING = (Resolve-Path build/cafe-lighting).Path
+python tests/render/frontier_switch.py build/MGIPViewer.exe build/west/west-cafe.gltf build/cafe-check
+build/MGIPViewer.exe build/west/west-cafe.gltf --scene-camera --bistro-quality frontier_mode=PathTracing pt_samples=256 pt_bounces=4 --hdr cafe.exr --output cafe.png
+```
+
+对照时使用相同的场景副本和烘焙目录，切换回原版 West 时一并换回原烘焙数据。灯数变化会改变深度图块的排列。不要把新场景的图像差异全部归因于渲染器。
+
 ## 08　对照依据与范围
 本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。页面为设计和现状记录，所有目标及建议门槛均待实现与复核。
 

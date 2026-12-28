@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from frontier_bake import StaticScene, local_depth, octahedral_rays
 from frontier_probes import DiffuseMaterials, integrate, local_radiance, sphere_directions
 from frontier_local_probes import encode_box, append_captures
+from frontier_cafe import add_fixtures
 
 
 class StaticLightingTests(unittest.TestCase):
@@ -61,6 +62,23 @@ class StaticLightingTests(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(rays, axis=2), 1, atol=1e-6)
         self.assertAlmostEqual(atlas[32, 96, 0] * rays[31, 31, 2], 1, places=5)
         self.assertGreater(atlas[1, 65, 0], 100)
+
+    def test_cafe_rig_preserves_indices_and_cannot_stack(self):
+        key = "KHR_lights_punctual"
+        original = [{"type": kind} for kind in (["point"] * 100 + ["spot"] * 31 + ["directional"])]
+        doc = {"extensions": {key: {"lights": original.copy()}},
+               "scenes": [{"nodes": [0]}], "nodes": [{"camera": 0}]}
+        add_fixtures(doc)
+        lights = doc["extensions"][key]["lights"]
+        self.assertEqual(lights[:len(original)], original)
+        self.assertEqual(len(lights), 147)
+        self.assertEqual(doc["nodes"][0], {"camera": 0})
+        self.assertEqual(doc["scenes"][0]["nodes"], list(range(16)))
+        for index, node in enumerate(doc["nodes"][1:], 132):
+            self.assertEqual(node["extensions"][key]["light"], index)
+            self.assertEqual(lights[index]["type"], "point")
+        with self.assertRaises(ValueError):
+            add_fixtures(doc)
 
     def test_probe_box_and_inward_axis(self):
         box = dict(kind="window", anchor=[-2, 1, 0], forward=[0, 3], half_extent=[1, 2, 0.07], inside=0.5)
