@@ -265,6 +265,31 @@ build/MGIPViewer.exe $scene --scene-camera --bistro-quality frontier_mode=PathTr
 
 前景石板区域取像素 x ∈ [180,610)、y ∈ [390,520)。雨后版在该区域的粗糙度均值从 0.837 降到 0.509。固定机位下，Raster 的反光比 HybridRT 更亮，两者的显示差异比原路面更大。参考图为相同天气下的 256 spp、4 次反弹，仍然有噪点。需继续检查掠射角、屏幕外反射和移动时的亮度稳定性。
 
+### 分区亮度与光照来源
+
+```powershell
+python tests/render/frontier_quality.py build/MGIPViewer.exe $scene build/rain-terms --matrix
+python tools/blender/frontier_calibration.py build/rain-terms build/rain-check rain.exr --output build/rain-calibration.json
+```
+
+脚本检查场景路径、材质及纹理数量、相机、分辨率、光照参数、后端和参考图的采样状态。每种可见性分别对比 Raster、HybridRT 与路径追踪。在同一机位、同样曝光下，用线性 sRGB 计算亮度 Y，再取有效像素中位数。正的 `raster_minus_hybrid_ev` 表示 Raster 更亮。
+
+漫反射对照保留两个模式都满足以下条件的位置。深度有效，透射小于 0.01，金属度小于 0.05，感知粗糙度至少 0.55，各 F0 分量不超过 0.08，发光分量不超过 0.00001。四个相邻像素也要满足条件，且相对深度变化小于 2%，法线点积大于 0.96。用参考亮度大于 0.00001 的样本，至少 64 个才记录 EV。该筛选用于降低边界和明显镜面材质对比较的影响，不能替代放置标准灰卡的标定。
+
+`region_raw_mean_y` 是整个区域在各未降噪通道的平均线性亮度，`raw_mean_y` 只统计筛选后的区域。它们用于排查光照来源。EV 则使用各自的 Beauty EXR。Raster 取 TAA 前，HybridRT 取重建后，两者都在 Bloom 前。不能直接用分项平均值推算 Beauty 的中位数。
+
+雨后版 75 张 EXR 的默认检查通过，最大合成相对 L1 为 0.02531%。两组 VB2 的直接光和合成都满足逐通道容差。硬件 Raster 和硬件 HybridRT 的合成分别有 6 和 2 个颜色分量超差，硬件 Raster 的直接光还有 3 个分量超差。完整 `--strict` 仍报告失败。
+
+|区域|硬件 / VB2 有效像素数|硬件 Raster 减 HybridRT|VB2 Raster 减 HybridRT|
+|---|---|---|---|
+|背光路面|5206 / 5206|+0.226 EV|+0.228 EV|
+|日照路面|953 / 962|+0.075 EV|+0.074 EV|
+|石墙|139 / 139|+0.255 EV|+0.258 EV|
+|咖啡厅|4 / 4|样本不足|样本不足|
+|拱廊|6 / 5|样本不足|样本不足|
+
+三个区域的跨光照差异均在建议的 0.3 EV 内。背光路面仍需重点校准。相对 256 spp 的参考图，硬件 Raster 亮 1.064 EV，硬件 HybridRT 亮 0.838 EV。该处筛选后的 Raster 间接漫反射均值为 0.00640，HybridRT 为 0.00471。统计整个路面框时，两者的间接镜面反射均值也从 0.00283 到 0.00173。下一轮需分开核对漫反射能量和积水反射，继续提高参考图采样数并检验收敛。
+
 ### 四组离屏短测
 
 ```powershell
