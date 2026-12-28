@@ -151,9 +151,16 @@ python tests/render/frontier_quality.py build/MGIPViewer.exe build/west/west.glt
 |ViewDepth / Motion|正视空间深度 / 无抖动的当前 UV 减上一帧 UV|
 |Transmission / F0|表面透射系数 / 法线入射时的 RGB 反射率。两者都是材质数据|
 
-West 的外窗使用 `OPAQUE` 与 `KHR_materials_transmission`。两种可见性路径都把透射系数写入自发光缓冲的 alpha。采用高光光泽度工作流时，该通道的负值保存压缩的 F0。Raster 和 HybridRT 一致保留镜面反射，只对漫反射乘以剩余比例。Albedo 保留原始底色。Raster 当前未重建窗后物体，透射系数视图不能用于评估折射结果。
+West 的外窗使用 `OPAQUE` 与 `KHR_materials_transmission`。两种可见性路径都把透射系数写入自发光缓冲的 alpha。采用高光光泽度工作流时，该通道的负值保存压缩的 F0。Raster 和 HybridRT 一致保留镜面反射，只对漫反射乘以剩余比例。Albedo 保留原始底色。透射系数视图只显示材质参数。要检查实际窗景，请查看 IndirectDiffuse 和 Beauty。
 
 测试检查实际可见性前端、相机矩阵、天空、材质范围、静态速度、法线差异和光照合成。不同分项来自独立进程，报告同时记录跨帧相对绝对误差与超出半精度舍入范围的通道数。默认要求合成的相对 L1 误差不超过 0.2%，且超出舍入范围的通道比例不超过 0.3%。添加 `--strict` 可以要求所有通道均在半精度容差内。添加 `--check-only` 可以复核已有数据。
+
+加 `--matrix` 后，每个通道以 Bistro 预设启动一次 Viewer，在同一场景中切换四组组合再返回硬件 Raster。测试另查 15 张返回图的误差、上传次数、历史和模式切换记录。Raster 固定 3 帧，HybridRT 默认 8 帧。每个通道的实际可见性、重建状态与相机均需匹配。复查时保留 `--matrix`。
+
+```powershell
+python tests/render/frontier_quality.py build/MGIPViewer.exe build/west/west-cafe.gltf build/cafe-terms --matrix
+python tests/render/frontier_quality.py build/MGIPViewer.exe build/west/west-cafe.gltf build/cafe-terms --matrix --check-only --strict
+```
 
 ### 静态局部灯遮挡
 
@@ -199,8 +206,22 @@ build/MGIPViewer.exe build/west/west-cafe.gltf --scene-camera --bistro-quality f
 
 对照时使用相同的场景副本和烘焙目录，切换回原版 West 时一并换回原烘焙数据。灯数变化会改变深度图块的排列。不要把新场景的图像差异全部归因于渲染器。
 
+### 咖啡厅首轮回归
+
+以下为 395a2de 在 Windows D3D12、RTX 5060 Ti、960 × 540 的实测结果。使用上面的 146 灯场景、256 条射线的漫反射探针、四个局部视图、固定场景相机和 32 帧预热。
+
+|切换|显示 RGB MAE|
+|---|---|
+|Raster → HybridRT，硬件光栅|0.03048|
+|Raster → HybridRT，VB2|0.03059|
+|硬件 → VB2，Raster|0.00182|
+|硬件 → VB2，HybridRT|0.00231|
+|完成四组切换后回到硬件 Raster|0.000000061|
+
+另测 15 个分项共 75 张 EXR。硬件和 VB2 的编码法线 MAE 为 0.00072。光照合成相对 L1 最大 0.0257%，默认检查通过。逐通道 `--strict` 检查未通过，单张最多 96 / 1,555,200 个 RGB 分量超出容差。返回图中底色也有个别像素差异。仍需定位这些像素的来源。
+
 ## 08　对照依据与范围
-本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。页面为设计和现状记录，所有目标及建议门槛均待实现与复核。
+本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。本节记录改动前的测试配置。后续实测见各节。
 
 Windows D3D12 · RTX 5060 Ti · Bistro West · 960 × 540 · scale 1 · 固定场景相机 · AgX · exposure 1 · pt_sky 0.3 · point_power 1。Raster 启用 TAA、GTAO、SSR 和 Bloom。HybridRT 为 2 samples、3 bounces、32 帧，基线配置屏蔽 Bloom。VB2 使用普通材质解析。参考图为 64 spp、4 bounces。未把这次静帧测试作为帧率验收。
 

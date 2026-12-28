@@ -18,9 +18,21 @@ CHANNELS = ("Raw", "Direct", "Sun", "Local", "IndirectDiffuse", "IndirectSpecula
             "Transmission", "F0")
 
 
-def capture(args, mode, vb, channel):
-    path = args.output / f"{mode}-{vb}-{channel}.exr"
-    if not args.check_only:
+def render_matrix(args):
+    for channel in CHANNELS:
+        print(channel, flush=True)
+        cmd = [args.viewer, args.scene, "--scene-camera", "--bistro-quality",
+               "--frontier-matrix", args.output, f"frontier_aov={channel}",
+               f"rt_frames={args.frames}", "raster_frames=3"]
+        with (args.output / f"{channel}.log").open("w", encoding="utf-8") as log:
+            subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True,
+                           env=dict(os.environ, MGIP_STRICT_HDR="1"))
+
+
+def capture(args, mode, vb, channel, returning=False):
+    suffix = "-return" if returning else ""
+    path = args.output / f"{mode}-{vb}-{channel}{suffix}.exr"
+    if not args.check_only and not args.matrix:
         cmd = [
             args.viewer, args.scene, "--scene-camera", "pipeline=Frontier",
             f"frontier_mode={mode}", f"tvb2={vb}", "frustum=1", "pt_sky=0.3",
@@ -38,6 +50,12 @@ def capture(args, mode, vb, channel):
             or meta["tvb2_requested"] != bool(vb) or meta["taa"] or meta["bloom"]
             or (mode == "HybridRT" and meta["rt_frames"] != args.frames)):
         raise ValueError(f"Incorrect render path or output for {path}")
+    if args.matrix:
+        step = 4 if returning else 2 * vb + MODES.index(mode)
+        if (meta["scene_uploads"] != 1 or meta["mode_switches"] != step or meta["revision"] != step + 1
+                or meta["rt_reconstruction_active"] or meta["raster_history_frames"]
+                or (mode == "DiagnosticRaster" and (not meta["soft_sun"] or meta["raster_frames"] != 3))):
+            raise ValueError(f"Unexpected scene, path or history at step {step} for {path}")
     data = read(path)
     if data.shape != (540, 960, 3):
         raise ValueError(f"Unexpected resolution for {path}")
@@ -84,9 +102,13 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--frames", type=int, default=8)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--matrix", action="store_true",
+                        help="Use the Bistro preset and switch all four paths in one process per channel")
     parser.add_argument("--strict", action="store_true", help="Require per-channel FP16 closure")
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
+    if args.matrix and not args.check_only:
+        render_matrix(args)
     camera = None
     result = {}
     failures = []
@@ -99,6 +121,14 @@ def main():
                     camera = matrices
                 if camera != matrices:
                     raise ValueError("Camera changed between captures")
+                if args.matrix and mode == MODES[0] and not vb:
+                    returned, matrices = capture(args, mode, vb, channel, returning=True)
+                    if camera != matrices:
+                        raise ValueError(f"Camera changed on return for {channel}")
+                    diff = compare_sum(data[channel], [returned])
+                    result.setdefault("raster-return", {})[channel] = diff
+                    if diff["relative_l1"] > 0.002 or diff["outlier_fraction"] > 0.003:
+                        failures.append(f"Raster {channel}: unexpected change after round trip")
             name = f"{mode}-{vb}"
             result[name] = measure(data)
             for term in ("direct", "composition"):
@@ -108,12 +138,13 @@ def main():
                 if args.strict and diff["outside_half_tolerance"]:
                     failures.append(f"{name} {term}: per-channel FP16 closure failed")
             if not vb:
-                normals = data["Normal"]
+                hardware = {k: data[k] for k in ("Normal", "Transmission", "F0")}
             else:
-                error = float(np.abs(normals - data["Normal"]).mean())
-                result[f"{mode}-normal-mae"] = error
-                if error > 0.003:
-                    raise ValueError(f"{mode} visibility normal mismatch: {error}")
+                for key, reference in hardware.items():
+                    error = float(np.abs(reference - data[key]).mean())
+                    result[f"{mode}-{key.lower()}-mae"] = error
+                    if error > 0.003:
+                        failures.append(f"{mode} visibility {key} mismatch: {error}")
     report = json.dumps(result, indent=2)
     (args.output / "lighting.json").write_text(report, encoding="utf-8")
     print(report)
