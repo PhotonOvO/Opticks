@@ -964,6 +964,7 @@ vec3 evaluateRTGIDebugView(int view, vec2 uv)
 }
 
 #include "frontier_irradiance.h"
+#include "frontier_lamps.h"
 
 // evaluateEnvironmentIBL now accepts an SSR sample (float4: rgb=radiance, a=confidence).
 // Where confidence > 0, the SSR radiance replaces the prefiltered IBL specular radiance
@@ -1060,6 +1061,12 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
             float3 fresnel = Fresnel_Schlick(saturate(dot(N, V)), surface.f0);
             through = room.rgb * room.a * surface.transmissionTint * (1.0 - fresnel);
         }
+    }
+    if(surface.transmission > 0 && lightCoarseCulling.lightCountInfo.z > 0)
+    {
+        // The housing is closed. Both glass surfaces attenuate the bulb.
+        float3 transmittance = surface.transmissionTint * (1.0 - Fresnel_Schlick(saturate(dot(N, V)), surface.f0));
+        through += lampTransmission(rtgiUv, worldPos, -V) * transmittance * transmittance;
     }
     if (!useIBL)
     {

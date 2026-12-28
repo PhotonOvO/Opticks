@@ -35,6 +35,8 @@ class StaticScene:
         self.sun = None
         self.masks = {}
         self.triangles, self.uvs, self.materials = [], [], []
+        self.primitive_ranges = []
+        self.triangle_count = 0
         for root in self.doc["scenes"][self.doc.get("scene", 0)]["nodes"]:
             self.visit(root, np.eye(4))
         self.lights.sort(key=lambda entry: entry[0]["type"] == "spot")
@@ -93,6 +95,8 @@ class StaticScene:
                 self.triangles.append((pos @ world[:3, :3].T + world[:3, 3])[ids].astype("f"))
                 self.uvs.append(uv[ids].astype("f"))
                 self.materials.append(np.full(len(ids), mid, dtype=np.int32))
+                self.primitive_ranges.append((mid, self.triangle_count, self.triangle_count + len(ids)))
+                self.triangle_count += len(ids)
                 if mat.get("alphaMode") == "MASK" and mid not in self.masks:
                     factor, tex = base_material(mat)
                     alpha = np.full((1, 1), 255, dtype="u1")
@@ -176,6 +180,8 @@ def main():
     parser.add_argument("scene", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--tile-size", type=int, default=128, choices=(64, 128, 256))
+    parser.add_argument("--lamp-materials", nargs=2, metavar=("GLASS", "BULB"),
+                        help="Bake enclosed upright bulb profiles for two named glTF materials")
     parser.add_argument("--probes", action="store_true", help="Bake a two-bounce irradiance volume")
     parser.add_argument("--local-probes", type=Path, help="Add interior and street captures to the volume")
     parser.add_argument("--rays", type=int, default=256, choices=(64, 128, 256, 512, 1024))
@@ -185,7 +191,13 @@ def main():
     args = parser.parse_args()
     scene = StaticScene(args.scene, args.rt_bias)
     args.output.mkdir(parents=True, exist_ok=True)
-    write_hdr(args.output / "local_depth.ktx2", local_depth(scene, args.tile_size))
+    depth = local_depth(scene, args.tile_size)
+    if args.lamp_materials:
+        from frontier_lamps import bake_lamps
+        count = bake_lamps(scene, depth, args.tile_size, *args.lamp_materials)
+        print(f"{count} enclosed lamp profiles", flush=True)
+    write_hdr(args.output / "local_depth.ktx2", depth)
+    del depth
     if args.probes or args.local_probes:
         from frontier_probes import bake
         atlas = bake(scene, args.origin, args.spacing, args.rays, octahedral_rays(6))

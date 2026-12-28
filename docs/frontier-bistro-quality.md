@@ -198,13 +198,19 @@ Raster 对透射表面采用 10 mm 平行薄片与 1.5 折射率近似，用静�
 
 ```powershell
 python tools/frontier_cafe.py build/west/west.gltf
-python tools/frontier_bake.py build/west/west-cafe.gltf build/cafe-lighting --local-probes tools/blender/bistro_west_probes.json --rays 256
+python tools/frontier_bake.py build/west/west-cafe.gltf build/cafe-lighting --local-probes tools/blender/bistro_west_probes.json --rays 256 --lamp-materials LMBR_0000189_glass LMBR_000018b_bulb
 $env:MGIP_FRONTIER_LIGHTING = (Resolve-Path build/cafe-lighting).Path
 python tests/render/frontier_switch.py build/MGIPViewer.exe build/west/west-cafe.gltf build/cafe-check
 build/MGIPViewer.exe build/west/west-cafe.gltf --scene-camera --bistro-quality frontier_mode=PathTracing pt_samples=256 pt_bounces=4 --hdr cafe.exr --output cafe.png
 ```
 
 对照时使用相同的场景副本和烘焙目录，切换回原版 West 时一并换回原烘焙数据。灯数变化会改变深度图块的排列。不要把新场景的图像差异全部归因于渲染器。
+
+### 路灯玻璃和灯芯
+
+`--lamp-materials` 接受 glTF 中的灯罩和灯芯材质名。烘焙器用包围盒匹配罩内灯芯，再关联距离小于 0.5 m 的唯一点光。West 有 28 个匹配项。沿高度取 16 层，每层 32 个方位，记录发光贴图乘以材质强度后的平均 RGB 与几何半径。数据只使用对应灯的深度图块顶边第 3–39 号纹素，不改变阴影采样区。省略此选项的旧版图集继续有效。
+
+在 Raster 与 VB2 + Raster 中，命中玻璃的像素检查所在灯罩，按视线计算最近可见的灯芯截面，乘上两次玻璃透射与 Fresnel 衰减。只有靠近灯芯投影的像素才做 4 × 4 子像素采样。此项计入 IndirectDiffuse，与点光的直接光分开。HybridRT 和参考路径仍使用原几何。近似限于固定、竖直、接近轴对称的灯芯，不能代替任意多层透明物体的合成。
 
 ### 咖啡厅首轮回归
 

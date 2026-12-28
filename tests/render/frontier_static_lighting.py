@@ -12,6 +12,7 @@ from frontier_bake import StaticScene, local_depth, octahedral_rays
 from frontier_probes import DiffuseMaterials, integrate, local_radiance, sphere_directions
 from frontier_local_probes import encode_box, append_captures
 from frontier_cafe import add_fixtures
+from frontier_lamps import bake_lamps
 
 
 class StaticLightingTests(unittest.TestCase):
@@ -62,6 +63,43 @@ class StaticLightingTests(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(rays, axis=2), 1, atol=1e-6)
         self.assertAlmostEqual(atlas[32, 96, 0] * rays[31, 31, 2], 1, places=5)
         self.assertGreater(atlas[1, 65, 0], 100)
+
+    def test_lamp_profile_matches_emitter_without_touching_shadow_depth(self):
+        original = self.scene(1.0)
+        asset = original.root / "test.gltf"
+        doc = original.doc
+        # Two upright coaxial tubes, with the light deliberately off center.
+        angle = np.arange(32) * 2 * np.pi / 32
+        bottom = np.stack((np.cos(angle), -np.ones_like(angle), np.sin(angle)), axis=1)
+        top = bottom + [0, 2, 0]
+        wall = np.stack((bottom, top, np.roll(top, 1, axis=0),
+                         bottom, np.roll(top, 1, axis=0), np.roll(bottom, 1, axis=0)), axis=1)
+        positions = wall.reshape(-1, 3).astype("<f4")
+        (original.root / "mesh.bin").write_bytes(positions.tobytes())
+        doc["buffers"][0]["byteLength"] = doc["bufferViews"][0]["byteLength"] = positions.nbytes
+        doc["accessors"][0]["count"] = len(positions)
+        doc["materials"][0] = {"name": "glass", "extensions": {
+            "KHR_materials_transmission": {"transmissionFactor": 0.9}}}
+        doc["materials"][1] = {"name": "core", "emissiveFactor": [1, 0.25, 0], "extensions": {
+            "KHR_materials_emissive_strength": {"emissiveStrength": 10}}}
+        for node, scale in zip(doc["nodes"][:2], [[0.2, 0.2, 0.2], [0.03, 0.07, 0.03]]):
+            node.update(translation=[-0.9, 2, 0], scale=scale)
+        asset.write_text(json.dumps(doc), encoding="utf-8")
+        scene = StaticScene(asset)
+        depth = local_depth(scene, 64)
+        copy = depth.copy()
+        self.assertEqual(bake_lamps(scene, copy, 64, "glass", "core"), 1)
+        np.testing.assert_allclose(copy[0, 3], [1, 16, 0.07], atol=1e-6)
+        np.testing.assert_allclose(copy[0, 4], [0.6, 0.5, 0.5], atol=1e-6)
+        np.testing.assert_allclose(copy[0, 8:40:2, 0], 0.03, atol=0.0002)
+        np.testing.assert_allclose(copy[0, 9:40:2], np.tile([10, 2.5, 0], (16, 1)))
+        copy[0, 3:40] = 0
+        np.testing.assert_array_equal(copy, depth)
+        with self.assertRaises(ValueError):
+            bake_lamps(scene, copy, 64, "unrelated", "core")
+        scene.lights[0][1][0] += 5.0
+        with self.assertRaises(ValueError):
+            bake_lamps(scene, copy, 64, "glass", "core")
 
     def test_cafe_rig_preserves_indices_and_cannot_stack(self):
         key = "KHR_lights_punctual"
