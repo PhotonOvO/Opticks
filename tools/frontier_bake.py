@@ -177,6 +177,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--tile-size", type=int, default=128, choices=(64, 128, 256))
     parser.add_argument("--probes", action="store_true", help="Bake a two-bounce irradiance volume")
+    parser.add_argument("--local-probes", type=Path, help="Add interior and street captures to the volume")
     parser.add_argument("--rays", type=int, default=256, choices=(64, 128, 256, 512, 1024))
     parser.add_argument("--origin", type=float, nargs=3, default=(-40, -1, -16))
     parser.add_argument("--spacing", type=float, default=1.5)
@@ -185,9 +186,13 @@ def main():
     scene = StaticScene(args.scene, args.rt_bias)
     args.output.mkdir(parents=True, exist_ok=True)
     write_hdr(args.output / "local_depth.ktx2", local_depth(scene, args.tile_size))
-    if args.probes:
+    if args.probes or args.local_probes:
         from frontier_probes import bake
         atlas = bake(scene, args.origin, args.spacing, args.rays, octahedral_rays(6))
+        if args.local_probes:
+            from frontier_local_probes import append_captures
+            boxes = json.loads(args.local_probes.read_text(encoding="utf-8"))
+            atlas = append_captures(scene, atlas, boxes, octahedral_rays(512))
         write_hdr(args.output / "irradiance.ktx2", atlas)
 
 

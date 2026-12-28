@@ -341,7 +341,8 @@ const shaderio::LightCoarseCullingUniforms coarseUniforms{
 			.lightCountInfo = glm::vec4(static_cast<float>(m_lightingFeature.pointLights.size()),
 			                            static_cast<float>(m_lightingFeature.spotLights.size()),
                                         static_cast<float>(m_lightingFeature.localShadowTileSize),
-                                        m_lightingFeature.staticIrradianceView.isNull() ? 0.f : 1.f),
+                                        m_lightingFeature.staticIrradianceView.isNull() ? 0.f :
+                                            (m_lightingFeature.hasLocalCaptures ? 2.f : 1.f)),
 			.debugInfo = glm::vec4(params.debugOptions.showLightCoarseCullingHeatmap ? 1.0f : 0.0f,
 			                       params.debugOptions.showClusteredLightingHeatmap ? 1.0f : 0.0f,
 			                       params.debugOptions.showClusteredLightingOverflow ? 1.0f : 0.0f,

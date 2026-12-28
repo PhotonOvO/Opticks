@@ -1,0 +1,6 @@
+[
+  {"kind":"window", "anchor":[-8.929,1.99,2.548], "forward":[0.8802,0.4746], "half_extent":[0.90,0.83,0.07], "inside":0.65},
+  {"kind":"window", "anchor":[-10.265,1.99,5.025], "forward":[0.8802,0.4746], "half_extent":[0.90,0.83,0.07], "inside":0.65},
+  {"kind":"window", "anchor":[-11.636,1.99,7.569], "forward":[0.8802,0.4746], "half_extent":[0.90,0.83,0.07], "inside":0.65},
+  {"kind":"reflection", "anchor":[-14.50,2.70,5.50], "forward":[0.8802,0.4746], "half_extent":[8.0,4.20,4.0], "inside":0}
+]

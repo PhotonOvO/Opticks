@@ -20,13 +20,18 @@ def sphere_directions(count):
 
 
 class DiffuseMaterials:
-    def __init__(self, scene):
+    def __init__(self, scene, *, emission=False):
         self.scene = scene
         self.factors, self.maps = [], {}
         for mid, mat in enumerate(scene.doc["materials"]):
             spec = mat.get("extensions", {}).get("KHR_materials_pbrSpecularGlossiness")
             pbr = mat.get("pbrMetallicRoughness", {})
-            if spec is not None:
+            if emission:
+                tex = mat.get("emissiveTexture")
+                color = np.array(mat.get("emissiveFactor", [0] * 3), dtype="f")
+                ext = mat.get("extensions", {}).get("KHR_materials_emissive_strength", {})
+                color *= ext.get("emissiveStrength", 1.0)
+            elif spec is not None:
                 tex = spec.get("diffuseTexture")
                 color = np.array(spec.get("diffuseFactor", [1] * 4)[:3], dtype="f")
                 color *= 1.0 - np.max(spec.get("specularFactor", [1] * 3))
@@ -34,8 +39,9 @@ class DiffuseMaterials:
                 tex = pbr.get("baseColorTexture")
                 color = np.array(pbr.get("baseColorFactor", [1] * 4)[:3], dtype="f")
                 color *= 0.96 * (1.0 - pbr.get("metallicFactor", 1))
-            glass = mat.get("extensions", {}).get("KHR_materials_transmission", {})
-            color *= 1.0 - np.clip(glass.get("transmissionFactor", 0.0), 0.0, 1.0)
+            if not emission:
+                glass = mat.get("extensions", {}).get("KHR_materials_transmission", {})
+                color *= 1.0 - np.clip(glass.get("transmissionFactor", 0.0), 0.0, 1.0)
             self.factors.append(color)
             if tex is not None:
                 index = scene.doc["textures"][tex["index"]]["source"]
@@ -100,7 +106,7 @@ def local_radiance(scene, positions, normals):
     return result
 
 
-def integrate(scene, materials, origins, rays, rng):
+def integrate(scene, materials, origins, rays, rng, *, emitters=None):
     # The output is incident radiance. Cosine-hemisphere sampling cancels
     # the diffuse BRDF's cosine/pi at the second bounce.
     sky = np.zeros_like(rays)
@@ -111,7 +117,10 @@ def integrate(scene, materials, origins, rays, rng):
     for bounce in range(3):
         depth, ids, bary = scene.trace(origins, rays, surface=True)
         if bounce == 0:
-            distances = np.minimum(depth, 6.0)
+            distances = depth if emitters is not None else np.minimum(depth, 6.0)
+            if emitters is not None:
+                first = ids >= 0
+                local[first] = emitters.albedo(ids[first], bary[first])
         hit = ids >= 0
         sky[active[~hit]] = weight[~hit]
         if bounce == 2 or not hit.any():

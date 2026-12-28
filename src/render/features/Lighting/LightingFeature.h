@@ -84,6 +84,7 @@ namespace demo
         uint32_t localShadowTileSize{};
         rhi::TextureHandle staticIrradianceImage{};
         rhi::TextureViewHandle staticIrradianceView{};
+        bool hasLocalCaptures{};
         rhi::TextureHandle localProbeImage{};
         rhi::TextureViewHandle localProbeView{};
         uint32_t localProbeMips{};

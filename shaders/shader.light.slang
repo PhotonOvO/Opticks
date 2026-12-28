@@ -533,6 +533,7 @@ float sampleCSMShadow(vec3 worldPos, vec3 N, vec3 L)
 struct SurfaceReflectance
 {
     float3 diffuseBase;
+    float3 transmissionTint;
     float3 f0;
     float metallic;
     float roughness;
@@ -544,6 +545,7 @@ SurfaceReflectance decodeReflectance(float3 base, float metallic, float roughnes
     SurfaceReflectance surface;
     surface.transmission = saturate(aux);
     surface.diffuseBase = base * (1.0 - surface.transmission);
+    surface.transmissionTint = base * (1.0 - metallic) * surface.transmission;
     surface.f0 = frontierSpecularF0(aux, base, metallic);
     surface.metallic = metallic;
     surface.roughness = roughness;
@@ -1040,6 +1042,25 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
     const bool useHardwareProbes = lighting.light.ddgiFlaxRadianceSourceParams.y != 0u;
     StaticIrradiance field = sampleStaticIrradiance(worldPos, N, reflect(-V, N));
     const bool useIBL = lighting.light.iblParams.x > 0.5 && lighting.light.iblParams.w > 0.5;
+    float3 through = 0;
+    float3 captureSky = 0;
+    bool captures = lightCoarseCulling.lightCountInfo.w > 1.5;
+    if(captures && (surface.transmission > 0 || roughness < 0.6))
+    {
+        if(useIBL)
+            captureSky = sampleEquirectEnvironment(float3(0, 1, 0), lighting.light.iblParams.z)
+                       * lighting.light.iblParams.y;
+        if(surface.transmission > 0)
+        {
+            // Parallel thin sheet, 10 mm thick with a 1.5 index of refraction.
+            // On exit the ray resumes its incident direction.
+            float3 inside = refract(-V, N, 1.0 / 1.5);
+            float3 exitPoint = worldPos + inside * (0.01 / max(0.1, -dot(inside, N)));
+            float4 room = localCapture(exitPoint, -V, roughness, true, captureSky);
+            float3 fresnel = Fresnel_Schlick(saturate(dot(N, V)), surface.f0);
+            through = room.rgb * room.a * surface.transmissionTint * (1.0 - fresnel);
+        }
+    }
     if (!useIBL)
     {
         if(uint(lighting.light.iblDebugInfo.w) == kOutputReflection) return float3(0);
@@ -1054,7 +1075,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
             return lerp(ambientTerm, ddgiDiffuse, saturate(lighting.light.ddgiParams0.x));
         }
         const float3 bounced = field.bounce * baseColor * (0.96 * (1 - metallic)) * ao;
-        return lerp(ambientTerm, bounced, field.coverage);
+        return lerp(ambientTerm, bounced, field.coverage) + through;
     }
 
     const float intensity = lighting.light.iblParams.y;
@@ -1107,6 +1128,12 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
         float3 kdBounce = kD * baseColor * field.bounce;
         diffuse = lerp(diffuse, diffuse * field.skyTransfer + kdBounce, field.coverage);
         float3 visibleSky = skySpecular * intensity * lerp(float3(1), field.reflectionVisibility, field.coverage);
+        if(captures && roughness < 0.6 && ssr.a < 1.0)
+        {
+            float4 street = localCapture(worldPos, R, roughness, false, captureSky);
+            float weight = street.a * (1.0 - smoothstep(0.35, 0.6, roughness));
+            visibleSky = lerp(visibleSky, street.rgb * (F0 * specEnvBRDF.x + specEnvBRDF.y), weight);
+        }
         finalSpecular = lerp(visibleSky, ssr.rgb * (F0 * specEnvBRDF.x + specEnvBRDF.y), saturate(ssr.a));
     }
     if (flaxDDGIEnabled())
@@ -1139,7 +1166,9 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
     }
 
     const uint channel = uint(lighting.light.iblDebugInfo.w);
-    if(channel == kOutputDiffuseGI) return diffuse * ao;
+    // Match HybridRT's diffuse/transmission lobe. Screen AO is a receiver
+    // term and does not darken radiance passing through the window.
+    if(channel == kOutputDiffuseGI) return diffuse * ao + through;
     if(channel == kOutputReflection) return finalSpecular;
     const uint debugMode = uint(lighting.light.iblDebugInfo.x);
     if(debugMode == 1u)
@@ -1160,7 +1189,7 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
         return sampleEquirectEnvironment(N, 0.0) * intensity;
     }
 
-    return diffuse * ao + finalSpecular;
+    return diffuse * ao + through + finalSpecular;
 }
 
 // Sharpness of the depth weight used by the SSR upsample, in inverse view-space

@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from frontier_bake import StaticScene, local_depth, octahedral_rays
 from frontier_probes import DiffuseMaterials, integrate, local_radiance, sphere_directions
+from frontier_local_probes import encode_box, append_captures
 
 
 class StaticLightingTests(unittest.TestCase):
@@ -60,6 +61,30 @@ class StaticLightingTests(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(rays, axis=2), 1, atol=1e-6)
         self.assertAlmostEqual(atlas[32, 96, 0] * rays[31, 31, 2], 1, places=5)
         self.assertGreater(atlas[1, 65, 0], 100)
+
+    def test_probe_box_and_inward_axis(self):
+        box = dict(kind="window", anchor=[-2, 1, 0], forward=[0, 3], half_extent=[1, 2, 0.07], inside=0.5)
+        point, header = encode_box(box)
+        np.testing.assert_allclose(point, [-2, 1, 0.5])
+        np.testing.assert_array_equal(header[0] - header[1], box["anchor"])
+        np.testing.assert_array_equal(header[2], [0.5, 1.0, 1.0])
+        for invalid in (dict(forward=[0, 0]), dict(inside=0.01), dict(half_extent=[1, -1, 1])):
+            with self.assertRaises(ValueError):
+                encode_box(dict(box, **invalid))
+
+    def test_capture_storage_keeps_first_hit_emission_and_misses_separate(self):
+        scene = self.scene(1.0)
+        scene.lights = []
+        scene.sun = np.array([0, 0, -1], dtype="f")
+        scene.doc["materials"][0]["emissiveFactor"] = [1, 0.5, 0]
+        box = dict(kind="reflection", anchor=[0, 0, 0], forward=[0, 1], half_extent=[2, 2, 2], inside=0)
+        atlas = append_captures(scene, np.zeros((1024, 1024, 3), dtype="f"), [box], octahedral_rays(512))
+        self.assertEqual(atlas.shape, (2048, 1024, 3))
+        np.testing.assert_array_equal(atlas[7, 3], [1, 1, 256])
+        np.testing.assert_allclose(atlas[1152, 640], [1, 0.5, 0])
+        self.assertAlmostEqual(atlas[1152, 896, 0], 1.0, places=3)
+        self.assertEqual(atlas[1024, 768, 1], 1)
+        np.testing.assert_array_equal(atlas[1024, 0], 0.0)
 
     def test_thin_glass_only_bounces_the_diffuse_remainder(self):
         scene = self.scene(1.0)

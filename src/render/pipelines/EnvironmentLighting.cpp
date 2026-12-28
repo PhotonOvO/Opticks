@@ -208,10 +208,12 @@ namespace demo
             {
                 Ktx2Loader::Ktx2Texture volume{};
                 if (!loader.load(probePath, volume) || volume.format != rhi::TextureFormat::rgba16Sfloat ||
-                    volume.width != 1024 || volume.height != 1024 ||
+                    volume.width != 1024 || (volume.height != 1024 && volume.height != 2048) ||
+                    (volume.height == 2048 && volume.mipLevels < 6) ||
                     !uploadPanorama(volume, "Frontier.StaticIrradiance", m_lightingFeature.staticIrradianceImage,
                                     m_lightingFeature.staticIrradianceView) || m_lightingFeature.staticIrradianceView.isNull())
                     throw std::runtime_error("Invalid Frontier irradiance volume: " + probePath.string());
+                m_lightingFeature.hasLocalCaptures = volume.height == 2048;
             }
         }
 #ifdef MGIP_TILE_DEFERRED
@@ -277,6 +279,7 @@ namespace demo
             m_submission.getRHIDevice().destroyTexture(m_lightingFeature.staticIrradianceImage);
         m_lightingFeature.staticIrradianceView = {};
         m_lightingFeature.staticIrradianceImage = {};
+        m_lightingFeature.hasLocalCaptures = false;
         if(!m_lightingFeature.localProbeView.isNull())
             m_submission.getRHIDevice().destroyTextureView(m_lightingFeature.localProbeView);
         if(!m_lightingFeature.localProbeImage.isNull())
