@@ -265,6 +265,26 @@ build/MGIPViewer.exe $scene --scene-camera --bistro-quality frontier_mode=PathTr
 
 前景石板区域取像素 x ∈ [180,610)、y ∈ [390,520)。雨后版在该区域的粗糙度均值从 0.837 降到 0.509。固定机位下，Raster 的反光比 HybridRT 更亮，两者的显示差异比原路面更大。参考图为相同天气下的 256 spp、4 次反弹，仍然有噪点。需继续检查掠射角、屏幕外反射和移动时的亮度稳定性。
 
+### 四组离屏短测
+
+```powershell
+$env:MGIP_FRONTIER_LIGHTING = (Resolve-Path build/rain-lighting).Path
+python tests/render/frontier_budget.py build/MGIPViewer.exe build/west/west-cafe-rain.gltf build/rain-budget --seconds 10
+```
+
+`--seconds` 是每组的最短计时时间。复核已有数据时加 `--check-only`。各组独立启动，使用 32 帧预热、固定机位、原生 960 × 540、固定曝光、普通材质解析。HybridRT 每波瓣 2 个样本、3 次反弹。单独测试一组时对 Viewer 使用 `--benchmark-seconds N`、`--output` 和 `--hdr`。
+
+Windows D3D12，RTX 5060 Ti，Bistro West 雨后版。每组按 120 帧整块完成，计入块末 GPU 排空。吞吐不含加载、预热、最终读回和窗口显示。GPU 时间跨度取图形队列上最早和最晚的有效渲染阶段时间戳，按微秒分桶，分位数采用最近秩。复用帧槽时读取已完成的样本，每组最后两帧未进入分位数。各阶段可能重叠，不能直接相加推算吞吐。
+
+|组合|计时帧数|平均 fps|最慢块 fps|GPU P50 ms|P95 ms|P99 ms|
+|---|---|---|---|---|---|---|
+|Raster|1200|113.49|112.94|8.779|8.802|8.825|
+|Raster + VB2|1080|96.27|96.20|10.347|10.470|10.493|
+|HybridRT|240|22.98|22.97|43.485|43.618|43.689|
+|HybridRT + VB2|240|22.49|22.49|44.424|44.577|44.597|
+
+Raster 的 GBuffer 阶段由 3.178 ms 增至 VB2 的 4.743 ms。HybridRT 的 DiffuseGI 与 GGX 各约 16 ms，应优先评估两者的射线数、命中着色和时域复用。各组合的完整阶段分位数在 `budget.json`。短测尚未覆盖移动镜头、显存峰值、温度或一小时持续运行。
+
 ## 08　对照依据与范围
 本页基于 dev_frontier 7bfdbd0 和 origin/dev_hmobile 99735fd。HMobile 只核对源码与场景文档，未在同设备进行画面对拍。本节记录改动前的测试配置。后续实测见各节。
 

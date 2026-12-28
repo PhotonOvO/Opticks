@@ -1,6 +1,7 @@
 #include "../render/gpu_scene/SceneCandidate.h"
 #include "RenderHost.h"
 #include "FrontierResidency.h"
+#include "../render/diagnostics/RenderTelemetry.h"
 #include <json.hpp>
 #include <chrono>
 #include "../render/view/Camera.h"
@@ -22,6 +23,51 @@
 #include <cstring>
 
 namespace demo::host {
+namespace {
+// Keep a histogram in microseconds so long soaks need no per-frame trace.
+struct GpuDistribution {
+  std::map<uint64_t,uint64_t> histogram;
+  uint64_t count{};
+  void add(double ms) {
+    ++histogram[uint64_t(std::llround(ms * 1000.0))];
+    ++count;
+  }
+  double percentile(unsigned percent) const {
+    uint64_t rank=(count*percent+99)/100;
+    for(auto [us,n]:histogram){
+      if(rank<=n) return double(us)/1000.0;
+      rank-=n;
+    }
+    return 0;
+  }
+  nlohmann::json json() const {
+    if(!count) return nullptr;
+    return {{"samples",count},{"p50",percentile(50)},{"p95",percentile(95)},{"p99",percentile(99)}};
+  }
+};
+
+struct BenchmarkTimings {
+  rhi::SubmissionToken first{};
+  uint64_t latestSerial{};
+  GpuDistribution span;
+  std::map<std::string,GpuDistribution> passes;
+  void collect(const RuntimeProfileSnapshot& profile) {
+    // Slots are read after retirement. Exclude late warm-up results and never
+    // double count a snapshot if GPU queries were temporarily unavailable.
+    const auto& id=profile.identity;
+    if(!profile.gpuValid || !id.submission.isValid() || id.submission.queue!=first.queue ||
+       id.submission.value<first.value || id.executionSerial<=latestSerial ||
+       !(profile.gpuSpanMs>0) || !std::isfinite(profile.gpuSpanMs)) return;
+    latestSerial=id.executionSerial;
+    span.add(profile.gpuSpanMs);
+    for(size_t i=0;i<profile.passNames.size();++i){
+      if(RenderTelemetry::available(profile,i))
+        passes[std::to_string(i)+" "+profile.passNames[i]].add(profile.gpuPassDurationsMs[i]);
+    }
+  }
+};
+}
+
 struct Image {
   std::vector<uint8_t> rgba;
   int revision{};
@@ -323,6 +369,7 @@ public:
             uint64_t frames=0;
             double seconds=0, slowest=1e9;
             nlohmann::json blocks=nlohmann::json::array();
+            BenchmarkTimings timings;
             do {
               constexpr unsigned count=120;
               for(unsigned j=0;j<count;++j){
@@ -330,8 +377,11 @@ public:
                 session.renderer->record({&params,&overrides},result);
                 if(!result.recorded || !result.contentValid || !result.submission.isValid()
                     || result.frontierVisibilityRecorded!=frontierVisibility
-                    || result.asyncVisibility!=asyncVisibility)
-                  throw std::runtime_error("Invalid frame or visibility path change during benchmark");
+                    || result.asyncVisibility!=asyncVisibility || result.computeAtlas!=computeAtlas
+                    || result.frontierReconstruction!=reconstruction)
+                  throw std::runtime_error("Invalid frame or render path change during benchmark");
+                if(!timings.first.isValid()) timings.first=result.submission;
+                if(session.telemetry) timings.collect(session.telemetry->getRuntimeProfileSnapshot());
               }
               session.sceneUpload->waitForIdle();
               const auto now=Clock::now();
@@ -348,7 +398,10 @@ public:
               if(stop) return;
             } while(seconds<request.benchmarkSeconds);
             benchmark={{"frames",frames},{"seconds",seconds},{"fps",frames/seconds},
-                       {"min_block_fps",slowest},{"fps_per_120_frames",std::move(blocks)}};
+                       {"min_block_fps",slowest},{"fps_per_120_frames",std::move(blocks)},
+                       {"gpu_span_ms",timings.span.json()},{"gpu_pass_ms",nlohmann::json::object()}};
+            for(const auto& [name,pass]:timings.passes)
+              benchmark["gpu_pass_ms"][name]=pass.json();
           }
           if(!request.linearOutput.empty() &&
              !session.debugResources->exportResource(DebugResource::outputHdr,request.linearOutput.c_str()))

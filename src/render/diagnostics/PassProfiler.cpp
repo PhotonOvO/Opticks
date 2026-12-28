@@ -33,6 +33,7 @@ namespace demo
 		                                   m_state.latestPassDurationsMs.begin() + static_cast<ptrdiff_t>(
 			                                   safePassCount));
 		snapshot.gpuValid = m_state.latestValid;
+		snapshot.gpuSpanMs = snapshot.gpuValid ? m_state.latestGpuSpanMs : 0.0;
 		snapshot.identity = m_state.latestIdentity;
 		snapshot.gpuPassAvailable = m_state.latestAvailable;
 		snapshot.gpuPassAvailable.resize(safePassCount, 0);
@@ -137,6 +138,8 @@ namespace demo
 		}
 
 		bool anyValidPass = false;
+		uint64_t start = UINT64_MAX;
+		uint64_t end = 0;
 		for (size_t passIndex = 0; passIndex < frame.passDurationsMs.size(); ++passIndex)
 		{
 			const size_t beginIndex = passIndex * 4u;
@@ -149,6 +152,8 @@ namespace demo
 				continue;
 			}
 
+			start = std::min(start, queryData[beginIndex]);
+			end = std::max(end, queryData[endIndex]);
 			const uint64_t delta = queryData[endIndex] - queryData[beginIndex];
 			frame.passDurationsMs[passIndex] = static_cast<double>(delta) * static_cast<double>(m_state.
 				timestampPeriodNs) * 1e-6;
@@ -177,20 +182,13 @@ namespace demo
 			anyValidPass = true;
 		}
 
+		m_state.latestGpuSpanMs = anyValidPass ? double(end - start) * m_state.timestampPeriodNs * 1e-6 : 0.0;
 #ifdef MGIP_FRAME_TRACE
         if (anyValidPass)
         {
-            uint64_t start = UINT64_MAX;
-            uint64_t end = 0;
-            for (size_t i = 0; i < frame.available.size(); ++i)
-            {
-                if (!frame.available[i]) continue;
-                start = std::min(start, queryData[4 * i]);
-                end = std::max(end, queryData[4 * i + 2]);
-            }
             std::fprintf(frame_trace::trace, "[FrameTrace] frame_id=%llu gpu_span_ms=%.4f\n",
                 static_cast<unsigned long long>(frame.identity.frameNumber),
-                double(end - start) * m_state.timestampPeriodNs * 1e-6);
+                m_state.latestGpuSpanMs);
         }
 #endif
 		frame.valid = anyValidPass;

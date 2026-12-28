@@ -108,8 +108,9 @@ int main(int argc,char** argv)
       setMatrixStep(0);
     }
     settings.validate();
-    if(benchmarkSeconds && (output.empty() || !settings.hybrid()))
-      throw std::runtime_error("--benchmark-seconds requires HybridRT and --output");
+    if(benchmarkSeconds && (output.empty() || settings.type()!=demo::RendererType::frontier ||
+                            settings.reference()))
+      throw std::runtime_error("--benchmark-seconds requires realtime Frontier and --output");
     if(!linearOutput.empty() && !linearOutput.ends_with(".pfm") && !linearOutput.ends_with(".exr"))
       throw std::runtime_error("Expected a .pfm or .exr linear HDR path");
     if(!linearOutput.empty() && (settings.type()!=demo::RendererType::frontier || output.empty() || linearOutput==output))

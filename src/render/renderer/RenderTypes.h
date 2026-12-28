@@ -569,6 +569,7 @@ namespace demo
 		std::vector<double> cpuPassDurationsMs;
 		std::vector<double> gpuPassDurationsMs;
 		bool gpuValid{false};
+		double gpuSpanMs{}; // Earliest begin to latest end among available graphics pass timestamps.
 	};
 
 	struct GPUCullOverlayObject
