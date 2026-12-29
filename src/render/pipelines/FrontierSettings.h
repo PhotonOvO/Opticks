@@ -23,6 +23,12 @@ namespace demo
         uint32_t pathReuse{};
         bool guiding{}, wavefront{};
         float frameBudgetMs{};
+        uint32_t seed{};
+        uint32_t queueCapacity{262144};
+        bool denoise{true};
+        uint32_t cacheSlots{131072};
+        bool reuseTemporal{true},reuseSpatial{true},reuseValidate{true};
+        uint32_t shiftMapping{2};
         bool operator==(const FrontierHybridSettings&) const = default;
     };
 	struct FrontierSettings
@@ -43,7 +49,7 @@ namespace demo
             const auto& h=hybrid;
             if(h.enabled && !support.frontierHybrid)
                 return "Frontier HybridRT requires DXR 1.1 and an official NRD 4.18.0 build";
-            if(h.enabled && (!std::isfinite(h.frameBudgetMs) || h.frameBudgetMs<0 || h.frameBudgetMs>200 || !std::isfinite(h.resolutionBudgetMs) || h.resolutionBudgetMs<0 || h.resolutionBudgetMs>200 || !std::isfinite(h.budgetMs) || h.budgetMs<0 || h.budgetMs>100 || h.pathReuse>2 || h.view>16 || h.samples<1 || h.samples>8 || h.bounces<1 || h.bounces>4 ||
+            if(h.enabled && (!std::isfinite(h.frameBudgetMs) || h.frameBudgetMs<0 || h.frameBudgetMs>200 || !std::isfinite(h.resolutionBudgetMs) || h.resolutionBudgetMs<0 || h.resolutionBudgetMs>200 || !std::isfinite(h.budgetMs) || h.budgetMs<0 || h.budgetMs>100 || h.pathReuse>2 || h.shiftMapping>2 || h.view>37 || h.cacheSlots<64 || h.cacheSlots>262144 || (h.cacheSlots&(h.cacheSlots-1)) || h.seed>16777215u || h.queueCapacity<64 || h.queueCapacity>262144 || h.samples<1 || h.samples>8 || h.bounces<1 || h.bounces>4 ||
                 !std::isfinite(h.maxDistance) || !std::isfinite(h.bias) || h.bias<=0 || h.maxDistance<=h.bias))
                 return "Invalid Frontier HybridRT trace settings";
             return nullptr;

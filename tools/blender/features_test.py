@@ -1,5 +1,6 @@
 """Run under factory-startup Blender with the DLL and optional pipeline names after --."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -106,8 +107,9 @@ try:
                 settings.tvb2 = True
                 draw()
                 assert s.stats['tvb2_active'] and not s.stats['compute_atlas'], s.stats
-                expected = ('MTL4FXTemporalDenoisedScaler' if s.stats['backend'] == 'metal'
-                            else 'REBLUR_DIFFUSE_SPECULAR')
+                metalfx = (s.stats['backend'] == 'metal' and
+                           os.environ.get('MGIP_FRONTIER_DENOISER', 'auto') in ('metalfx', 'auto'))
+                expected = 'MTL4FXTemporalDenoisedScaler' if metalfx else 'REBLUR_DIFFUSE_SPECULAR'
                 assert s.stats['denoiser'] == expected, s.stats
                 ctx.scene.camera.location.x += 0.15
                 ctx.view_layer.update()
@@ -156,6 +158,23 @@ try:
                 draw()
                 assert s.stats['rt_guiding'] and s.stats['rt_wavefront']
                 assert s.stats['scene_uploads'] == uploads
+                if os.environ.get("MGIP_TEST_FRONTIER_PROGRAMS") == "1":
+                    import numpy as np
+                    settings.rt_view = 'Normal'
+                    control = None
+                    for queued, reuse in ((1, 'PT'), (0, 'PT'), (0, 'Off'), (1, 'GI'), (1, 'Off')):
+                        settings.rt_wavefront = bool(queued)
+                        settings.rt_reuse = reuse
+                        draw()
+                        assert s.stats['scene_uploads'] == uploads
+                        assert s.stats['rt_wavefront'] == bool(queued)
+                        assert s.stats['rt_reuse'] == ('Off', 'GI', 'PT').index(reuse)
+                        if control is None:
+                            control = s.pixels[:, :, :3].copy()
+                            assert np.ptp(control) > 0
+                        else:
+                            assert np.array_equal(control, s.pixels[:, :, :3])
+                    print('Frontier program switches passed', flush=True)
                 settings.rt_guiding = settings.rt_wavefront = False
                 settings.rt_upscale = settings.vb_materials = settings.rt_light_tree = False
                 settings.tvb2 = False

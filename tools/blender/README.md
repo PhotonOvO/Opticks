@@ -1,6 +1,6 @@
 # MGIP Native Viewport
 
-Blender 5.2。Windows x64 默认使用 Mobile 和 Vulkan。macOS 的 Metal 4 构建支持 Mobile 和 HMobile。插件只负责交互式渲染视口，不提供 F12 离线渲染。
+Blender 5.2。Windows x64 默认使用 Mobile 和 Vulkan。macOS 的 Metal 4 构建支持 Mobile、HMobile 和 Frontier。插件只负责交互式渲染视口，不提供 F12 离线渲染。
 
 ## 安装
 
@@ -61,7 +61,7 @@ Viewer 左键拖动旋转，滚轮缩放，D 循环切换视图，Esc 退出。-
 
 ## Frontier 路径追踪
 
-Windows 下在 Frontier 模式选择 PathTracing。DiagnosticRaster 用于诊断。PathTracing 需要支持 DXR 1.1、SM 6.6 和资源绑定 Tier 2 的 D3D12 设备。正式 HybridRT 仍不可用。插件和 Viewer 共享采样数、每次派发的样本数、反弹上限和种子。改变曝光仅影响显示预览。
+Windows 下在 Frontier 模式选择 PathTracing。DiagnosticRaster 用于诊断。PathTracing 需要支持 DXR 1.1、SM 6.6 和资源绑定 Tier 2 的 D3D12 设备。实时预览见下方 [Frontier HybridRT](#frontier-hybridrt)。插件和 Viewer 共享采样数、每次派发的样本数、反弹上限和种子。改变曝光仅影响显示预览。
 
     MGIPViewer.exe resources/CornellBox/CornellBox.gltf --scene-camera --output preview.png --hdr reference.pfm pipeline=Frontier frontier_mode=PathTracing pt_samples=256 pt_seed=42 pt_block=8 pt_bounces=4 exposure=1
 
@@ -103,8 +103,12 @@ viewport_test.py 需要有窗口的独立测试进程。使用隔离的 TEMP 和
 
 ### Frontier HybridRT
 
-配置 [NRD 4.18.0](../../roadmap/slices/Frontier-NRD.md) 后选择 Frontier 和 HybridRT。
-本地插件包需要 MGIPNative.dll 同目录的 NRD.dll。构建时若存在 resources/environment/lilienstein_4k.ktx2，插件包会一并包含该环境贴图。Windows 优先从 DLL 所在目录定位该资源。若资源缺失，HDR environment intensity 为 0 时两种追踪模式仍可使用场景光源，非零时会明确报错。没有灯光和自发光时需要开启环境光才能照亮场景。
+在 Blender 5.2 的 MGIP 渲染属性中将 Pipeline 设为 Frontier，模式设为 HybridRT，Hybrid output 选 Beauty。切换 3D 视图到渲染着色，移动视角后停留数帧观察重建结果。DiagnosticRaster 可检查可见性，PathTracing 独立保留，画质专项仅用它对照间接光。
+
+macOS 使用 Metal 4 原生库。后台回归分别验证 MTL4FXTemporalDenoisedScaler 和 REBLUR_DIFFUSE_SPECULAR。后台原生帧不能验证 Blender 的纹理呈现和交互。对比时固定相机、灯光、材质、曝光和采样预算，分别看 DirectDiffuse、DirectSpecular、IndirectDiffuse、IndirectSpecular 与自发光。Noisy 的末帧与 Beauty 的时间积分覆盖不同，降噪前后的能量比较方法见[画质验收记录](../../docs/frontier-quality-goal.md)。
+
+Windows 请配置 [NRD 4.18.0](../../roadmap/slices/Frontier-NRD.md)。
+Windows 插件包需要 MGIPNative.dll 同目录的 NRD.dll。构建时若存在 resources/environment/lilienstein_4k.ktx2，插件包会一并包含该环境贴图。Windows 优先从 DLL 所在目录定位该资源。若资源缺失，HDR environment intensity 为 0 时两种追踪模式仍可使用场景光源，非零时会明确报错。没有灯光和自发光时需要开启环境光才能照亮场景。
 
 回归时将 ZIP 解压到独立目录，从不含 resources 的工作目录启动 Blender，导入 Sponza 并添加太阳光。依次检查 PathTracing（环境强度 0）和 HybridRT（环境强度 0.4）的视口像素。另用不带环境贴图的 DLL 目录运行 features_test.py 检查关闭环境光的路径。
 

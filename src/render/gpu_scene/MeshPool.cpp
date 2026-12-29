@@ -1,4 +1,5 @@
 #include "MeshPool.h"
+#include <stdexcept>
 #include "../../core/ProfilerMarkers.h"
 #include "../resources/BatchUploadContext.h"
 #include "../../loader/GltfLoader.h"
@@ -385,7 +386,34 @@ namespace demo
 		prepareGeometry(record, vertexDataSize, indexDataSize, cmd);
 		updateLocalBoundsFromInterleavedVertices(record, meshData.interleavedVertexData);
 
-		if (batchUpload != nullptr)
+		if (!meshData.pageRanges.empty())
+		{
+			if (!batchUpload || derivedIndexBytes)
+				throw std::invalid_argument("Page uploads require a batch without object LODs");
+			size_t vertexCursor = 0, indexCursor = 0;
+			for (const auto& r : meshData.pageRanges)
+			{
+				const auto* source = r.indices ? reinterpret_cast<const uint8_t*>(meshData.indices.data())
+				                               : meshData.interleavedVertexData.data();
+				const size_t limit = r.indices ? sourceIndexBytes : vertexDataSize;
+				auto& cursor = r.indices ? indexCursor : vertexCursor;
+				if (cursor != r.offset || !r.bytes || r.bytes > limit - cursor
+				    || r.bytes % (r.indices ? 12u : kInterleavedVertexStride))
+					throw std::invalid_argument("Invalid mesh page range");
+				auto slice = batchUpload->allocate(r.bytes, 4);
+				std::memcpy(slice.cpuPtr, source + cursor, r.bytes);
+				if (r.indices)
+					batchUpload->recordBufferUpload(slice, m_sharedIndexBuffer.buffer,
+					                                 record.indexBufferOffset + cursor, r.bytes);
+				else
+					batchUpload->recordBufferUpload(slice, m_sharedVertexBuffer.buffer,
+					                                 record.vertexBufferOffset + cursor, r.bytes);
+				cursor += r.bytes;
+			}
+			if (indexCursor != sourceIndexBytes || vertexCursor != vertexDataSize)
+				throw std::invalid_argument("Incomplete mesh page upload");
+		}
+		else if (batchUpload != nullptr)
 		{
 			const BatchUploadContext::Slice vertexSlice = batchUpload->allocate(vertexDataSize, alignof(float));
 			std::memcpy(vertexSlice.cpuPtr, meshData.interleavedVertexData.data(), vertexDataSize);

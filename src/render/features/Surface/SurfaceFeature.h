@@ -19,6 +19,8 @@ namespace demo
 	{
         bool tvb2Enabled{};
         bool frontierVisibilityEnabled{};
+        bool frontierHardwareSurface{};
+        bool frontierStableRaster{};
         void setVisibilityInputs(const VisibilityFrameData& frame)
         {
             depthPrepass->setFrameInputs(&frame);

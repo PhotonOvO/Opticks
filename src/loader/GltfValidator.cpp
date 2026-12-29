@@ -2480,7 +2480,8 @@ private:
 		if(name == "KHR_materials_unlit") return true;
 		if(name == "KHR_materials_volume")
 		{
-			return validateNumberMember(extension, "thicknessFactor", path, 0.0, 1.0)
+			return validateNumberMember(extension, "thicknessFactor", path, 0.0,
+			                            static_cast<double>(std::numeric_limits<float>::max()))
 				&& validateNumberMember(
 					extension, "attenuationDistance", path, 0.0,
 					static_cast<double>(std::numeric_limits<float>::max()), true)

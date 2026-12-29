@@ -1,4 +1,5 @@
 #pragma once
+#include "../diagnostics/FrontierTimeline.h"
 #include "../../rhi/RHIDevice.h"
 #include "../../rhi/RHICommandBuffer.h"
 #include "EmbeddedShaderLibrary.h"
@@ -21,10 +22,13 @@ class FrontierVisibility final
     rhi::ArgumentLayoutHandle resources{}, materials{};
     rhi::ArgumentTableHandle table{};
     rhi::ShaderLibraryHandle library{};
-    rhi::PipelineHandle compute{}, resolve{};
+    rhi::PipelineHandle compute{}, opaqueFilter{}, resolve{};
     rhi::BufferHandle bins{}, hits{};
     rhi::Extent2D size{};
-    bool materialBins{};
+    bool materialBins{},hardware{};
+    static constexpr uint32_t baseBinLimit=256;
+    uint32_t binLimit{baseBinLimit};
+    uint64_t workspaceBytes{};
     using Stage=rhi::ShaderStage;
     using State=rhi::ResourceState;
 public:
@@ -38,22 +42,25 @@ public:
         allocator.reset();
         if(!table.isNull()) device.destroyArgumentTable(table);
         for(auto b:{bins,hits}) if(!b.isNull()) device.destroyBuffer(b);
-        for(auto p:{compute,resolve}) if(!p.isNull()) device.destroyPipeline(p);
+        for(auto p:{compute,opaqueFilter,resolve}) if(!p.isNull()) device.destroyPipeline(p);
         if(!library.isNull()) device.destroyShaderLibrary(library);
         if(!resources.isNull()) device.destroyArgumentLayout(resources);
     }
+    uint32_t triangleBinLimit() const { return binLimit; }
+    uint64_t scratchBytes() const { return workspaceBytes; }
     rhi::BufferHandle surfaceBuffer() const { return materialBins ? bins:rhi::BufferHandle{}; }
-    bool fits(rhi::Extent2D e,rhi::ArgumentLayoutHandle m,bool grouped=false) const
+    bool fits(rhi::Extent2D e,rhi::ArgumentLayoutHandle m,bool grouped=false,bool fixedFunction=false) const
     {
-        return size.width==e.width && size.height==e.height && materials==m && materialBins==grouped;
+        return size.width==e.width && size.height==e.height && materials==m && materialBins==grouped && hardware==fixedFunction;
     }
     void init(rhi::Extent2D e, rhi::ArgumentLayoutHandle m,
-              std::array<rhi::TextureFormat,3> colors,rhi::TextureFormat depth,bool shadow=false,bool grouped=false)
+              std::array<rhi::TextureFormat,3> colors,rhi::TextureFormat depth,bool shadow=false,bool grouped=false,bool fixedFunction=false)
     {
         using namespace rhi;
         size=e;
-        materialBins=grouped && !shadow;
-        if(device.queryCapabilities().extensionAsyncCompute && !std::getenv("MGIP_VB2_SERIAL")){
+        hardware=fixedFunction;
+        materialBins=grouped && !shadow && !hardware;
+        if(!hardware && device.queryCapabilities().extensionAsyncCompute && !std::getenv("MGIP_VB2_SERIAL")){
             queue=device.getQueue(QueueClass::compute);
             if(queue){
                 allocator=device.createCommandAllocator(QueueClass::compute);
@@ -67,11 +74,16 @@ public:
         };
         // Triangle bins are dead once the visibility buffer is produced.
         // Reuse the allocation for counts + pixel indices + 16-byte surfaces.
-        const uint64_t triangleBytes=uint64_t((e.width+15)/16)*((e.height+15)/16)*257*4;
+        const uint64_t tiles=uint64_t((e.width+15)/16)*((e.height+15)/16);
+        const uint64_t triangleBytes=tiles*(baseBinLimit+1u)*4u;
         const uint64_t materialBytes=materialBins?1028+uint64_t(e.width)*e.height*20:0;
-        if(materialBytes>UINT32_MAX)throw std::runtime_error("VB2 surface address overflow");
-        bins=create(std::max(triangleBytes,materialBytes),"VB2.Bins");
-        hits=create(uint64_t(e.width)*e.height*8,"VB2.DepthAndID",8);
+        workspaceBytes=hardware?16u:std::max(triangleBytes,materialBytes);
+        if(!tiles || workspaceBytes>UINT32_MAX || uint64_t(e.width)*e.height*8u>UINT32_MAX)throw std::runtime_error("VB2 surface address overflow");
+        // Spend the otherwise unused per-pixel material bytes on denser
+        // triangle bins. The extra word per tile holds its atomic count.
+        binLimit=materialBins?std::min(1024u,uint32_t(workspaceBytes/(tiles*4u))-1u):baseBinLimit;
+        bins=create(workspaceBytes,"VB2.Bins");
+        hits=create(hardware?16u:uint64_t(e.width)*e.height*8,"VB2.DepthAndID",8);
         std::array<ArgumentBinding,7> bindings{};
         for(uint32_t i=0;i<bindings.size();++i)
             bindings[i]={i,ArgumentType::storageBuffer,Stage::all};
@@ -81,16 +93,21 @@ public:
         const std::array layouts{materials,resources};
         const RootBindingDesc root{kPrimaryRootConstantsSlot,RootBindingKind::constants,Stage::all,sizeof(Params),4u};
         const PipelineBindingSchemaStorage schema{layouts,std::span{&root,1}};
-        compute=device.createComputePipeline({.shaderStage={Stage::compute,library,"frontierVisibility"},
+        if(!hardware)compute=device.createComputePipeline({.shaderStage={Stage::compute,library,"frontierVisibility"},
             .bindingSchema=schema.view(),.threadgroupSize={64,1,1},
             .bindingABI=device.getBackendInfo().type==BackendType::metal
                 ? ComputeBindingABI::materialArgumentBuffer : ComputeBindingABI::standard});
-        const std::array stages{ShaderEntry{Stage::vertex,library,"frontierFullscreen"},
-                                ShaderEntry{Stage::fragment,library,shadow?"frontierShadowDepth":"frontierResolve"}};
+        if(!hardware && !shadow && device.getBackendInfo().type==BackendType::metal) {
+            opaqueFilter=device.createComputePipeline({.shaderStage={Stage::compute,library,"frontierOpaqueTriangles"},
+                .bindingSchema=schema.view(),.threadgroupSize={64,1,1},.bindingABI=ComputeBindingABI::materialArgumentBuffer});
+            if(opaqueFilter.isNull())throw std::runtime_error("Could not initialize Frontier opaque filter");
+        }
+        const std::array stages{ShaderEntry{Stage::vertex,library,hardware?"frontierHardwareVertex":"frontierFullscreen"},
+                                ShaderEntry{Stage::fragment,library,hardware?"frontierHardwareFragment":shadow?"frontierShadowDepth":"frontierResolve"}};
         const std::array dynamics{DynamicState::viewport,DynamicState::scissor};
         std::array<BlendAttachmentState,3> blend{};
         for(auto& b:blend)b.colorWriteMask=ColorComponentFlags::all;
-        GraphicsPipelineDesc desc{.shaderStages=stages,.depthState={true,true,CompareOp::always},
+        GraphicsPipelineDesc desc{.shaderStages=stages,.depthState={true,true,hardware?CompareOp::greaterOrEqual:CompareOp::always},
             .blendStates=blend,.dynamicStates=dynamics,.renderingInfo={colors,depth},.bindingSchema=schema.view()};
         if(shadow){
             desc.blendStates={};
@@ -99,7 +116,7 @@ public:
         desc.rasterState.cullMode=CullMode::none;
         desc.rasterState.topology=PrimitiveTopology::triangleList;
         resolve=device.createGraphicsPipeline(desc);
-        if(bins.isNull() || hits.isNull() || table.isNull() || compute.isNull() || resolve.isNull())
+        if(bins.isNull() || hits.isNull() || table.isNull() || (!hardware && compute.isNull()) || resolve.isNull())
             throw std::runtime_error("Could not initialize Frontier VB2");
     }
     bool record(rhi::CommandBuffer& graphics,const glm::mat4& vp,uint32_t capacity,
@@ -124,15 +141,20 @@ public:
             if(i>=5)w.accessIntent=ArgumentAccessIntent::readWrite;
         }
         device.updateArgumentTable(table,writes);
+        if(hardware){
+            pc={vp,size.width,size.height,capacity,10,lightBias,{},size.width,0,previousVP};
+            return false;
+        }
         auto& producer=worker?*worker:graphics;
         const BufferBarrier scratch[]={{bins,State::Undefined,State::ShaderWrite},
                                        {hits,State::Undefined,State::ShaderWrite}};
         producer.resourceBarrier({},scratch);
         auto dispatch=[&](CommandBuffer& cmd,uint32_t phase,uint32_t x,uint32_t y,const char* name) {
+            frontier_trace::Span event(name,&cmd,&cmd==worker.get()?QueueClass::compute:QueueClass::graphics);
             pc.phase=phase;
             cmd.beginEvent(name);
             auto* enc=cmd.beginComputePass();
-            enc->setPipeline(compute);
+            enc->setPipeline(phase==11 ? opaqueFilter : compute);
             enc->setArgumentTable(0,textures);
             enc->setArgumentTable(1,table);
             enc->setRootConstants(kPrimaryRootConstantsSlot,std::as_bytes(std::span{&pc,1}));
@@ -142,11 +164,16 @@ public:
             cmd.endEvent();
         };
         auto filterAndRaster=[&](CommandBuffer& cmd){
-            dispatch(cmd,1,std::min(capacity,65535u),capacity<=8192?16u:(capacity+65534)/65535,"VB2.TriangleFilter");
+            const auto x=std::min(capacity,65535u),y=capacity<=8192?16u:(capacity+65534)/65535;
+            if(!opaqueFilter.isNull()) {
+                dispatch(cmd,11,x,y,"VB2.TriangleFilter");
+                dispatch(cmd,1,x,y,"VB2.MaskedFilter");
+            } else dispatch(cmd,1,x,y,"VB2.TriangleFilter");
             dispatch(cmd,2,(pc.width+15)/16,(pc.height+15)/16,"VB2.BinRaster");
         };
         pc={vp,size.width,size.height,capacity,0,lightBias,{},size.width,uint32_t(shadow),previousVP};
         if(shadow) pc.width=pc.height=tileSize;
+        else pc.lightBias.w=float(binLimit);
         const uint32_t groups=(pc.width*pc.height+63)/64;
         for(uint32_t i=0;i<(shadow?cascades.size():1u);++i){
             if(shadow){
@@ -165,6 +192,7 @@ public:
             const auto waits=shadow && upload.isValid()?std::span{&upload,1}:std::span<const SubmitWaitPoint>{};
             submitted=queue->submit({.commandBuffers=lists,.waitPoints=waits,
                 .debugLabel=shadow?"VB2.Atlas":"VB2.Clear"});
+            frontier_trace::submitted(*queue,submitted,*worker);
             graphics.computeDependency=submitted;
         }
         if(!shadow){
@@ -184,6 +212,14 @@ public:
         }
         graphics.barrier(StageFlags::compute,StageFlags::fragmentShader,HazardFlags::bufferWrites);
         return worker!=nullptr;
+    }
+    void bindHardware(rhi::RenderEncoder& enc,rhi::ArgumentTableHandle textures) const {
+        enc.setPipeline(resolve);
+        for(auto stage:{Stage::vertex,Stage::fragment}){
+            enc.setArgumentTable(stage,0,textures);
+            enc.setArgumentTable(stage,1,table);
+            enc.setRootConstants(stage,kPrimaryRootConstantsSlot,std::as_bytes(std::span{&pc,1}));
+        }
     }
     void shade(rhi::RenderEncoder& enc,rhi::ArgumentTableHandle textures,int layer=-1) const
     {

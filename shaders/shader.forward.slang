@@ -53,6 +53,9 @@ struct MetalIcbMaterialResources
 {
     Texture2D<float4> textures[LMaterialTextureCapacity];
     SamplerState sampler;
+#ifdef FRONTIER_VT_FEEDBACK
+    RWByteAddressBuffer pageFeedback;
+#endif
 };
 [[vk::binding(LBindTextures, LSetTextures)]]
 ParameterBlock<MetalIcbMaterialResources> materialResources;
@@ -66,6 +69,11 @@ DemoMetalSampler2D getBindlessTexture(uint index)
 Sampler2D inTexture[LMaterialTextureCapacity];
 #define getBindlessTexture(index) inTexture[index]
 #endif
+#include "frontier_virtual.h"
+float4 sampleBaseMap(uint index,float2 uv) {
+    if(vtImage(index))return vtSample(index,uv,ddx(uv),ddy(uv),-1);
+    return getBindlessTexture(index).Sample(uv);
+}
 
 [[vk::binding(LBindCamera, LSetScene)]]
 ConstantBuffer<CameraUniforms> camera;
@@ -136,7 +144,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     if(draw.baseColorTextureIndex >= 0)
     {
         uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.baseColorTextureIndex));
-        float4 texColor = getBindlessTexture(baseColorTextureIndex).Sample(input.uv);
+        float4 texColor = sampleBaseMap(baseColorTextureIndex,input.uv);
         color = float4(texColor.rgb * draw.baseColorFactor.rgb, texColor.a * draw.baseColorFactor.a);
     }
 
@@ -153,7 +161,7 @@ float4 fragmentMdiMain(VertexOutputMdi input) : SV_Target
     if(mdiDraw.baseColorTextureIndex >= 0)
     {
         uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(mdiDraw.baseColorTextureIndex));
-        float4 texColor = getBindlessTexture(baseColorTextureIndex).Sample(input.uv);
+        float4 texColor = sampleBaseMap(baseColorTextureIndex,input.uv);
         color = float4(texColor.rgb * mdiDraw.baseColorFactor.rgb, texColor.a * mdiDraw.baseColorFactor.a);
     }
 

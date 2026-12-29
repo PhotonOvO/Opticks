@@ -51,6 +51,28 @@ endif()
 set(DEMO_D3D12_AGILITY_INCLUDE_DIR "${_demo_agility_include}")
 set(DEMO_D3D12_AGILITY_BIN_DIR "${_demo_agility_bin}")
 
+# Agility's MIDL headers provide the official IIDs, but omit the UUID
+# specializations used by MinGW's IID_PPV_ARGS. Derive them from this SDK,
+# including the debug interfaces, instead of duplicating GUID constants.
+if(MINGW)
+  block()
+    set(_demo_uuids "#pragma once\n")
+    foreach(header IN ITEMS d3d12.h d3d12sdklayers.h)
+      set(path "${_demo_agility_include}/${header}")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+      file(STRINGS "${path}" lines REGEX "^DEFINE_GUID\\(IID_ID3D12")
+      foreach(line IN LISTS lines)
+        if(line MATCHES "^DEFINE_GUID\\(IID_(ID3D12[A-Za-z0-9_]+),([^)]*)\\)")
+          string(APPEND _demo_uuids "#ifdef __${CMAKE_MATCH_1}_INTERFACE_DEFINED__\n"
+            "__CRT_UUID_DECL(${CMAKE_MATCH_1},${CMAKE_MATCH_2})\n#endif\n")
+        endif()
+      endforeach()
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/_autogen/D3D12AgilityIIDs.h"
+         CONTENT "${_demo_uuids}" @ONLY)
+  endblock()
+endif()
+
 # Puts the Agility headers ahead of the Windows SDK ones, advertises the version, and stages
 # the runtime next to the produced binary.
 function(demo_apply_d3d12_agility target)

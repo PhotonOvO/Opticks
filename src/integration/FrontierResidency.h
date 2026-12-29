@@ -23,10 +23,10 @@ struct FrontierResidency {
     bool active{};
 
     void select(SceneAsset& asset, float pixels, float proxyPixels, uint64_t textureBudget,bool usePages,
-                const glm::mat4& view, const glm::mat4& projection, uint32_t height) {
+                const glm::mat4& view, const glm::mat4& projection, uint32_t height, bool virtualImages=false) {
         triangles=0;
         for(auto& mesh:asset.meshes)triangles+=mesh.indexCount/3;
-        if (!active && !pixels && !proxyPixels && !textureBudget) return;
+        if (!active && !pixels && !proxyPixels && !textureBudget && !virtualImages) return;
         if (!active) {
             sourceIndices=asset.indexPayload;
             sourceTextures=asset.texturePayload;

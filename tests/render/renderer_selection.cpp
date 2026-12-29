@@ -2,7 +2,9 @@
 #include "../../src/render/renderer/MobileRenderer.h"
 #include "../../src/render/renderer/FrontierRenderer.h"
 #include "../../src/render/renderer/HMobileRenderer.h"
+#include "../../src/render/gpu_scene/GPUGeometryMaterialDB.h"
 #include <type_traits>
+#include "../../shaders/frontier_wave_layout.h"
 
 #include <array>
 #include <limits>
@@ -10,6 +12,52 @@
 int main()
 {
 	using namespace demo;
+	{
+		// The specialized Metal RT path skips candidate filtering, layered
+		// material fetches and medium serialization for the entire scene.
+		using Material = GPUGeometryMaterialDB::MaterialResolve;
+		Material m;
+		if (!m.simpleOpaque()) return 142;
+		m.materialWorkflow = 1;
+		m.normalTextureIndex = 0;
+		if (!m.simpleOpaque() || !m.residentMaps()) return 143;
+		for (auto index : {&Material::baseColorTextureIndex, &Material::normalTextureIndex,
+		                   &Material::metallicRoughnessTextureIndex, &Material::occlusionTextureIndex,
+		                   &Material::emissiveTextureIndex}) {
+			Material tex;
+			tex.*index = GPUGeometryMaterialDB::kMaxBindlessMaterialTextures - 1;
+			if (!tex.residentMaps()) return 150;
+			tex.*index = 0x40000000;
+			if (!tex.simpleOpaque() || tex.residentMaps()) return 151;
+		}
+		Material paged;
+		paged.materialWorkflow = 0x400000;
+		paged.baseColorTextureIndex = 0;
+		if (!paged.simpleOpaque() || paged.residentMaps()) return 152;
+		m.materialWorkflow |= 0x1000000;
+		if (m.simpleOpaque()) return 144;
+		for (int alpha : {1, 2}) {
+			m = {};
+			m.alphaMode = alpha;
+			if (m.simpleOpaque()) return 145;
+		}
+		for (int i = 0; i < 4; ++i) {
+			m = {};
+			m.layers.maps[i] = 0;
+			if (m.simpleOpaque()) return 146;
+		}
+		m = {};
+		m.layers.coatNormal = 0;
+		if (m.simpleOpaque()) return 147;
+		m = {};
+		m.emissiveFactor.w = 0.001f;
+		if (m.simpleOpaque()) return 148;
+		for (int i : {0, 2, 3}) {
+			m = {};
+			m.layers.optical[i] = 0.001f;
+			if (m.simpleOpaque()) return 149;
+		}
+	}
 	{
 		auto mobile = std::make_unique<MobilePipeline>(ScreenFeatures{false, false, false});
 		auto high = std::make_unique<HMobilePipeline>(ScreenFeatures{});
@@ -215,6 +263,41 @@ int main()
     auto& hybrid = std::get<FrontierSettings>(settings.pipeline).hybrid;
     if (hybrid.objectMotion || hybrid.worldCache || hybrid.adaptive || hybrid.budgetMs!=0) return 125;
     hybrid.enabled = hybrid.objectMotion = hybrid.worldCache = hybrid.adaptive = true;
+    using namespace demo::frontier_wave;
+    static_assert(slots(1,waveLimit)==64 && slots(65,waveLimit)==128 && slots(1024,100)==64);
+    static_assert(slots(0,waveLimit)==0 && slots(268435457,waveLimit)==0);
+    static_assert(slots(4096,63)==0 && slots(4096,waveLimit+1)==0);
+    static_assert(waveBytes(64)==64+64*480 && waveBytes(waveLimit)==64+waveLimit*480);
+    static_assert(waveSlot(64,63)+waveSlotStride==waveBytes(64));
+    static_assert(waveSlot(waveLimit,waveLimit-1)+waveSlotStride==waveBytes(waveLimit));
+    static_assert(waveSlot(64,0)==waveHeaderBytes+64*waveIndexBytes);
+    static_assert(waveVisitOffset+sizeof(uint32_t)<=offsetof(Path,mediaIds));
+    static_assert(waveHitOffset==waveLightOffset && waveLightOffset+sizeof(Lights)==waveSumOffset);
+    hybrid.queueCapacity=63;
+    if(!validateSettings(settings,support))return 137;
+    hybrid.queueCapacity=262144;
+    hybrid.seed=0xffffffu;
+    hybrid.view=24;
+    if(validateSettings(settings,support))return 134;
+    hybrid.view=29;
+    if(validateSettings(settings,support))return 138;
+    hybrid.cacheSlots=100;
+    if(!validateSettings(settings,support))return 139;
+    hybrid.cacheSlots=64;
+    // ReservoirTest and the four guiding diagnostics now occupy 30..34.
+    // Exercise every added channel and invalid values above the upper bound.
+    for(unsigned view=30;view<=34;++view){
+        hybrid.view=view;
+        if(validateSettings(settings,support))return 140;
+    }
+    hybrid.view=35;
+    if(!validateSettings(settings,support))return 135;
+    hybrid.view=UINT32_MAX;
+    if(!validateSettings(settings,support))return 141;
+    hybrid.view=0;
+    hybrid.seed=0x1000000u;
+    if(!validateSettings(settings,support))return 136;
+    hybrid.seed=0;
     hybrid.samples=3;
     hybrid.bounces=3;
     hybrid.budgetMs=12.f;

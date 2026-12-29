@@ -265,6 +265,7 @@ void SceneAssetBuilder::buildMaterials(SceneAsset& asset, const GltfModel& model
     mat.normalScale        = gltfMat.normalScale;
     mat.occlusionStrength  = gltfMat.occlusionStrength;
     mat.transmissionFactor = gltfMat.transmissionFactor;
+    mat.layers = gltfMat.layers;
     mat.emissiveFactor     = gltfMat.emissiveFactor;
     mat.baseColorTexture           = gltfMat.baseColorTexture;
     mat.normalTexture              = gltfMat.normalTexture;

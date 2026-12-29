@@ -17,7 +17,8 @@ def draw(session):
     cam = ctx.scene.camera.evaluated_get(graph)
     view = live.camera(cam.matrix_world.normalized().inverted(),
                        cam.calc_matrix_camera(graph, x=session.width, y=session.height), 1)
-    deadline = time.monotonic() + 90
+    begin = time.monotonic()
+    deadline = begin + 90
     while True:
         session.sync(graph, view)
         session.poll()
@@ -26,6 +27,7 @@ def draw(session):
         if time.monotonic() > deadline:
             raise TimeoutError('HybridRT frame timed out')
         time.sleep(.002)
+    print(f"[FrontierFrameWait] ms={(time.monotonic()-begin)*1000:.3f}", flush=True)
     assert session.builds == 1 and session.stats["tvb2_active"] == ctx.scene.mgip_render.tvb2
     return session.pixels[:, :, :3].copy()
 

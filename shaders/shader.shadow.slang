@@ -21,6 +21,9 @@ struct MetalIcbMaterialResources
 {
     Texture2D<float4> textures[LMaterialTextureCapacity];
     SamplerState sampler;
+#ifdef FRONTIER_VT_FEEDBACK
+    RWByteAddressBuffer pageFeedback;
+#endif
 };
 [[vk::binding(LBindTextures, LSetTextures)]]
 ParameterBlock<MetalIcbMaterialResources> materialResources;
@@ -34,6 +37,11 @@ DemoMetalSampler2D getBindlessTexture(uint index)
 Sampler2D inTexture[LMaterialTextureCapacity];
 #define getBindlessTexture(index) inTexture[index]
 #endif
+#include "frontier_virtual.h"
+float4 sampleBaseMap(uint index,float2 uv) {
+    if(vtImage(index))return vtSample(index,uv,ddx(uv),ddy(uv),-1,true);
+    return getBindlessTexture(index).Sample(uv);
+}
 
 [[vk::binding(LBindCamera, LSetScene)]]
 ConstantBuffer<CameraUniforms> camera;
@@ -180,7 +188,7 @@ void fragmentMain(VertexOutput input)
     }
 
     uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.baseColorTextureIndex));
-    float alpha = getBindlessTexture(baseColorTextureIndex).Sample(input.uv).a * draw.baseColorFactor.a;
+    float alpha = sampleBaseMap(baseColorTextureIndex,input.uv).a * draw.baseColorFactor.a;
     if(alpha < draw.alphaCutoff)
     {
         DEMO_DISCARD_FRAGMENT();
@@ -197,7 +205,7 @@ void fragmentMdiMain(VertexOutputMdi input)
     }
 
     uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(mdiDraw.baseColorTextureIndex));
-    float alpha = getBindlessTexture(baseColorTextureIndex).Sample(input.uv).a * mdiDraw.baseColorFactor.a;
+    float alpha = sampleBaseMap(baseColorTextureIndex,input.uv).a * mdiDraw.baseColorFactor.a;
     if(alpha < mdiDraw.alphaCutoff)
     {
         DEMO_DISCARD_FRAGMENT();

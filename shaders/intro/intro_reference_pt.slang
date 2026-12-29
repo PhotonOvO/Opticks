@@ -5,11 +5,8 @@
 // runs on the same scene, the same grouped light list and the same helpers as the real-time steps, so
 // comparing the two needs no external renderer and no unit conversion.
 //
-// Deliberate first-version scope, stated rather than hidden:
-//   - primary visibility is ray traced here (a reference tracer must not depend on the G-Buffer it is
-//     supposed to validate);
-//   - materials are evaluated from the instance record's factor colour only. Texture sampling needs the
-//     512-entry bindless range; that follow-up reuses intro_material_simplified.slang unchanged.
+// Primary visibility and UV differentials are reconstructed from the ray and
+// object-local triangle. No raster visibility or denoised values are inputs.
 #define INTRO_REFERENCE_ENABLED 1
 
 #include "../shader_io.h"
@@ -51,7 +48,11 @@ struct IntroEmissiveLight
 [[vk::binding(0, 1)]]  RWTexture2D<float4>             introAccum       DEMO_REGISTER(u0);
 #endif
 [[vk::binding(0, 2)]]  SamplerState                    introLinear      DEMO_REGISTER(s0);
+#ifndef FRONTIER_HYBRID
+[[vk::binding(1, 2)]]  SamplerState                    introCoverage    DEMO_REGISTER(s1);
+#endif
 
+#include "../frontier_virtual.h"
 struct IntroReferenceConstants
 {
     float4 cameraPosition;      // xyz, w = furnaceMode (0=normal, 1=white, 2=tinted (1,0.25,0.25))
@@ -145,12 +146,18 @@ struct IntroHit
     float2 hitBary;
 #endif
     float3 position;
+    bool frontFace;
     float3 geoNormal;
     float3 shadingNormal;
     float3 albedo;
     float3 emissive;
     float transmission;
+    float coat,coatRoughness,ior,thickness;
+    float3 coatNormal;
+    float3 absorption;
+    float eta; // eta_i / eta_t, including nested boundaries
     float3 specularF0;
+    bool specGloss;
     float roughness;
     float metallic;
 };
@@ -179,18 +186,104 @@ float3 introTriangleGeoNormal(RTInstance inst, uint primIndex, float3 rayDir)
     {
         return normalize(-rayDir);
     }
-    geoWorld = normalize(geoWorld);
-    if (dot(geoWorld, -rayDir) < 0.0f)
-    {
-        geoWorld = -geoWorld;
-    }
-    return geoWorld;
+    return normalize(geoWorld);
 }
 
-bool introAcceptAlphaTest(uint instanceId, uint primIndex, float2 bary)
+// The vertex arena is object-local. Recover the world transform from
+// the normal matrix and the translation stored alongside its rows.
+float3 emitterPosition(RTInstance inst, float3 local)
 {
-    const uint texCount = uint(max(introConst.sunColor.w, 0.0f) + 0.5f);
-    if (texCount == 0u)
+    float3 a = inst.normalRow0.xyz, b = inst.normalRow1.xyz, c = inst.normalRow2.xyz;
+    float determinant = dot(a, cross(b,c));
+    float3 t = float3(inst.normalRow0.w, inst.normalRow1.w, inst.normalRow2.w);
+    if (abs(determinant) < 1e-20f) return t;
+    return t + float3(dot(cross(b,c),local), dot(cross(c,a),local), dot(cross(a,b),local)) / determinant;
+}
+
+void emitterTriangle(RTInstance inst, uint tri, out float3 p0, out float3 p1, out float3 p2)
+{
+    uint3 offsets = inst.geometry.x + introIndexArena.Load3(inst.geometry.y + tri * 12u) * inst.geometry.z;
+    p0 = emitterPosition(inst, asfloat(introVertexArena.Load3(offsets.x)));
+    p1 = emitterPosition(inst, asfloat(introVertexArena.Load3(offsets.y)));
+    p2 = emitterPosition(inst, asfloat(introVertexArena.Load3(offsets.z)));
+}
+
+// Project two neighbouring camera rays onto *this* triangle's plane. This
+// remains valid at silhouettes and does not trace or read adjacent pixels.
+struct RayFootprint { float2 dx,dy; float mip; };
+RayFootprint textureFootprint(RTInstance inst, uint tri, float3 dir, float t, uint bounce)
+{
+    RayFootprint g=(RayFootprint)0;
+    g.mip=bounce==0 ? 0 : rtComputeRayConeMip(t,.5);
+#ifndef FRONTIER_HYBRID
+    if(bounce==0 && (inst.geometry.w&1u)){
+        float3 a,b,c;
+        emitterTriangle(inst,tri,a,b,c);
+        float3 u=b-a,v=c-a,n=cross(u,v);
+        float area2=dot(n,n);
+        if(area2<1e-25)return g;
+        float3 f=introConst.cameraForward.xyz,r=introConst.cameraRight.xyz;
+        float scale=dot(dir,f)*2*introConst.cameraForward.w*introConst.extentAndInv.w;
+        float3 rx=dir+r*scale,ry=dir-cross(r,f)*scale;
+        float nx=dot(n,rx),ny=dot(n,ry);
+        if(min(abs(nx),abs(ny))<1e-12)return g;
+        float3 dx=t*(rx*(dot(n,dir)/nx)-dir),dy=t*(ry*(dot(n,dir)/ny)-dir);
+        uint3 offsets=inst.geometry.x+introIndexArena.Load3(inst.geometry.y+tri*12u)*inst.geometry.z+24;
+        float2 uv=asfloat(introVertexArena.Load2(offsets.x));
+        float2 du=asfloat(introVertexArena.Load2(offsets.y))-uv,dv=asfloat(introVertexArena.Load2(offsets.z))-uv;
+        float3 gu=cross(v,n)/area2,gv=cross(n,u)/area2;
+        g.dx=du*dot(gu,dx)+dv*dot(gv,dx);
+        g.dy=du*dot(gu,dy)+dv*dot(gv,dy);
+        g.mip=-1;
+    }
+#endif
+    return g;
+}
+float4 rayTexel(int index,float2 uv,RayFootprint g,bool coverageOnly=false)
+{
+#ifndef FRONTIER_RESIDENT_NO_EMITTERS
+    if(vtImage(uint(index)))return vtSample(uint(index),uv,g.dx,g.dy,g.mip,coverageOnly);
+#endif
+    uint slot=NonUniformResourceIndex(uint(index));
+#ifndef FRONTIER_HYBRID
+    if(g.mip<0){
+        // Cutout coverage depends on anisotropy, even with identical UV
+        // derivatives. Keep the radiance and environment sampler separate.
+        if(coverageOnly)return introBindlessTextures[slot].SampleGrad(introCoverage,uv,g.dx,g.dy);
+        return introBindlessTextures[slot].SampleGrad(introLinear,uv,g.dx,g.dy);
+    }
+#endif
+    return introBindlessTextures[slot].SampleLevel(introLinear,uv,g.mip);
+}
+
+float3 mappedHitNormal(RTInstance inst,uint tri,float2 bary,float3 n,float2 xy)
+{
+    if(!(inst.geometry.w&1u) || inst.geometry.z<48u)return n;
+    uint3 o=inst.geometry.x+introIndexArena.Load3(inst.geometry.y+tri*12u)*inst.geometry.z+32;
+    float4 t=materialTangent(asfloat(introVertexArena.Load4(o.x)))*(1-bary.x-bary.y)
+            +materialTangent(asfloat(introVertexArena.Load4(o.y)))*bary.x
+            +materialTangent(asfloat(introVertexArena.Load4(o.z)))*bary.y;
+    float3x3 m=float3x3(inst.normalRow0.xyz,inst.normalRow1.xyz,inst.normalRow2.xyz);
+    float sign=orientation(m);
+    float3 tangent=unitOrZero(mul(materialCofactor(m),t.xyz))*sign;
+    return materialMappedNormal(n,float4(tangent,t.w*sign),xy);
+}
+
+uint materialTextureCount()
+{
+    return min(uint(max(introConst.sunColor.w,0.f)+.5f)&32767u,kRTBindlessMaterialTextureCapacity);
+}
+
+float4 layerSample(int slot,float2 uv,RayFootprint g)
+{
+    if(slot<0 || vtSlot(uint(slot))>=materialTextureCount())return 1;
+    return rayTexel(slot,uv,g);
+}
+
+bool introAcceptAlphaTest(uint instanceId, uint primIndex, float2 bary, float3 dir,float t,uint bounce)
+{
+    const uint texCount = materialTextureCount();
+    if (introConst.sunColor.w < 0)
     {
         return true;
     }
@@ -212,12 +305,11 @@ bool introAcceptAlphaTest(uint instanceId, uint primIndex, float2 bary)
     }
     float alpha = mat.baseColorFactor.a;
     const int baseTex = mat.textureIndices0.x;
-    if (baseTex >= 0 && uint(baseTex) < texCount && uint(baseTex) < kRTBindlessMaterialTextureCapacity)
+    if (baseTex >= 0 && vtSlot(uint(baseTex)) < texCount && vtSlot(uint(baseTex)) < kRTBindlessMaterialTextureCapacity)
     {
         const RTInstance inst = introInstances[instanceId];
         const float2 uv = rtInterpolateUV(inst, primIndex, bary, introVertexArena, introIndexArena);
-        alpha *= introBindlessTextures[NonUniformResourceIndex(uint(baseTex))]
-                     .SampleLevel(introLinear, uv, 1.0f).a;
+        alpha *= rayTexel(baseTex,uv,textureFootprint(inst,primIndex,dir,t,bounce),true).a;
     }
     return materialAlphaPass(alpha, mat.alphaAndWorkflow.x);
 }
@@ -228,20 +320,29 @@ struct FrontierIntersection {
     float2 bary;
 };
 
-FrontierIntersection traceIntersection(float3 origin,float3 dir)
+FrontierIntersection traceIntersection(float3 origin,float3 dir,uint bounce=1u,float tmin=0,float tmax=0)
 {
     FrontierIntersection result=(FrontierIntersection)0;
     result.instance=0xffffffffu;
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
-    ray.TMin = 0.0;
+    ray.TMin = tmin;
 #ifdef FRONTIER_HYBRID
-    ray.TMax = introConst.params1.x;
+    ray.TMax = bounce==0 ? 1.e4f : introConst.params1.x;
 #else
     ray.TMax = 1.0e4;
 #endif
+    if(tmax>0)ray.TMax=tmax;
     // RayQuery stays local to this function: MSC requires it.
+#ifdef FRONTIER_SIMPLE_OPAQUE
+    // Only opaque triangles in this TLAS. No procedural or alpha
+    // candidates can suspend traversal and require a second Proceed.
+    static const uint queryFlags = RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<queryFlags> q;
+    q.TraceRayInline(introScene,queryFlags,0xFF,ray);
+    q.Proceed();
+#else
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(introScene, RAY_FLAG_NONE, 0xFF, ray);
     while (q.Proceed())
@@ -249,12 +350,13 @@ FrontierIntersection traceIntersection(float3 origin,float3 dir)
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
             if (introAcceptAlphaTest(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
-                                     q.CandidateTriangleBarycentrics()))
+                                     q.CandidateTriangleBarycentrics(),dir,q.CandidateTriangleRayT(),bounce))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
         }
     }
+#endif
     if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT){
         result.instance=q.CommittedInstanceID();
         result.primitive=q.CommittedPrimitiveIndex();
@@ -268,6 +370,8 @@ IntroHit shadeIntersection(FrontierIntersection intersection,float3 origin,float
 {
     IntroHit h=(IntroHit)0;
     h.specularF0=-1;
+    h.ior=1.5;
+    h.eta=1/1.5;
     h.t=1e9;
     h.geoNormal=h.shadingNormal=float3(0,1,0);
     h.roughness=1;
@@ -288,17 +392,23 @@ IntroHit shadeIntersection(FrontierIntersection intersection,float3 origin,float
     float2 uv;
     rtInterpolateNormalAndUV(inst, primIndex, bary, dir,
                              introVertexArena, introIndexArena, shadeN, uv);
-    if (dot(shadeN, h.geoNormal) < 0.0f)
-    {
-        shadeN = -shadeN;
-    }
-    h.shadingNormal = shadeN;
+    shadeN = materialOrientNormal(shadeN,h.geoNormal);
+    h.frontFace = dot(h.geoNormal,dir)<0;
+    if (!h.frontFace) h.geoNormal=-h.geoNormal;
+    h.shadingNormal = h.frontFace ? shadeN : -shadeN;
 
     h.albedo = saturate(inst.baseColor.rgb);
+#ifndef FRONTIER_SIMPLE_OPAQUE
     h.transmission = saturate(inst.emissive.w);
+#endif
     h.metallic = saturate(inst.material.x);
     h.roughness = clamp(inst.material.y, 0.045, 1.0);
+#ifdef FRONTIER_HYBRID
+    if(inst.material.y==0)h.roughness=0;
+#endif
+#ifndef FRONTIER_RESIDENT_NO_EMITTERS
     h.emissive = max(inst.emissive.rgb, float3(0.0, 0.0, 0.0)) * max(inst.material.z, 0.0);
+#endif
 
     const uint furnaceMode = uint(max(introConst.cameraPosition.w, 0.0f) + 0.5f);
     if (furnaceMode >= 1u)
@@ -310,31 +420,35 @@ IntroHit shadeIntersection(FrontierIntersection intersection,float3 origin,float
         return h;
     }
 
-    const uint texCount = uint(max(introConst.sunColor.w, 0.0f) + 0.5f);
-    if (texCount > 0u)
+    const uint texCount = materialTextureCount();
+    if (introConst.sunColor.w >= 0)
     {
         const RTMaterialData mat = introMaterials[h.instance];
-        const float mip = bounce == 0u ? 0.0f : rtComputeRayConeMip(h.t, 0.5f);
+        RayFootprint g=textureFootprint(inst,primIndex,dir,h.t,bounce);
 
         const int normalTex = mat.textureIndices0.y;
-        if (normalTex >= 0 && uint(normalTex) < min(texCount,kRTBindlessMaterialTextureCapacity))
+        if (normalTex >= 0 && vtSlot(uint(normalTex)) < min(texCount,kRTBindlessMaterialTextureCapacity))
         {
-            float3 normalRGB = introBindlessTextures[NonUniformResourceIndex(uint(normalTex))].SampleLevel(introLinear,uv,mip).rgb;
-            h.shadingNormal = rtMappedNormal(inst, primIndex, bary, h.shadingNormal, normalRGB, mat.pbrFactors.z, introVertexArena, introIndexArena);
+            float2 xy=(rayTexel(normalTex,uv,g).rg*2-1)*mat.pbrFactors.z;
+            float3 mapped=mappedHitNormal(inst,primIndex,bary,shadeN,xy);
+            h.shadingNormal=h.frontFace ? mapped : -mapped;
         }
 
         const int baseTex = mat.textureIndices0.x;
-        if (baseTex >= 0 && uint(baseTex) < texCount && uint(baseTex) < kRTBindlessMaterialTextureCapacity)
+        if (baseTex >= 0 && vtSlot(uint(baseTex)) < texCount && vtSlot(uint(baseTex)) < kRTBindlessMaterialTextureCapacity)
         {
             float2 baseUv=uv;
+            RayFootprint baseG=g;
+#ifndef FRONTIER_RESIDENT_NO_EMITTERS
             uint tag=uint(mat.alphaAndWorkflow.z+.5);
             if(pagedBase(tag)){
-                float page=introBindlessTextures[NonUniformResourceIndex(uint(baseTex))]
+                float page=introBindlessTextures[NonUniformResourceIndex(vtSlot(uint(baseTex)))]
                                 .SampleLevel(introLinear,pageTableUV(tag,uv),0).a;
                 baseUv=pageUV(tag,uv,page);
+                baseG.mip=0;
             }
-            const float3 texRgb = introBindlessTextures[NonUniformResourceIndex(uint(baseTex))]
-                                      .SampleLevel(introLinear, baseUv, mip).rgb;
+#endif
+            const float3 texRgb = rayTexel(baseTex,baseUv,baseG).rgb;
             h.albedo = saturate(texRgb * mat.baseColorFactor.rgb);
         }
         else
@@ -345,27 +459,53 @@ IntroHit shadeIntersection(FrontierIntersection intersection,float3 origin,float
         const uint workflow = uint(mat.alphaAndWorkflow.z + 0.5f);
         float4 mr = 1.0f;
         const int mrTex = mat.textureIndices0.z;
-        if (mrTex >= 0 && uint(mrTex) < texCount && uint(mrTex) < kRTBindlessMaterialTextureCapacity)
-            mr = introBindlessTextures[NonUniformResourceIndex(uint(mrTex))].SampleLevel(introLinear, uv, mip);
+        if (mrTex >= 0 && vtSlot(uint(mrTex)) < texCount && vtSlot(uint(mrTex)) < kRTBindlessMaterialTextureCapacity)
+            mr = rayTexel(mrTex,uv,g);
         const float2 decoded = materialMetalRough(workflow, mat.pbrFactors.xy, mr);
-        if((workflow&0x200000u)!=0) h.specularF0=specularGlossF0(workflow,mr.rgb);
+        h.specGloss=(workflow&0x200000u)!=0;
+        if(h.specGloss) h.specularF0=specularGlossF0(workflow,mr.rgb);
+        if((workflow&0x700000u)==0x100000u){
+            float3 root=(workflow&0x80000u)!=0 ?
+                float3(workflow&63u,(workflow>>6)&63u,(workflow>>12)&63u)/63.f :
+                float3(float(workflow&4095u)/4095.f);
+            h.specularF0=lerp(root*root,h.albedo,decoded.x);
+        }
         h.metallic = decoded.x;
         h.roughness = max(decoded.y, 0.045f);
+#ifdef FRONTIER_HYBRID
+        if(decoded.y==0)h.roughness=0;
+#endif
 
+#ifndef FRONTIER_SIMPLE_OPAQUE
+        h.transmission*=layerSample(mat.layerTextures.x,uv,g).r;
+        h.ior=max(1.f,mat.optical.z);
+        h.thickness=mat.optical.w*layerSample(mat.layerTextures.w,uv,g).g;
+        h.absorption=mat.sigma.rgb;
+        h.eta=h.frontFace || h.thickness<=0 ? 1/h.ior : h.ior;
+        h.coat=mat.optical.x*layerSample(mat.layerTextures.y,uv,g).r;
+        h.coatRoughness=mat.optical.y*layerSample(mat.layerTextures.z,uv,g).g;
+        h.coatNormal=h.frontFace ? shadeN : -shadeN;
+        if(h.coat>0 && mat.textureIndices1.y>=0 && vtSlot(uint(mat.textureIndices1.y))<texCount){
+            float2 xy=(rayTexel(mat.textureIndices1.y,uv,g).rg*2-1)*mat.sigma.w;
+            float3 mapped=mappedHitNormal(inst,primIndex,bary,shadeN,xy);
+            h.coatNormal=h.frontFace ? mapped : -mapped;
+        }
+#endif
+#ifndef FRONTIER_RESIDENT_NO_EMITTERS
         const int emTex = mat.textureIndices1.x;
-        if (emTex >= 0 && uint(emTex) < texCount && uint(emTex) < kRTBindlessMaterialTextureCapacity)
+        if (emTex >= 0 && vtSlot(uint(emTex)) < texCount && vtSlot(uint(emTex)) < kRTBindlessMaterialTextureCapacity)
         {
-            h.emissive = max(introBindlessTextures[NonUniformResourceIndex(uint(emTex))]
-                                 .SampleLevel(introLinear, uv, mip).rgb * mat.emissiveFactor.rgb,
+            h.emissive = max(rayTexel(emTex,uv,g).rgb * mat.emissiveFactor.rgb,
                              float3(0.0, 0.0, 0.0)) * max(mat.emissiveFactor.a, 0.0f);
         }
+#endif
     }
     return h;
 }
 
 IntroHit introTraceClosest(float3 origin,float3 dir,uint bounce)
 {
-    return shadeIntersection(traceIntersection(origin,dir),origin,dir,bounce);
+    return shadeIntersection(traceIntersection(origin,dir,bounce),origin,dir,bounce);
 }
 
 bool introTraceVisibility(float3 origin, float3 dir, float tmin, float tmax)
@@ -375,6 +515,14 @@ bool introTraceVisibility(float3 origin, float3 dir, float tmin, float tmax)
     ray.Direction = dir;
     ray.TMin = tmin;
     ray.TMax = tmax;
+    const uint bounce=1u;
+#ifdef FRONTIER_SIMPLE_OPAQUE
+    static const uint queryFlags = RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES |
+                                  RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
+    RayQuery<queryFlags> q;
+    q.TraceRayInline(introScene,queryFlags,0xFF,ray);
+    q.Proceed();
+#else
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER> q;
     q.TraceRayInline(introScene,
         RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, 0xFF, ray);
@@ -383,33 +531,14 @@ bool introTraceVisibility(float3 origin, float3 dir, float tmin, float tmax)
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
             if (introAcceptAlphaTest(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(),
-                                     q.CandidateTriangleBarycentrics()))
+                                     q.CandidateTriangleBarycentrics(),dir,q.CandidateTriangleRayT(),bounce))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
         }
     }
+#endif
     return q.CommittedStatus() == COMMITTED_NOTHING;
-}
-
-// One gathered sample for this pixel.
-// The vertex arena is object-local. Recover the world transform from
-// the normal matrix and the translation stored alongside its rows.
-float3 emitterPosition(RTInstance inst, float3 local)
-{
-    float3 a = inst.normalRow0.xyz, b = inst.normalRow1.xyz, c = inst.normalRow2.xyz;
-    float determinant = dot(a, cross(b,c));
-    float3 t = float3(inst.normalRow0.w, inst.normalRow1.w, inst.normalRow2.w);
-    if (abs(determinant) < 1e-20f) return t;
-    return t + float3(dot(cross(b,c),local), dot(cross(c,a),local), dot(cross(a,b),local)) / determinant;
-}
-
-void emitterTriangle(RTInstance inst, uint tri, out float3 p0, out float3 p1, out float3 p2)
-{
-    uint3 offsets = inst.geometry.x + introIndexArena.Load3(inst.geometry.y + tri * 12u) * inst.geometry.z;
-    p0 = emitterPosition(inst, asfloat(introVertexArena.Load3(offsets.x)));
-    p1 = emitterPosition(inst, asfloat(introVertexArena.Load3(offsets.y)));
-    p2 = emitterPosition(inst, asfloat(introVertexArena.Load3(offsets.z)));
 }
 
 float powerWeight(float a, float b)
@@ -420,6 +549,7 @@ float powerWeight(float a, float b)
 }
 
 #include "frontier_transport.slang"
+#include "frontier_shadow.slang"
 
 float hitLightPdf(IntroHit h, float3 direction, uint count, float uniformProbability = 0.0f)
 {
@@ -439,7 +569,11 @@ float hitLightPdf(IntroHit h, float3 direction, uint count, float uniformProbabi
 #ifndef FRONTIER_HYBRID
 float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
 {
-    const float2 uv = (float2(pixel) + introRngNext2(rng)) * introConst.extentAndInv.zw;
+    // MGIP_REF_TERMS bit 4 isolates pixel coverage against a raster
+    // center sample. Consume the same random dimensions in both modes.
+    const uint termMask = uint(max(introConst.params2.z, 0.0f) + 0.5f);
+    const float2 jitter = introRngNext2(rng);
+    const float2 uv = (float2(pixel) + ((termMask & 16u) ? float2(.5f) : jitter)) * introConst.extentAndInv.zw;
     const float tanHalfFov = introConst.cameraForward.w;
     // tid.y = 0 is the top row of the texture on every backend; map top -> +up (cross(right, forward)).
     const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -453,6 +587,7 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
     float3 throughput = float3(1.0, 1.0, 1.0);
     float3 rayOrigin = origin;
     float3 rayDir = dir;
+    MediumStack media=(MediumStack)0;
     float previousPdf = 0.0f;
     float skySum = 0.0f;
     const bool sampleSky = introConst.params1.w > 0.0f && introConst.cameraPosition.w < 1.0f;
@@ -465,7 +600,6 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
     const bool furnaceActive = uint(max(introConst.cameraPosition.w, 0.0f) + 0.5f) >= 1u;
     // Diagnostic (MGIP_REF_TERMS): disables individual transport terms so a parity gap can be
     // attributed to a term instead of guessed. 0 = all terms on.
-    const uint termMask = uint(max(introConst.params2.z, 0.0f) + 0.5f);
     const bool useSunNee = (termMask & 1u) == 0u;
     const bool useLocalLights = (termMask & 2u) == 0u;
     const bool useSunSpecular = (termMask & 4u) == 0u;
@@ -475,7 +609,7 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
 
     for (uint bounce = 0u; bounce < policy.maxBounces; ++bounce)
     {
-        const IntroHit h = introTraceClosest(rayOrigin, rayDir, bounce);
+        IntroHit h = introTraceClosest(rayOrigin, rayDir, bounce);
         if (!h.hit)
         {
             float skyMis = 1.0f;
@@ -485,6 +619,9 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
             break;
         }
 
+        setInterface(h,media);
+        throughput*=mediumTransmittance(media,h.t);
+        if(!bounce && !h.frontFace && h.thickness>0)throughput*=exp(-h.absorption*h.t);
         const float3 V = -rayDir;
         const float3 N = h.shadingNormal;
         const float NdotV = max(dot(N, V), 1e-4f);
@@ -497,37 +634,32 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
         // matching shader.light.slang / rt_direct_light.slang.
         const float sunRadius = max(introConst.params3.x, 0.0f);
         const float3 sunDir = introSunDirection(sunRadius,rng);
-        if (useSunNee && dot(N,sunDir)>0 && dot(h.geoNormal,sunDir)>0 && introConst.sunDirection.w>0 &&
-            introTraceVisibility(introOffsetRay(h.position,h.geoNormal),sunDir,1e-4f,1e4f))
+        if (useSunNee && dot(N,sunDir)>0 && dot(h.geoNormal,sunDir)>0 && introConst.sunDirection.w>0)
         {
+            float3 vis=analyticShadow(introOffsetRay(h.position,h.geoNormal),sunDir,1e-4f,1e4f,media);
             float3 diffuse,specular;
             introLobes(h,F0,V,sunDir,max(alpha,sunRadius),diffuse,specular);
             if(furnaceActive) diffuse=h.albedo*(1-h.metallic)*saturate(dot(N,sunDir))/kIntroPi;
             if(!useSunSpecular || furnaceActive) specular=0;
-            radiance+=throughput*(diffuse+specular)*introConst.sunColor.rgb*introConst.sunDirection.w;
+            radiance+=throughput*vis*(diffuse+specular)*introConst.sunColor.rgb*introConst.sunDirection.w;
         }
 
-        // Local analytic lights (point + spot) use the same estimator as the SHaRC training pass:
-        // one uniform pick from (point ++ spot), one visibility ray, 1/pickPdf. The real-time kernels
-        // replace the uniform pick with a RIS reservoir, so the reference is the unbiased ground truth
-        // that reservoir is validated against (FR-003).
+        // Sample the full local-light list by incident irradiance. A diffuse
+        // albedo proxy gives zero probability to mirrors and black dielectrics.
+        // The actual BSDF is evaluated once, after the visibility test.
         if (!furnaceActive && useLocalLights && (localNeePrimaryOnly == 0u || bounce == 0u))
         {
-            // Same RIS estimator the SHaRC training pass runs (intro_hit_lighting.slang), so a
-            // converged reference and a trained cache agree on local-light energy (FR-003).
-            const float3 Hdiffuse =
-                (float3(1.0f, 1.0f, 1.0f) - introSchlickFresnel(F0, NdotV)) * (1.0f - h.metallic);
             const IntroLocalLightSample localSample = introPickLocalLight(
                 introPointLights, introSpotLights,
                 uint(max(introConst.params2.x, 0.0f) + 0.5f),
                 uint(max(introConst.params2.y, 0.0f) + 0.5f),
-                rng, h.position, N, h.geoNormal, Hdiffuse * h.albedo);
+                rng, h.position, N, h.geoNormal, float3(1.0f));
             if (localSample.valid)
             {
                 const float3 shadowOrigin = introLocalLightShadowOrigin(
                     h.position, h.geoNormal, localSample.direction, 0.002f);
-                const float localVis = introTraceVisibility(
-                    shadowOrigin, localSample.direction, 1e-4f, localSample.distance) ? 1.0f : 0.0f;
+                const float3 localVis = analyticShadow(
+                    shadowOrigin, localSample.direction, 1e-4f, localSample.distance, media);
                 radiance += throughput * introSurfaceResponse(h,F0,V,localSample.direction,alpha)
                     * localSample.radiance * localSample.weight * localVis;
             }
@@ -669,25 +801,19 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
         else
         {
             if (totalWeight <= 1e-6f) break;
-            const bool selectSpecular=introRngNext(rng)<specProb;
-            if(!selectSpecular && h.transmission>0 && introRngNext(rng)<h.transmission){
-                rayDir=-V;
+            SurfaceSample event=scatterSurface(h,V,F0,specProb,bounceU,rng);
+            if(!any(event.weight>0))break;
+            rayDir=event.direction;
+            bool crossing=crossesSurface(event.kind);
+            // No NEE proposal reaches through the opposite hemisphere.
+            previousPdf=crossing ? 0 : event.pdf;
+            throughput*=event.weight;
+            deltaEvent=event.mass>0 || crossing;
+            if(crossing){
+                if(!crossInterface(media,h))break;
                 rayOrigin=introOffsetRay(h.position,rayDir);
-                previousPdf=0;
-                throughput*=sampleSurface(h,V,F0,specProb,false,false,true,rayDir,0,0).weight;
-                deltaEvent=true;
-            }else{
-                rayDir=introLobeDirection(h,V,selectSpecular,bounceU);
-                if(dot(rayDir,N)<=0 || dot(rayDir,h.geoNormal)<=0)break;
-                if(!selectSpecular)++diffuseBounces;
-                // Keep the opaque reference's arithmetic and termination order.
-                // Only a transmissive surface has discrete probability mass.
-                previousPdf = h.transmission > 0
-                    ? surfacePdf(h,V,rayDir,alpha,specProb)
-                    : continuationPdf(V,rayDir,N,alpha,specProb);
-                if(previousPdf<=0)break;
-                throughput*=introSurfaceResponse(h,F0,V,rayDir,alpha)/previousPdf;
             }
+            if(event.kind==surfaceDiffuse)++diffuseBounces;
         }
 
         if (introPathFinished(bounce + 1u, diffuseBounces, policy))
@@ -703,6 +829,7 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
                 // Finish the last vertex's direct-light MIS pair. This visibility ray
                 // may collect emission but must never initiate another scattering event.
                 const IntroHit terminal = introTraceClosest(rayOrigin,rayDir,bounce+1u);
+                if(terminal.hit)throughput*=mediumTransmittance(media,terminal.t);
                 if (terminal.hit && any(terminal.emissive > 0.0f))
                     radiance += throughput * terminal.emissive *
                         (deltaEvent ? 1.f : powerWeight(previousPdf,hitLightPdf(terminal,rayDir,emissiveCount)));
@@ -725,6 +852,8 @@ float3 introGatherSample(uint2 pixel, IntroRng rng, IntroReferenceParams policy)
     return radiance;
 }
 
+#include "frontier_transport_test.slang"
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void CS_ReferencePathTrace(uint3 tid : SV_DispatchThreadID)
@@ -738,12 +867,20 @@ void CS_ReferencePathTrace(uint3 tid : SV_DispatchThreadID)
     if (introConst.params1.y < 0.0f)
     {
         const uint mode = uint(-introConst.params1.y);
+        if(mode==9u) {
+            introAccum[tid.xy]=float4(checkSurfaceDistribution(tid.xy),1);
+            return;
+        }
         const float2 uv = (float2(tid.xy)+0.5f)*introConst.extentAndInv.zw;
         const float2 ndc = float2(uv.x*2-1,1-uv.y*2);
         const float3 forward = introConst.cameraForward.xyz;
         const float3 right = introConst.cameraRight.xyz;
         const float3 dir = normalize(forward + introConst.cameraForward.w *
             (right * (ndc.x*introConst.cameraRight.w) + cross(right,forward)*ndc.y));
+        if(mode>=12u){
+            introAccum[tid.xy]=float4(checkMediumPath(tid.xy,mode,dir),1);
+            return;
+        }
         const IntroHit h = introTraceClosest(introConst.cameraPosition.xyz,dir,0u);
         float3 value = 0.0f;
         if (h.hit)
@@ -754,6 +891,10 @@ void CS_ReferencePathTrace(uint3 tid : SV_DispatchThreadID)
             if (mode == 4u) value = h.roughness;
             if (mode == 5u) value = h.metallic;
             if (mode == 6u) value = h.emissive;
+            if (mode == 7u) value = h.transmission;
+            if (mode == 8u) value = introF0(h);
+            if (mode == 10u) value = float3(h.coat,h.coatRoughness,h.thickness);
+            if (mode == 11u) value = float3(h.ior,h.absorption.r,h.coatNormal.x);
         }
         introAccum[tid.xy] = float4(value,1.0f);
         return;

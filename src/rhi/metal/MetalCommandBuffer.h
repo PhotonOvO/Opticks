@@ -288,6 +288,7 @@ public:
   void validateForSubmit(const MetalQueue& queue);
   void markSubmitted(SubmissionToken token);
   void markReusable();
+  void releaseCompletedResidency() override;
   void requireQueueOperation(QueueOperation operation, const char* command) const;
   void encodeDrawablePresent(TextureHandle sourceTexture,
                              MTL::Texture* drawableTexture,
@@ -356,6 +357,7 @@ private:
     PrimitiveTopology topology);
 
   MTL4::CommandBuffer* m_commandBuffer{nullptr};
+  uint64_t m_timestampWrites{};
   MetalResourceTable* m_resourceTable{nullptr};
   MetalCommandAllocator* m_allocator{nullptr};
   MetalRenderEncoder m_renderEncoder;

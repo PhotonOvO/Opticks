@@ -4,9 +4,10 @@
 #include "D3D12Device.h"
 #include "D3D12Queue.h"
 
-#include <d3d12.h>
+#include "D3D12Descriptors.h"
 
 #include <algorithm>
+#include <exception>
 #include <sstream>
 #include <stdexcept>
 

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "../scene/MaterialLayers.h"
+
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -45,6 +48,15 @@ struct GltfAnimationData {
     std::vector<GltfAnimationChannelData> channels;
 };
 
+// Each set of four influences is stored in accessor order, one row per
+// original vertex. Joint IDs refer to the document, even after traversal.
+struct GltfSkinBinding {
+    std::vector<int> joints;
+    std::vector<glm::mat4> inverseBind;
+    std::vector<std::array<uint16_t,4>> indices;
+    std::vector<glm::vec4> weights;
+};
+
 struct GltfMeshData {
     std::vector<float> positions;      // xyz (12 bytes per vertex)
     std::vector<float> normals;        // xyz (12 bytes)
@@ -64,7 +76,16 @@ struct GltfMeshData {
     std::vector<GltfVariantBinding> variantBindings;
     std::string extensionsJson;
     std::string extrasJson;
+    GltfSkinBinding skin;
 };
+
+// Used by import and by fixed-topology deformations in source vertex order.
+std::vector<float> computeMeshTangents(
+    std::span<const float> positions,
+    std::span<const float> normals,
+    std::span<const float> texCoords,
+    std::span<const uint32_t> indices
+);
 
 struct GltfMaterialData {
     // Base color
@@ -89,6 +110,7 @@ struct GltfMaterialData {
     int emissiveTexture = -1;
     glm::vec3 specularFactor{1.0f};
     float transmissionFactor{0.0f};
+    MaterialLayers layers{};
     glm::vec3 emissiveFactor = glm::vec3(0.0f);
 
     // Additional flags

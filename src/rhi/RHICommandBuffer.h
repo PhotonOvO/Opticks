@@ -50,6 +50,9 @@ namespace demo::rhi
 		virtual void begin(CommandAllocator& allocator) = 0;
 		virtual void end() = 0;
 		[[nodiscard]] virtual CommandBufferState state() const noexcept = 0;
+        // A viewport rebuild invalidates cached resource bindings. Called
+        // only after the last submission using this command buffer retires.
+        virtual void releaseCompletedResidency() {}
 
 		virtual RenderEncoder* beginRenderPass(const RenderPassDesc& desc) = 0;
 		virtual ComputeEncoder* beginComputePass() = 0;

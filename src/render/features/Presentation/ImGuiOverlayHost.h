@@ -114,6 +114,7 @@ namespace demo
 					};
 					cmdBuffer.resourceBarrier(std::span{&toClear, 1}, {});
 					cmdBuffer.clearColorTexture(targetHandle, range, rhi::ClearColorValue{0.0f, 0.0f, 0.0f, 0.0f});
+					presentation.swapchain->markFrameGenerationUiOverlayWritten();
 				}
 			}
 			else

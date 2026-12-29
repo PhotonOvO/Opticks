@@ -421,6 +421,7 @@ SceneUploadPlanBuildResult SceneUploadPlanner::build(const SceneAssetView& asset
         .normalScale = material.normalScale,
         .occlusionStrength = material.occlusionStrength,
         .transmissionFactor = material.transmissionFactor,
+        .layers = material.layers,
         .emissiveFactor = material.emissiveFactor,
         .baseColorTexture = material.baseColorTexture,
         .normalTexture = material.normalTexture,

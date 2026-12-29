@@ -1,4 +1,8 @@
 #include "MetalFXFrameGeneration.h"
+#include "MetalPresentTrace.h"
+#include "MetalPairReadback.h"
+#include <limits>
+#include <stdexcept>
 
 #include "MetalCommon.h"
 
@@ -81,11 +85,18 @@ bool MetalFXFrameGeneration::init(MTL::Device* device, MTL4::Compiler* compiler,
   queueDesc->release();
   if(m_presentQueue == nullptr)
     return false;
-  m_presentAllocator = m_device->newCommandAllocator();
+  for(auto& slot : m_slots)
+  {
+    slot.allocator = m_device->newCommandAllocator();
+    if(!slot.allocator) return false;
+  }
+  m_consumed = m_device->newSharedEvent();
+  if(!m_consumed) return false;
   m_frameEvent = m_device->newSharedEvent();
   m_paceEvent = m_device->newSharedEvent();
   m_paceEvent2 = m_device->newSharedEvent();
   m_timerQueue = kqueue();
+  if(!m_frameEvent || !m_paceEvent || !m_paceEvent2 || m_timerQueue < 0) return false;
 
   auto* library = m_device->newLibrary(nsString(kCopyShaderSource), nullptr, &error);
   if(library == nullptr)
@@ -135,6 +146,7 @@ bool MetalFXFrameGeneration::init(MTL::Device* device, MTL4::Compiler* compiler,
 
 void MetalFXFrameGeneration::shutdown()
 {
+  if(m_presentThread.joinable()) drainPendingPresents();
   {
     std::unique_lock<std::mutex> lock(m_mutex);
     m_numQueued = -1;
@@ -154,7 +166,12 @@ void MetalFXFrameGeneration::shutdown()
   if(m_frameEvent != nullptr) { m_frameEvent->release(); m_frameEvent = nullptr; }
   if(m_paceEvent != nullptr) { m_paceEvent->release(); m_paceEvent = nullptr; }
   if(m_paceEvent2 != nullptr) { m_paceEvent2->release(); m_paceEvent2 = nullptr; }
-  if(m_presentAllocator != nullptr) { m_presentAllocator->release(); m_presentAllocator = nullptr; }
+  if(m_consumed != nullptr) { m_consumed->release(); m_consumed = nullptr; }
+  for(auto& slot : m_slots)
+  {
+    if(slot.allocator) slot.allocator->release();
+    slot = {};
+  }
   if(m_presentQueue != nullptr) { m_presentQueue->release(); m_presentQueue = nullptr; }
   if(m_timerQueue >= 0) { close(m_timerQueue); m_timerQueue = -1; }
   if(m_layer != nullptr) { m_layer->release(); m_layer = nullptr; }
@@ -175,7 +192,6 @@ void MetalFXFrameGeneration::releaseTargets()
   {
     if(m_backBuffers[i] != nullptr) { m_backBuffers[i]->release(); m_backBuffers[i] = nullptr; }
     if(m_interpolationOutputs[i] != nullptr) { m_interpolationOutputs[i]->release(); m_interpolationOutputs[i] = nullptr; }
-    if(m_copySources[i] != nullptr) { m_copySources[i]->release(); m_copySources[i] = nullptr; }
     if(m_uiOverlays[i] != nullptr) { m_uiOverlays[i]->release(); m_uiOverlays[i] = nullptr; }
   }
 }
@@ -228,6 +244,8 @@ void MetalFXFrameGeneration::resize(uint32_t width, uint32_t height)
   m_height = height;
   ensureInterpolator(width, height);
 
+  // Both convenience descriptors are autoreleased. Releasing them here
+  // can free an unrelated, subsequently reused object when the pool drains.
   auto* texDesc = MTL::TextureDescriptor::texture2DDescriptor(
     MTL::PixelFormatBGRA8Unorm, width, height, false);
   texDesc->setStorageMode(MTL::StorageModePrivate);
@@ -238,9 +256,7 @@ void MetalFXFrameGeneration::resize(uint32_t width, uint32_t height)
     m_backBuffers[i] = m_device->newTexture(texDesc);
     texDesc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
     m_interpolationOutputs[i] = m_device->newTexture(texDesc);
-    m_copySources[i] = m_device->newTexture(texDesc);
   }
-  texDesc->release();
 
   // Screen-space UI overlay matching the swapchain pixel format so ImGui's
   // swapchain pipeline binds cleanly under Metal API validation. Alpha-blended
@@ -255,7 +271,6 @@ void MetalFXFrameGeneration::resize(uint32_t width, uint32_t height)
   uiDesc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
   for(uint32_t i = 0; i < kNumBuffers; ++i)
     m_uiOverlays[i] = m_device->newTexture(uiDesc);
-  uiDesc->release();
 
   if(m_fgResidencySet != nullptr) { m_fgResidencySet->release(); m_fgResidencySet = nullptr; }
   auto* rsDesc = MTL::ResidencySetDescriptor::alloc()->init();
@@ -304,6 +319,14 @@ void MetalFXFrameGeneration::encodeBackBufferCopy(MTL4::CommandBuffer* commandBu
 {
   if(commandBuffer == nullptr || source == nullptr)
     return;
+  auto& slot = m_slots[m_bufferIndex];
+  if(slot.signal)
+  {
+    if(!m_consumed->waitUntilSignaledValue(slot.signal, std::numeric_limits<uint64_t>::max()))
+      throw std::runtime_error("MetalFX presenter slot wait failed");
+    slot.allocator->reset();
+  }
+  slot.interpolated = false;
   MTL::Texture* dest = m_backBuffers[m_bufferIndex];
   if(dest == nullptr)
     return;
@@ -336,23 +359,17 @@ void MetalFXFrameGeneration::encodeInterpolation(
     : MTL::PixelFormatDepth32Float;
   reset |= !m_interpolator || inW != m_inputWidth || inH != m_inputHeight || depthFmt != m_depthFormat;
   ensureInterpolator(inW, inH, depthFmt);
-  if(reset || !m_interpolator)
-  {
-    // The presenter consumes two images even on a cut. Supply the current
-    // frame twice until a compatible previous color exists.
-    auto* encoder = commandBuffer->computeCommandEncoder();
-    encoder->barrierAfterQueueStages(MTL::StageAll, MTL::StageBlit, MTL4::VisibilityOptionDevice);
-    encoder->copyFromTexture(m_backBuffers[m_bufferIndex], m_interpolationOutputs[m_bufferIndex]);
-    encoder->barrierAfterStages(MTL::StageBlit, MTL::StageAll, MTL4::VisibilityOptionDevice);
-    encoder->endEncoding();
-    return;
-  }
+  if(!m_interpolator) return;
   if(m_fgResidencySet != nullptr)
     commandBuffer->useResidencySet(m_fgResidencySet);
   const uint32_t current = m_bufferIndex;
   const uint32_t previous = (m_bufferIndex + kNumBuffers - 1) % kNumBuffers;
   m_interpolator->setColorTexture(m_backBuffers[current]);
-  m_interpolator->setPrevColorTexture(m_backBuffers[previous]);
+  // Even on a cut, encode the new frame so the next previous color
+  // actually matches the last encode. Skipping it leaves stale motion
+  // history in MetalFX and extrapolates across the cut.
+  m_interpolator->setShouldResetHistory(reset);
+  m_interpolator->setPrevColorTexture(m_backBuffers[reset ? current : previous]);
   m_interpolator->setDepthTexture(depth);
   m_interpolator->setMotionTexture(motion);
   m_interpolator->setOutputTexture(m_interpolationOutputs[current]);
@@ -367,14 +384,20 @@ void MetalFXFrameGeneration::encodeInterpolation(
   m_interpolator->setFarPlane(farZ);
   m_interpolator->setAspectRatio(aspect);
   m_interpolator->encodeToCommandBuffer(commandBuffer);
+  m_slots[current].interpolated = !reset;
 }
 
-void MetalFXFrameGeneration::present()
+void MetalFXFrameGeneration::present(uint64_t frame, MetalPresentTrace* trace, bool overlayWritten)
 {
   if(!m_supported)
     return;
   {
     std::unique_lock<std::mutex> lock(m_mutex);
+    auto& slot = m_slots[m_bufferIndex];
+    slot.frame = frame;
+    slot.trace = trace;
+    slot.overlayWritten = overlayWritten;
+    slot.signal = m_frameEventValue;
     m_framesInFlight++;
     m_numQueued++;
     m_paceCount++;
@@ -392,6 +415,11 @@ void MetalFXFrameGeneration::drainPendingPresents()
   std::unique_lock<std::mutex> lock(m_mutex);
   while(m_presentsPending)
     m_scheduleCV.wait(lock);
+  lock.unlock();
+  // The worker may have queued a wait for the pacing event. Keep the
+  // pacing thread alive, and the textures resident, until that wait retires.
+  if(m_frameEventValue && m_consumed)
+    m_consumed->waitUntilSignaledValue(m_frameEventValue, std::numeric_limits<uint64_t>::max());
 }
 
 void MetalFXFrameGeneration::copyTexture(MTL4::CommandBuffer* commandBuffer,
@@ -426,8 +454,7 @@ void MetalFXFrameGeneration::copyBlend(MTL4::CommandBuffer* commandBuffer,
 
 void MetalFXFrameGeneration::presentThreadFunction()
 {
-  uint64_t frameEventValue = 0;
-  uint64_t paceEventValue = 0;
+  MetalPairReadback readback;
   uint32_t bufferIndex = 0;
 
   for(;;)
@@ -442,11 +469,19 @@ void MetalFXFrameGeneration::presentThreadFunction()
       m_threadCV.wait(lock);
     if(m_numQueued < 0)
       break;
+    const PresentSlot slot = m_slots[bufferIndex];
     lock.unlock();
 
     // Drain autoreleased Metal objects each iteration (not at thread exit).
     AutoreleaseScope poolScope;
 
+    // UI is optional. Without a UI pass this slot can contain uninitialized
+    // data or content left by a previous use.
+    auto* overlay = slot.overlayWritten ? m_uiOverlays[bufferIndex] : nullptr;
+    const bool capture = slot.trace && readback.enabled();
+    // Wait once even if the first drawable is unavailable. A missing
+    // drawable must not shift the render or pacing events for later pairs.
+    m_presentQueue->wait(m_frameEvent, slot.signal);
     // Present the interpolated frame first.
     {
       CA::MetalDrawable* drawable = m_layer->nextDrawable();
@@ -458,17 +493,22 @@ void MetalFXFrameGeneration::presentThreadFunction()
       if(drawable != nullptr)
       {
         m_presentQueue->wait(reinterpret_cast<MTL::Drawable*>(drawable));
-        // Wait for the render queue to finish this frame's interpolation.
-        m_presentQueue->wait(m_frameEvent, ++frameEventValue);
         auto* cb = m_device->newCommandBuffer();
-        cb->beginCommandBuffer(m_presentAllocator);
+        cb->beginCommandBuffer(slot.allocator);
         if(m_fgResidencySet != nullptr) cb->useResidencySet(m_fgResidencySet);
         if(m_layer->residencySet() != nullptr) cb->useResidencySet(m_layer->residencySet());
-        copyBlend(cb, drawable->texture(), m_interpolationOutputs[bufferIndex], m_uiOverlays[bufferIndex]);
+        // On reset both presentations must use the exact current color.
+        auto* first = slot.interpolated ? m_interpolationOutputs[bufferIndex] : m_backBuffers[bufferIndex];
+        copyBlend(cb, drawable->texture(), first, overlay);
+        if(capture) readback.encode(m_device, cb, drawable->texture(), false);
         cb->endCommandBuffer();
         m_presentQueue->commit(&cb, 1);
-        m_presentQueue->wait(m_paceEvent, ++paceEventValue);
+        m_presentQueue->wait(m_paceEvent, 2 * slot.signal - 1);
         m_presentQueue->signalDrawable(reinterpret_cast<MTL::Drawable*>(drawable));
+        if(slot.trace)
+          slot.trace->observe(reinterpret_cast<MTL::Drawable*>(drawable), slot.frame,
+                              slot.interpolated ? MetalPresentTrace::Kind::interpolated
+                                                : MetalPresentTrace::Kind::duplicate);
         drawable->present();
         // nextDrawable() returns an autoreleased drawable; the per-iteration
         // AutoreleaseScope releases it. Do not release it manually (double release).
@@ -483,28 +523,32 @@ void MetalFXFrameGeneration::presentThreadFunction()
       {
         m_presentQueue->wait(reinterpret_cast<MTL::Drawable*>(drawable));
         auto* cb = m_device->newCommandBuffer();
-        cb->beginCommandBuffer(m_presentAllocator);
+        cb->beginCommandBuffer(slot.allocator);
         if(m_fgResidencySet != nullptr) cb->useResidencySet(m_fgResidencySet);
         if(m_layer->residencySet() != nullptr) cb->useResidencySet(m_layer->residencySet());
-        copyBlend(cb, drawable->texture(), m_backBuffers[bufferIndex], m_uiOverlays[bufferIndex]);
+        copyBlend(cb, drawable->texture(), m_backBuffers[bufferIndex], overlay);
+        if(capture) readback.encode(m_device, cb, drawable->texture(), true);
         cb->endCommandBuffer();
         m_presentQueue->commit(&cb, 1);
-        m_presentQueue->wait(m_paceEvent2, ++paceEventValue);
+        m_presentQueue->wait(m_paceEvent2, 2 * slot.signal);
         m_presentQueue->signalDrawable(reinterpret_cast<MTL::Drawable*>(drawable));
+        if(slot.trace)
+          slot.trace->observe(reinterpret_cast<MTL::Drawable*>(drawable), slot.frame,
+                              MetalPresentTrace::Kind::rendered);
         drawable->present();
         // Autoreleased drawable; released by the AutoreleaseScope (see above).
         cb->release();
       }
     }
 
+    m_presentQueue->signalEvent(m_consumed, slot.signal);
+    if(capture) readback.save(slot.frame, m_consumed, slot.signal);
     {
       std::unique_lock<std::mutex> l(m_mutex);
       m_framesInFlight--;
       m_scheduleCV.notify_one();
     }
     bufferIndex = (bufferIndex + 1) % kNumBuffers;
-    // NOTE: do not reset m_presentAllocator here; its command buffers may still be
-    // in flight. Resetting would invalidate them and stall GPU completion.
   }
 }
 
@@ -514,7 +558,9 @@ void MetalFXFrameGeneration::pacingThreadFunction()
   mach_timebase_info(&info);
   const uint64_t maxDeltaNs = 100000000;
   const uint64_t maxDelta = maxDeltaNs * info.denom / info.numer;
-  uint64_t time = mach_absolute_time();
+  const uint64_t minHalf = static_cast<uint64_t>(m_minDuration * 1e9 * info.denom / info.numer);
+  uint64_t time = 0;
+  uint64_t frame = 0;
   uint64_t paceEventValue = 0;
 
   for(;;)
@@ -530,11 +576,15 @@ void MetalFXFrameGeneration::pacingThreadFunction()
     lock.unlock();
 
     AutoreleaseScope poolScope;
+    // CPU submission can lead the GPU by several frames. Starting a timer
+    // at submit would let both gates expire before the images are ready.
+    if(!m_frameEvent->waitUntilSignaledValue(++frame, std::numeric_limits<uint64_t>::max()))
+      std::fprintf(stderr, "[MetalFX] frame pacing wait failed\n");
     const uint64_t prevTime = time;
     time = mach_absolute_time();
     m_paceEvent->setSignaledValue(++paceEventValue);
-    const uint64_t delta = std::min(time - prevTime, maxDelta);
-    const uint64_t timeStamp = time + ((delta * 31) >> 6); // ~48% of frame interval
+    const uint64_t delta = prevTime ? std::min(time - prevTime, maxDelta) : 0;
+    const uint64_t timeStamp = time + std::max(minHalf, (delta * 31) >> 6);
 
     struct kevent64_s timerEvent, eventOut;
     struct timespec timeout = {0, static_cast<long>(maxDeltaNs)};

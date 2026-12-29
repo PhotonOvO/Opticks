@@ -725,6 +725,27 @@ using namespace frame_detail;
 		}
 	}
 
+	bool CullingStreams::readCullingStats(rhi::SubmissionToken token, shaderio::GPUCullStats& output) const
+	{
+		const auto& submissions = m_frames.m_frameSlotSubmissions;
+		auto& queue = m_runtime.frameScheduler.queue();
+		if (!token.isValid() || token.queue != queue.identity() || !queue.isComplete(token))
+			return false;
+		const auto slot = std::find(submissions.begin(), submissions.end(), token);
+		if (slot == submissions.end()) return false;
+		const auto index = static_cast<uint32_t>(slot - submissions.begin());
+		if (index >= m_frames.m_perFrame.frameUserData.size()) return false;
+		const auto buffer = m_frames.m_perFrame.frameUserData[index].visibility.statsStaging;
+		if (buffer.isNull()) return false;
+		auto& device = m_runtime.device();
+		const auto range = device.mapBufferRange(buffer, {.size=sizeof(output), .mode=rhi::BufferMapMode::read,
+		                                                .invalidateBeforeRead=true});
+		if (!range.succeeded()) return false;
+		std::memcpy(&output, range.value.data, sizeof(output));
+		device.unmapBuffer(buffer);
+		return output.totalCount <= getGPUCullingObjectCount(index) && output.visibleCount <= output.totalCount;
+	}
+
 	void CullingStreams::cacheGPUCullingStats(const FrameContext& frame, bool readOverlayObjects)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.Device.CacheGPUCullingStats");
@@ -1027,7 +1048,10 @@ using namespace frame_detail;
 	                                                                   uint32_t objectCount) const
 	{
 		shaderio::GPUCullingUniforms uniforms{};
-		const rhi::Extent2D screenExtent = m_peerTargets.m_swapchainDependent.sceneTargets.displayExtent;
+		// Hi-Z addresses are in depth texels, even when the output is upscaled.
+		// LOD error remains in display pixels and must not follow a scale change.
+		const auto& targets = m_peerTargets.m_swapchainDependent.sceneTargets;
+		const rhi::Extent2D screenExtent = targets.renderExtent;
 		const rhi::Extent2D pyramidExtent = m_peerTargets.m_swapchainDependent.sceneTargets.depthPyramidExtent;
 		const uint32_t mipCount =
 			std::min<uint32_t>(m_peerTargets.m_swapchainDependent.sceneTargets.depthPyramidMipCount,
@@ -1069,7 +1093,8 @@ using namespace frame_detail;
 			uniforms.frustumPlanes[planeIndex] = frustumPlanes[planeIndex];
 		}
 		uniforms.cameraRight = glm::vec4(glm::normalize(glm::vec3(inverseView[0])), 0.0f);
-		uniforms.cameraUp = glm::vec4(glm::normalize(glm::vec3(inverseView[1])), 0.0f);
+		uniforms.cameraUp = glm::vec4(glm::normalize(glm::vec3(inverseView[1])),
+		                              static_cast<float>(targets.displayExtent.height));
 		uniforms.screenSizeAndPyramidSize =
 			glm::vec4(static_cast<float>(screenExtent.width),
 			          static_cast<float>(screenExtent.height),

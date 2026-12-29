@@ -433,7 +433,8 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
     const bool useMeshletCulling = gpuCullingUniforms.cullingControls.z > 0.5;
-    if(useMeshletCulling && meshlets[objectIndex].objectIndex == 0xffffffffu)
+    if(gpuCullObjects[objectIndex].indexCount == 0u ||
+       (useMeshletCulling && meshlets[objectIndex].objectIndex == 0xffffffffu))
     {
         // Removed meshlet entries remain in the dense draw-address space until
         // a topology rebuild. Clear their raw command before any classification
@@ -566,7 +567,7 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         for(uint level = 0u; level < objectData.lodLevelCount; ++level)
         {
             const float projectedError = objectData.lodLevels[level].geometricError
-                * 0.5 * gpuCullingUniforms.screenSizeAndPyramidSize.y * projScaleY / lodDistance;
+                * 0.5 * gpuCullingUniforms.cameraUp.w * projScaleY / lodDistance; // display height
             float budget=gpuCullingUniforms.cameraRight.w;
             float limit=gpuCullingUniforms.cameraPositionAndMeshletInfo.w;
             if(projectedError <= (budget>0 ? budget : kLodPixelErrorThreshold) &&

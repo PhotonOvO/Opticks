@@ -7,7 +7,7 @@
 
 #define NOMINMAX
 #include <Windows.h>
-#include <d3d12.h>
+#include "D3D12Descriptors.h"
 
 #include <algorithm>
 #include <array>
@@ -188,7 +188,7 @@ void D3D12RenderEncoder::bindVertexBuffers(
       "D3D12 vertex-buffer bind received an invalid buffer");
     if(m_owner != nullptr) m_owner->trackBuffer(bindings[index].buffer);
     const uint64_t offset = bindings[index].offset;
-    const uint64_t size = resource->GetDesc().Width;
+    const uint64_t size = descriptors::resource(resource).Width;
     const uint32_t stride = m_device->vertexStride(m_pipeline, firstBinding + index);
     if(offset >= size || stride == 0)
       throw std::runtime_error("D3D12 vertex-buffer view is invalid");
@@ -206,7 +206,7 @@ void D3D12RenderEncoder::bindIndexBuffer(BufferHandle buffer, uint64_t offset, I
   auto* resource = requireResource(m_device->resolveBuffer(buffer),
                                    "D3D12RenderEncoder::bindIndexBuffer received an invalid buffer");
   if(m_owner != nullptr) m_owner->trackBuffer(buffer);
-  const uint64_t resourceSize = resource->GetDesc().Width;
+  const uint64_t resourceSize = descriptors::resource(resource).Width;
   if(offset >= resourceSize)
     throw std::runtime_error("D3D12RenderEncoder::bindIndexBuffer offset exceeds the buffer");
 
@@ -467,7 +467,7 @@ void D3D12ComputeEncoder::copyBufferToTexture(const BufferTextureCopyDesc& desc)
       "D3D12ComputeEncoder::copyBufferToTexture has no command-buffer owner");
 
   auto* device = static_cast<ID3D12Device*>(m_device->getD3D12Device());
-  const D3D12_RESOURCE_DESC textureDesc = texture->GetDesc();
+  const D3D12_RESOURCE_DESC textureDesc = descriptors::resource(texture);
   if(desc.aspect != TextureAspect::color)
     throw std::runtime_error(
       "D3D12ComputeEncoder::copyBufferToTexture only supports color subresources");
@@ -641,7 +641,7 @@ void D3D12ComputeEncoder::copyTextureToBuffer(const BufferTextureCopyDesc& desc)
     m_owner->trackTexture(desc.texture);
     m_owner->trackBuffer(desc.buffer);
   }
-  const D3D12_RESOURCE_DESC textureDesc = texture->GetDesc();
+  const D3D12_RESOURCE_DESC textureDesc = descriptors::resource(texture);
   const UINT subresource = subresourceIndex(textureDesc, desc.mipLevel, desc.baseArrayLayer);
 
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
@@ -687,8 +687,8 @@ void D3D12ComputeEncoder::blitTexture(const TextureBlitDesc& desc)
     m_owner->trackTexture(desc.dstTexture);
   }
 
-  const D3D12_RESOURCE_DESC sourceDesc = source->GetDesc();
-  const D3D12_RESOURCE_DESC destinationDesc = destination->GetDesc();
+  const D3D12_RESOURCE_DESC sourceDesc = descriptors::resource(source);
+  const D3D12_RESOURCE_DESC destinationDesc = descriptors::resource(destination);
   if(sourceDesc.Format != destinationDesc.Format ||
      sourceDesc.SampleDesc.Count != destinationDesc.SampleDesc.Count)
     throw std::runtime_error(
@@ -1379,7 +1379,7 @@ void D3D12CommandBuffer::clearColorTexture(TextureHandle texture,
     throw std::runtime_error(
       "D3D12CommandBuffer::clearColorTexture requires a matching render-target view");
 
-  const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+  const D3D12_RESOURCE_DESC desc = descriptors::resource(resource);
   const uint32_t levelCount = range.levelCount == 0 ? desc.MipLevels : range.levelCount;
   const uint32_t layerCount = range.layerCount == 0
     ? (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : desc.DepthOrArraySize)

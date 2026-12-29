@@ -46,6 +46,7 @@ public:
   CapabilityReport queryCapabilities() const override;
   bool supports(CapabilityTier tier) const override;
   const MemoryProperties& getPhysicalMemoryProperties() const override;
+  uint64_t currentAllocatedBytes() const noexcept override;
 
   Queue* getQueue(QueueClass queueClass) override;
   std::unique_ptr<CommandAllocator> createCommandAllocator(QueueClass queueClass) override;
@@ -61,6 +62,9 @@ public:
   void destroyTextureView(TextureViewHandle handle) override;
   TextureHandle createTexture(const TextureDesc& desc) override;
   void destroyTexture(TextureHandle handle) override;
+  bool supportsSparseRGBA8() const override;
+  TextureHandle createSparseTexture(const TextureDesc&, uint32_t physicalTiles) override;
+  bool updateSparseTexture(TextureHandle, std::span<const SparseTextureMapping>) override;
 
   BufferHandle createBuffer(const BufferDesc& desc) override;
   void destroyBuffer(BufferHandle handle) override;
@@ -133,6 +137,7 @@ private:
   enum class RetirementKind : uint8_t
   {
     generic,
+    allocation,
     pipeline,
   };
 
@@ -172,7 +177,6 @@ private:
 
   std::unique_ptr<MetalResourceTable> m_resources;
   std::array<std::unique_ptr<MetalQueue>, 3> m_queues;
-  uint32_t m_queueGeneration{1};
   std::vector<NativeRetirement> m_retirements;
 
   PhysicalDeviceInfo m_physicalDeviceInfo{};

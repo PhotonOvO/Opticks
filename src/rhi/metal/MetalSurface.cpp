@@ -6,6 +6,8 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -52,6 +54,14 @@ void MetalSurface::init(MTL::Device* device, const WindowHandle& window)
   m_window = sdlWindow;
   m_metalView = metalView;
   updateDrawableSize();
+  if(m_trace)
+  {
+    // Measured playback runs on the main thread without an AppKit run
+    // loop between view creation and the first present. Commit SDL's
+    // layer attachment before the worker requests a drawable.
+    auto transaction = objc_getClass("CATransaction");
+    reinterpret_cast<void (*)(Class, SEL)>(objc_msgSend)(transaction, sel_registerName("flush"));
+  }
 }
 
 void MetalSurface::deinit()

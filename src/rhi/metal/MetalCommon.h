@@ -17,10 +17,22 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
 namespace demo::rhi::metal {
+
+// Adopt a +1 object from new/alloc. std::unique_ptr skips the deleter for
+// empty or transferred handles, including after release() to a native pool.
+struct MetalRelease
+{
+  template<class T>
+  void operator()(T* object) const noexcept { object->release(); }
+};
+
+template<class T>
+using MetalUniquePtr = std::unique_ptr<T, MetalRelease>;
 
 inline NS::String* nsString(const char* value)
 {

@@ -22,9 +22,9 @@ inline constexpr Resource signals[]={
 using SignalTexture = FilterRt::Texture;
 inline constexpr const char* filterName="REBLUR_DIFFUSE_SPECULAR";
 #ifdef DEMO_FRONTIER_METAL_HYBRID
-inline constexpr uint32_t numUavs=18;
+inline constexpr uint32_t numUavs=19;
 #else
-inline constexpr uint32_t numUavs=17;
+inline constexpr uint32_t numUavs=18;
 #endif
 #else
 struct SignalTexture {
@@ -32,7 +32,7 @@ struct SignalTexture {
     rhi::TextureViewHandle view{};
 };
 inline constexpr const char* filterName="MetalTemporalBilateral";
-inline constexpr uint32_t numUavs=19;
+inline constexpr uint32_t numUavs=20;
 #endif
 
 struct Constants {
@@ -49,7 +49,17 @@ struct FrameSlot {
  QueryPoolHandle timings{},graphTimings{};
  BufferHandle readback{};
  SubmissionToken token{};
- uint64_t frame{};
+ uint64_t frame{},graphFrame{},budgetVersion{},allocatedBytes{};
+ uint32_t pressure{},sampleLimit{};
+ float resolution{1};
+ bool staticCoverage{};
+};
+
+struct HybridKernels {
+    enum Index : unsigned { common, wave, rays, temporal, spatial, validate, count };
+    std::array<rhi::PipelineHandle,count> handles{};
+    bool singleEntry{true};
+    rhi::PipelineHandle select(unsigned stage) const;
 };
 
 // Borrowed only during synchronous recording. The feature owns the view and frame slots.
@@ -58,7 +68,7 @@ struct StageBindings {
     const rhi::Device::DenoiseInputs& guides;
     const FrameSlot& slot;
     const Constants& constants;
-    rhi::PipelineHandle pipeline;
+    const HybridKernels& kernels;
     rhi::Extent2D size,output;
     bool initialized;
     const std::array<SignalTexture,12>& images;

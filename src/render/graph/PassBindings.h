@@ -163,6 +163,8 @@ namespace demo
 		rhi::PipelineHandle alphaTestMDIPipeline{};
 #ifdef DEMO_FRONTIER_VB2
         rhi::Device* visibilityDevice{};
+        rhi::Device* hardwareSurfaceDevice{};
+        bool stableRaster{};
         uint32_t maxTrianglesPerCommand{};
         rhi::ArgumentLayoutHandle materialLayout{};
         std::array<rhi::TextureFormat,3> colors{};

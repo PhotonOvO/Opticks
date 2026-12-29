@@ -480,7 +480,7 @@ namespace demo
 			}
 			std::memcpy(slice.cpuPtr, source.data(), source.size_bytes());
 		};
-#if defined(__APPLE__) || defined(__ANDROID__) || defined(ANDROID)
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(ANDROID) || !defined(__cpp_lib_parallel_algorithm)
 		std::for_each(indices.begin(), indices.end(), copySlice);
 #else
 		std::for_each(std::execution::par, indices.begin(), indices.end(), copySlice);

@@ -330,6 +330,13 @@ MetalPipelineBindingLayout buildMetalPipelineBindingLayout(
     std::vector<ArgumentBinding> arguments = layout->bindings;
     std::sort(arguments.begin(), arguments.end(),
               [](const auto& lhs, const auto& rhs) { return lhs.binding < rhs.binding; });
+    // Slang lowers the entire material ParameterBlock to one pointer,
+    // including the feedback UAV after its texture array and sampler.
+    // Buffers in other tables (draw data, visibility) stay at root level.
+    const bool materialBlock = useNestedResourceArgumentBuffer &&
+      std::any_of(arguments.begin(), arguments.end(), [](const auto& item) {
+        return item.bindless && item.type == ArgumentType::sampledTexture;
+      });
     for(const ArgumentBinding& binding : arguments)
     {
       MetalArgumentPlacement placement{
@@ -343,8 +350,17 @@ MetalPipelineBindingLayout buildMetalPipelineBindingLayout(
       };
       switch(binding.type)
       {
-      case ArgumentType::uniformBuffer:
       case ArgumentType::storageBuffer:
+        if(materialBlock && !binding.dynamicOffset)
+        {
+          if(result.nestedArgumentBufferIndex == kInvalidMetalBinding)
+            result.nestedArgumentBufferIndex = result.bufferCount++;
+          placement.nestedArgumentIndex = nestedArgumentCount;
+          nestedArgumentCount += binding.arrayCount;
+          break;
+        }
+        [[fallthrough]];
+      case ArgumentType::uniformBuffer:
         placement.bufferIndex = result.bufferCount;
         result.bufferCount += binding.arrayCount;
         break;

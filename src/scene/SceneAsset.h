@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MaterialLayers.h"
+
 
 #include "../core/ImmutableByteBuffer.h"
 #include "SceneCamera.h"
@@ -109,6 +111,7 @@ struct SceneMaterial {
   float     occlusionStrength = 1.0f;
   glm::vec3 specularFactor{1.0f};
   float transmissionFactor{0.0f};
+  MaterialLayers layers{};
   glm::vec3 emissiveFactor = glm::vec3(0.0f);
   int32_t   _padding = 0;
 
@@ -256,6 +259,15 @@ struct SceneAsset {
   [[nodiscard]] size_t totalTextureBytes() const { return texturePayload.size(); }
 };
 
+// Mesh-local byte intervals. A cold bulk upload and an incremental page
+// upload must both target the same shared vertex/index arenas.
+struct GeometryPageRange {
+  uint32_t page{};
+  uint32_t offset{};
+  uint32_t bytes{};
+  bool indices{};
+};
+
 // Input for MeshPool that is already interleaved (zero-copy upload path)
 struct SceneMeshData {
   std::span<const uint8_t> interleavedVertexData;  // 48-byte stride
@@ -267,6 +279,7 @@ struct SceneMeshData {
   std::span<const uint32_t> derivedIndices;
   glm::mat4                transform = glm::mat4(1.0f);
   int32_t                  materialIndex = -1;
+  std::span<const GeometryPageRange> pageRanges;
 };
 
 }  // namespace demo

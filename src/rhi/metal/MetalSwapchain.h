@@ -53,6 +53,7 @@ public:
   [[nodiscard]] bool frameGenerationActive() const override;
   [[nodiscard]] TextureHandle frameGenerationUiOverlayTexture() const override;
   [[nodiscard]] TextureViewHandle frameGenerationUiOverlayView() const override;
+  void markFrameGenerationUiOverlayWritten() override { m_overlayWritten = true; }
 
 private:
   struct ImageResource
@@ -85,9 +86,11 @@ private:
   bool m_hasAcquiredImage{false};
   bool m_presentEncoded{false};
   bool m_needsRebuild{true};
+  uint64_t m_presentNumber{};
   MetalFXFrameGeneration m_frameGen{};
   bool m_frameGenEnabled{false};
   bool m_frameGenReady{false};
+  bool m_overlayWritten{};
   FrameGenerationDesc m_fgInputs{};
   TextureHandle m_fgUiOverlayHandles[3]{};
   TextureViewHandle m_fgUiOverlayViews[3]{};

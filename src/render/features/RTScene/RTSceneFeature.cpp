@@ -36,6 +36,16 @@ namespace demo
         lastUpdate = {lastUpdate.revision + 1, refits.size() * device.getRTInstanceStride(),
 		              asManager.scratchBytes(), 0, 0, refits.empty() ? 0u : 1u};
         for (const auto& change : refits) lastUpdate.blasRefits += change.verticesChanged;
+        // A moved emitter or an edited emission factor changes the direct
+        // proposal distribution even for receivers outside the swept box.
+        const auto& instances=geometryMaterialDB.getCpuInstanceShading();
+        for(const auto& row:shading){
+            const auto& emission=instances.at(row.instance).emissive;
+            if(row.emissive || (row.transform && (emission.r>0 || emission.g>0 || emission.b>0))){
+                lastUpdate.emitterChanged=true;
+                break;
+            }
+        }
 		return nullptr;
 	}
 }

@@ -294,15 +294,22 @@ fragment SurfaceOutput tvbResolve(float4 position [[position]],
     if (sum < 0) n = -n;
     float4 mr = 1;
     if (t.z >= 0) mr = materials.maps[t.z].sample(materials.materialSampler,st,grad);
-    float2 material = draw.workflow != 0 ? float2(0,saturate(1-draw.factors.y*mr.a))
+    float2 material = ((draw.workflow & 0x200000) != 0 || (draw.workflow & 0x7fffff)==1) ? float2(0,saturate(1-draw.factors.y*mr.a))
                                          : saturate(draw.factors.xy*mr.bg);
     // Match surfaceAux in material_surface.h for Frontier's signed FP16 MRT.
     float aux = draw.emissive.w;
-    if (draw.workflow >= 0x200000 && aux == 0) {
+    if ((draw.workflow & 0x1000000) != 0) aux = -8.f;
+    else if ((draw.workflow & 0x700000) == 0x100000)
+        aux = -float(as_type<half>(ushort(0x5c00u + (uint(draw.workflow)&4095u))));
+    else if ((draw.workflow & 0x200000) != 0 && aux == 0) {
         uint tag = uint(draw.workflow);
         float3 f = float3(tag & 127u, (tag >> 7) & 127u, (tag >> 14) & 127u) / 127.0f;
-        uint3 q = uint3(round(sqrt(saturate(mr.rgb*f*f))*float3(31,31,15)));
-        aux = -float(as_type<half>(ushort(1024u + q.r + (q.g << 5) + (q.b << 10))));
+        float3 root = sqrt(saturate(mr.rgb*f*f));
+        uint3 q = uint3(round(root*float3(31,31,15)));
+        uint code = root.r == root.g && root.g == root.b
+            ? 0x4c00u + uint(round(root.r * 4095.f))
+            : 1024u + q.r + (q.g << 5) + (q.b << 10);
+        aux = -float(as_type<half>(ushort(code)));
     }
     float ao = 1;
     if (t.w >= 0) ao = mix(1.0f,materials.maps[t.w].sample(materials.materialSampler,st,grad).r,draw.factors.w);

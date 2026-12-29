@@ -1,3 +1,4 @@
+#include "../diagnostics/FrontierTimeline.h"
 #include "../renderer/IRenderer.h"
 #include "FrameOperations.h"
 #include "../gpu_scene/SceneUploadMath.h"
@@ -135,6 +136,9 @@ namespace demo
         // The frame scheduler has retired this slot. Collect its old queries
         // before resetting them. Measure the graphics queue through composite,
         // post-processing and UI, including waits on async visibility.
+        m_submission.m_runtime.frameScheduler.setSceneProducer(params.sceneProducer);
+        frontier_trace::graph(m_submission.getFrameNumber(),currentFrameIndex);
+        frontier_trace::Span timeline("graph",frame.commandBuffer);
         rhi::QueryPoolHandle graphTimer{};
         if(m_policy.externalRayLighting && m_policy.graphTimer){
             graphTimer=m_policy.graphTimer(currentFrameIndex);
@@ -525,7 +529,8 @@ namespace demo
 			const rhi::Extent2D temporalExtent = m_sceneTargets.getSceneExtent();
 			if (m_policy.introSchedule.mode != IntroMode::Reference
 				&& gpuParams.debugOptions.enablePostProcessing
-				&& (gpuParams.debugOptions.enableTAA || gpuParams.debugOptions.frontierUpscale || m_reconstructionFeature.history.frame.metalFxTemporalActive)
+				&& (gpuParams.debugOptions.enableTAA || gpuParams.debugOptions.frontierNativeAA ||
+                    gpuParams.debugOptions.frontierUpscale || m_reconstructionFeature.history.frame.metalFxTemporalActive)
 				&& temporalExtent.width > 0u && temporalExtent.height > 0u)
 			{
 				// A graph switch starts an independent accumulation sequence. The
@@ -539,7 +544,7 @@ namespace demo
 				const glm::vec2 jitterNdc = glm::vec2(jitter.x / static_cast<float>(temporalExtent.width),
 				                                      jitter.y / static_cast<float>(temporalExtent.height));
 				m_reconstructionFeature.history.frame.currentTAAJitterUv = jitterNdc * 0.5f;
-                if (gpuParams.debugOptions.frontierUpscale) {
+                if (debug.frontierUpscale || debug.frontierNativeAA) {
                     gpuParams.debugOptions.frontierJitterX = -jitter.x * .5f;
                     gpuParams.debugOptions.frontierJitterY = jitter.y * .5f;
                 }
@@ -752,7 +757,8 @@ namespace demo
 		// GPU-driven per-slot mapped write, descriptor update, and indexed pass binding here.
 		m_peerScene.preparePersistentDrawData();
 		m_peerScene.uploadPersistentDrawData(frameIndex);
-		m_peerLighting.updateSceneLights(m_peerGi, life, params, frameIndex);
+		// Keep the unjittered camera, but use the same cluster selection as the culling pass.
+		m_peerLighting.updateSceneLights(m_peerGi, life, params, frameIndex, gpuParams.debugOptions.enableClusteredLighting);
 		m_data.m_runtimeStats.visibilityDiagnostics.currentGPUCullingObjectCount =
 			m_streams.getGPUCullingObjectCount(frameIndex);
 		m_data.m_runtimeStats.visibilityDiagnostics.previousGPUCullingObjectCount =

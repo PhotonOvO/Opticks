@@ -1,7 +1,9 @@
 #include "D3D12Pipelines.h"
 
-#include "json.hpp"
+#include "BlenderShaderArchive.h"
+#if defined(_WIN32)
 #include <windows.h>
+#endif
 #include <optional>
 
 #include <algorithm>
@@ -136,7 +138,19 @@ const char* slangStageName(ShaderStage stage)
 
 std::string quote(const std::filesystem::path& path)
 {
+#if defined(_WIN32)
   return '"' + path.string() + '"';
+#else
+  // The offline packer can run on the build host. Quote shell metacharacters
+  // in project paths, including spaces and single quotes.
+  std::string text = "'";
+  for(char c : path.string())
+  {
+    if(c == '\'') text += "'\\''";
+    else text += c;
+  }
+  return text + "'";
+#endif
 }
 
 std::string specializationArguments(const ShaderEntry& stage)
@@ -160,33 +174,32 @@ std::string specializationArguments(const ShaderEntry& stage)
   return result.str();
 }
 
-void runSlang(const std::string& command, const std::filesystem::path& logPath)
+void runCompiler(const std::string& command, const std::filesystem::path& logPath, const char* compiler)
 {
+#if defined(_WIN32)
   const std::string redirected =
     "cmd.exe /D /S /C \"" + command + " > " + quote(logPath) + " 2>&1\"";
+#else
+  const std::string redirected = command + " > " + quote(logPath) + " 2>&1";
+#endif
   const int result = std::system(redirected.c_str());
   if(result == 0)
     return;
 
   std::string log = readText(logPath);
   if(log.empty())
-    log = "slangc returned " + std::to_string(result);
-  throw std::runtime_error("DXIL compilation failed:\n" + log + "\nCommand: " + command);
+    log = std::string(compiler) + " returned " + std::to_string(result);
+  throw std::runtime_error(std::string(compiler) + " DXIL compilation failed:\n" + log + "\nCommand: " + command);
 }
 
+void runSlang(const std::string& command, const std::filesystem::path& logPath)
+{
+  runCompiler(command, logPath, "slangc");
+}
 
 void runDxc(const std::string& command, const std::filesystem::path& logPath)
 {
-  const std::string redirected =
-    "cmd.exe /D /S /C \"" + command + " > " + quote(logPath) + " 2>&1\"";
-  const int result = std::system(redirected.c_str());
-  if(result == 0)
-    return;
-
-  std::string log = readText(logPath);
-  if(log.empty())
-    log = "dxc returned " + std::to_string(result);
-  throw std::runtime_error("DXC DXIL compilation failed:\n" + log + "\nCommand: " + command);
+  runCompiler(command, logPath, "dxc");
 }
 
 Json loadJson(const std::filesystem::path& path)
@@ -369,9 +382,9 @@ static D3D12CompiledShader compileLocal(const ShaderEntry& stage, std::span<cons
   const std::filesystem::path cacheDirectory =
     std::filesystem::path(DEMO_SHADER_AUTOGEN_DIR) / "_dxil_cache";
   std::filesystem::create_directories(cacheDirectory);
-  const bool optimizeVisibility = source.filename() == "shader.frontier_vb.slang" ||
-                                  source.filename() == "shader.frontier_hybrid.slang";
-  const std::string stem = source.filename().string() + (optimizeVisibility ? ".O2." : ".") +
+  const bool hybridTransport = source.filename() == "shader.frontier_hybrid.slang";
+  const bool optimizeVisibility = source.filename() == "shader.frontier_vb.slang" || hybridTransport;
+  const std::string stem = source.filename().string() + (hybridTransport ? ".O2.precise." : optimizeVisibility ? ".O2." : ".") +
                            (stage.entryPoint.empty() ? std::string{"main"} : std::string{stage.entryPoint}) +
                            "." + keyText.str();
   const std::filesystem::path dxilPath = cacheDirectory / (stem + ".dxil");
@@ -393,7 +406,7 @@ static D3D12CompiledShader compileLocal(const ShaderEntry& stage, std::span<cons
     const std::string common =
       quote(std::filesystem::path(DEMO_SLANGC_PATH)) + " " + quote(source) +
       " -lang slang -matrix-layout-column-major " +
-      (optimizeVisibility ? "-O2" : "-O0") + " -g1 -entry " + entry +
+      (hybridTransport ? "-O2 -fp-mode precise" : optimizeVisibility ? "-O2" : "-O0") + " -g1 -entry " + entry +
       " -stage " + slangStageName(stage.stage) +
       " -I " + quote(std::filesystem::path(DEMO_SHADER_SOURCE_DIR).parent_path()) +
 #ifdef MGIP_NRD_SHADERS
@@ -456,6 +469,10 @@ void buildBlenderShaders(const std::filesystem::path& list, const std::filesyste
   std::string name, kind, entry;
   while(file >> name >> kind >> entry)
   {
+    if(std::filesystem::path(name).filename() != name ||
+       (kind != "vertex" && kind != "fragment" && kind != "compute") ||
+       entry.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+      throw std::runtime_error("Invalid Blender shader variant");
     if(!hybrid && name == "shader.frontier_hybrid.slang") continue;
     const auto bytes = readBytes(std::filesystem::path(DEMO_SHADER_AUTOGEN_DIR) / (name + ".spv"));
     ShaderEntry stage{};
@@ -477,13 +494,10 @@ void buildBlenderShaders(const std::filesystem::path& list, const std::filesyste
     }
   }
   if(!file.eof() || package.empty()) throw std::runtime_error("Invalid Blender shader list");
-  const auto data = Json::to_cbor(package);
-  std::ofstream out(output, std::ios::binary);
-  out.exceptions(std::ios::badbit | std::ios::failbit);
-  out.write(reinterpret_cast<const char*>(data.data()), data.size());
-  out.close();
+  writeBlenderPackage(output, package);
 }
 
+#if defined(_WIN32)
 static std::optional<Json> loadBlenderShaders()
 {
   static const int anchor = 0;
@@ -499,7 +513,7 @@ static std::optional<Json> loadBlenderShaders()
   if(library.extension() != L".dll") return std::nullopt;
   const auto archive = library.parent_path() / "MGIPShaders.cbor";
   if(!std::filesystem::is_regular_file(archive)) return std::nullopt;
-  return Json::from_cbor(readBytes(archive));
+  return readBlenderPackage(archive);
 }
 
 D3D12CompiledShader compileShaderToDxil(const ShaderEntry& stage, std::span<const uint8_t> bytes)
@@ -517,5 +531,6 @@ D3D12CompiledShader compileShaderToDxil(const ShaderEntry& stage, std::span<cons
   shader.sourcePath = record.at("name").get<std::string>();
   return shader;
 }
+#endif
 
 }  // namespace demo::rhi::d3d12

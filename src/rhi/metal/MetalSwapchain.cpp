@@ -55,6 +55,8 @@ void MetalSwapchain::deinit()
   destroyImageResources();
   unregisterFgUiOverlays();
   m_frameGen.shutdown();
+  if(auto* trace = m_surface->presentationTrace()) trace->drain();
+  m_presentNumber = 0;
   m_frameGenReady = false;
   m_images.clear();
   m_device = nullptr;
@@ -161,6 +163,7 @@ void MetalSwapchain::setFrameGenerationEnabled(bool enabled)
 
 void MetalSwapchain::setFrameGenerationInputs(const FrameGenerationDesc& desc)
 {
+  m_overlayWritten = false;
   m_fgInputs = desc;
 }
 
@@ -361,7 +364,7 @@ PresentResult MetalSwapchain::present()
     // dual presentation.
     m_queue->nativeQueue()->signalEvent(m_frameGen.frameEvent(),
                                         m_frameGen.advanceFrameSignal());
-    m_frameGen.present();
+    m_frameGen.present(m_presentNumber++, m_surface->presentationTrace(), m_overlayWritten);
     m_hasAcquiredImage = false;
     m_presentEncoded = false;
     m_frameImageIndex = (m_frameImageIndex + 1u) % m_maxFramesInFlight;
@@ -376,7 +379,11 @@ PresentResult MetalSwapchain::present()
   image.presentSubmission = m_queue->lastSubmittedToken();
   require(image.presentSubmission.isValid(),
           "MetalSwapchain::present requires a submitted frame");
-  reinterpret_cast<MTL::Drawable*>(m_currentDrawable)->present();
+  auto* drawable = reinterpret_cast<MTL::Drawable*>(m_currentDrawable);
+  if(auto* trace = m_surface->presentationTrace())
+    trace->observe(drawable, m_presentNumber, MetalPresentTrace::Kind::rendered);
+  ++m_presentNumber;
+  drawable->present();
   image.pendingDrawable = m_currentDrawable;
   m_currentDrawable = nullptr;
   m_hasAcquiredImage = false;

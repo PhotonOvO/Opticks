@@ -13,12 +13,14 @@ using K = Kind;
 constexpr const char* pipelines[]{"Mobile","Frontier","HMobile"};
 constexpr RendererType types[]{RendererType::mobile,RendererType::frontier,RendererType::hmobile};
 constexpr const char* frontierModes[]{"DiagnosticRaster","PathTracing","HybridRT"};
+constexpr const char* vtModes[]{"Auto","Atlas","Sparse"};
+constexpr const char* shiftModes[]{"Replay","Reconnect","Hybrid"};
 constexpr const char* reuseModes[]{"Off","GI","PT"};
-constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal","ReflectionMotion"};
+constexpr const char* rayViews[]{"Beauty","DirectDiffuse","DirectSpecular","IndirectDiffuse","IndirectSpecular","Visibility","SelectedLight","Reservoir","DiffuseHit","SpecularHit","Roughness","Motion","FilteredDiffuse","FilteredSpecular","Noisy","Normal","ReflectionMotion","Depth","Albedo","Metallic","Emission","Transmission","F0","Layers","Interface","CacheMean","CacheStats","CacheKey","CacheGrid","CacheDirections","ReservoirTest","GuideStats","GuideGrid","GuideDirection","GuideTest","TransmittedDirect","OpaqueDirect","RawMean"};
+constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission","Transmission","F0","TransportTest","Layers","Interface","Boundary","Refracted","Transmittance","ExitRay"};
 // Identical public channels for raster + HybridRT, independent of visibility backend.
 constexpr const char* frontierOutputs[]{"Beauty","Direct","IndirectDiffuse","IndirectSpecular","Emission",
                                         "Albedo","Normal","Roughness","Metallic","ViewDepth","Raw","Sun","Local","Motion","Transmission","F0"};
-constexpr const char* outputs[]{"Beauty","Albedo","Normal","Depth","Roughness","Metallic","Emission"};
 constexpr const char* views[]{"Shaded","Albedo","Normal","View depth","Roughness","Metallic","Occlusion","Cluster heatmap","Velocity","Probes","DDGI Irradiance","DDGI Visibility","DDGI Cascades"};
 constexpr const char* probeCascades[]{"Near","Far","Both","Outer","All"};
 constexpr const char* tonemappers[]{"ACES","AgX","HdrLut"};
@@ -26,7 +28,7 @@ constexpr FeatureParameter entries[]{
   {P::pipeline,"pipeline","Pipeline","Renderer",K::choice,0,0,2,"","",pipelines},
   {P::scale,"scale","Render scale","Renderer",K::scalar,1,0.25f,1},
   {P::frustum,"frustum","Frustum culling","Visibility",K::toggle,0,0,1},
-  {P::occlusion,"occlusion","Occlusion culling","Visibility",K::toggle,0,0,1,"Mobile"},
+  {P::occlusion,"occlusion","Occlusion culling","Visibility",K::toggle,0,0,1},
   {P::clustered,"clustered","Clustered lighting","Lighting",K::toggle,1,0,1,"Frontier"},
   {P::atlas,"atlas","Shadow atlas","Lighting",K::toggle,0,0,1,"Frontier"},
   {P::shadow,"shadow","Shadow strength","Lighting",K::scalar,1,0,1},
@@ -55,7 +57,7 @@ constexpr FeatureParameter entries[]{
   {P::bounces,"pt_bounces","Bounces","Renderer",K::scalar,4,1,12,"Frontier"},
   {P::seed,"pt_seed","Seed","Renderer",K::scalar,0,0,16777215,"Frontier"},
   {P::block,"pt_block","Samples per dispatch","Renderer",K::scalar,4,1,32,"Frontier"},
-  {P::aov,"pt_aov","Reference output","Renderer",K::choice,0,0,6,"Frontier","",outputs},
+  {P::aov,"pt_aov","Reference output","Renderer",K::choice,0,0,15,"Frontier","",outputs},
   {P::sky,"pt_sky","HDR environment intensity","Lighting",K::scalar,0,0,100},
   {P::skyYaw,"pt_sky_yaw","Environment yaw (degrees)","Lighting",K::scalar,0,-180,180,"Frontier"},
   {P::restir,"rt_restir","ReSTIR DI","Lighting",K::toggle,1,0,1,"Frontier"},
@@ -64,7 +66,7 @@ constexpr FeatureParameter entries[]{
   {P::rayBounces,"rt_bounces","Secondary bounces","Lighting",K::scalar,1,1,4,"Frontier"},
   {P::rayDistance,"rt_distance","Ray distance","Lighting",K::scalar,1000,0.1f,100000,"Frontier"},
   {P::rayBias,"rt_bias","Ray offset","Lighting",K::scalar,0.001f,0.00001f,0.1f,"Frontier"},
-  {P::rayView,"rt_view","Hybrid output","Renderer",K::choice,0,0,16,"Frontier","",rayViews},
+  {P::rayView,"rt_view","Hybrid output","Renderer",K::choice,0,0,37,"Frontier","",rayViews},
   {P::previewSun,"preview_sun","Sun when scene has no lights","Lighting",K::toggle,0,0,1,"HMobile"},
   {P::probeGI,"probe_gi","DDGI (RT probes)","Ray Tracing",K::toggle,1,0,1,"HMobile"},
   {P::probeCascade,"probe_cascade","Probe cascade","Debug",K::choice,0,0,4,"HMobile","probe_gi",probeCascades},
@@ -72,7 +74,7 @@ constexpr FeatureParameter entries[]{
   {P::probeMultiBounce,"probe_multi_bounce","DDGI multi-bounce","Ray Tracing",K::toggle,1,0,1,"HMobile","probe_gi"},
   {P::tvb2,"tvb2","Compute visibility (Frontier / HMobile)","Renderer",K::toggle,0,0,1},
   {P::cyclesLights,"cycles_lights","Cycles inverse-square lights","Lighting",K::toggle,0,0,1,"Frontier"},
-  {P::rayFrames,"rt_frames","Hybrid still frames","Renderer",K::scalar,8,1,128,"Frontier"},
+  {P::rayFrames,"rt_frames","Hybrid still frames","Renderer",K::scalar,8,1,4096,"Frontier"},
   {P::objectMotion,"rt_motion","Object and deformation motion","Lighting",K::toggle,0,0,1,"Frontier"},
   {P::worldCache,"rt_cache","World radiance cache","Lighting",K::toggle,0,0,1,"Frontier"},
   {P::adaptiveRays,"rt_adaptive","Adaptive rays","Lighting",K::toggle,0,0,1,"Frontier"},
@@ -82,13 +84,27 @@ constexpr FeatureParameter entries[]{
   {P::lightTree,"rt_light_tree","Light tree","Lighting",K::toggle,0,0,1,"Frontier"},
   {P::pathReuse,"rt_reuse","Path reuse (experimental)","Lighting",K::choice,0,0,2,"Frontier","",reuseModes},
   {P::guiding,"rt_guiding","Diffuse path guiding","Lighting",K::toggle,0,0,1,"Frontier"},
-  {P::wavefront,"rt_wavefront","Split ray traversal","Lighting",K::toggle,0,0,1,"Frontier"},
+  {P::wavefront,"rt_wavefront","Wavefront path tracing","Lighting",K::toggle,0,0,1,"Frontier"},
   {P::materialBins,"vb_materials","VB2 compute materials","Renderer",K::toggle,0,0,1,"Frontier"},
   {P::lodPixels,"vg_lod_px","GPU LOD error (px)","Renderer",K::scalar,0,0,32,"Frontier"},
   {P::proxyPixels,"vg_rt_px","Shared scene LOD error (px)","Renderer",K::scalar,0,0,32,"Frontier"},
   {P::textureBudget,"vt_mb","Texture payload budget (MiB)","Renderer",K::scalar,0,0,16384,"Frontier"},
   {P::frameBudget,"rt_frame_ms","GPU graph budget (ms)","Renderer",K::scalar,0,0,200,"Frontier"},
   {P::texturePages,"vt_pages","Paged base color","Renderer",K::toggle,0,0,1,"Frontier"},
+  {P::raySeed,"rt_seed","Hybrid seed","Lighting",K::scalar,0,0,16777215,"Frontier"},
+  {P::queueCapacity,"rt_queue_capacity","Wavefront batch slots","Lighting",K::scalar,262144,64,262144,"Frontier","rt_wavefront"},
+  {P::rayDenoise,"rt_denoise","Denoise indirect lighting","Lighting",K::toggle,1,0,1,"Frontier"},
+  {P::cacheSlots,"rt_cache_slots","Radiance cache slots (power of two)","Lighting",K::scalar,131072,64,262144,"Frontier","rt_cache"},
+  {P::reuseTime,"rt_reuse_temporal","Temporal path reuse","Lighting",K::toggle,1,0,1,"Frontier","rt_reuse"},
+  {P::reuseSpace,"rt_reuse_spatial","Spatial path reuse","Lighting",K::toggle,1,0,1,"Frontier","rt_reuse"},
+  {P::reuseValidate,"rt_reuse_validate","Revalidate selected path","Lighting",K::toggle,1,0,1,"Frontier","rt_reuse"},
+  {P::shiftMapping,"rt_shift","Spatial path mapping","Lighting",K::choice,2,0,2,"Frontier","rt_reuse",shiftModes},
+  {P::lodTransition,"vg_transition","Stable cluster transitions","Renderer",K::toggle,1,0,1,"Frontier"},
+  {P::vtStream,"vt_stream","Virtual material textures","Renderer",K::toggle,0,0,1,"Frontier"},
+  {P::vtStorage,"vt_storage","Virtual texture storage","Renderer",K::choice,0,0,2,"Frontier","vt_stream",vtModes},
+  {P::blasBudget,"vg_blas_mb","Resident BLAS budget (MiB)","Renderer",K::scalar,0,0,65536,"Frontier"},
+  {P::geometryBudget,"vg_geometry_mb","Geometry arena (MiB)","Renderer",K::scalar,0,0,4095,"Frontier"},
+  {P::residentBudget,"vg_resident_mb","Shared residency budget (MiB)","Renderer",K::scalar,0,0,65536,"Frontier"},
   {P::frontierAov,"frontier_aov","Frontier linear output","Debug",K::choice,0,0,
       float(std::size(frontierOutputs)-1),"Frontier","",frontierOutputs},
   {P::rasterFrames,"raster_frames","Raster still frames","Renderer",K::scalar,3,1,128,"Frontier"},
@@ -152,8 +168,7 @@ void RenderSettings::applyBistroQuality()
 void RenderSettings::set(const FeatureParameter& p,float value)
 {
   if(!std::isfinite(value) || value<p.low || value>p.high ||
-     ((p.kind!=K::scalar || p.id==P::samples || p.id==P::bounces || p.id==P::seed || p.id==P::block || p.id==P::raySamples || p.id==P::rayBounces ||
-       p.id==P::rasterFrames || p.id==P::rayFrames) && std::floor(value)!=value))
+     ((p.kind!=K::scalar || p.id==P::samples || p.id==P::bounces || p.id==P::seed || p.id==P::rasterFrames || p.id==P::raySeed || p.id==P::rayFrames || p.id==P::queueCapacity || p.id==P::cacheSlots || p.id==P::block || p.id==P::raySamples || p.id==P::rayBounces) && std::floor(value)!=value))
     throw std::invalid_argument(std::string("Invalid parameter: ")+p.key);
   values[size_t(p.id)]=value;
 }
@@ -196,7 +211,9 @@ bool RenderSettings::samePipeline(const RenderSettings& other) const
   // the GPU scene and the device alive, including across diagnostic raster.
   return type()==other.type() && residentScreen()==other.residentScreen() &&
          (*this)[P::lodPixels]==other[P::lodPixels] && (*this)[P::proxyPixels]==other[P::proxyPixels] &&
-         (*this)[P::textureBudget]==other[P::textureBudget] && (*this)[P::texturePages]==other[P::texturePages];
+         (*this)[P::textureBudget]==other[P::textureBudget] && (*this)[P::texturePages]==other[P::texturePages] &&
+         (*this)[P::geometryBudget]==other[P::geometryBudget] &&
+         (*this)[P::vtStream]==other[P::vtStream] && (*this)[P::vtStorage]==other[P::vtStorage];
 }
 void RenderSettings::validate() const
 {
@@ -205,6 +222,10 @@ void RenderSettings::validate() const
   for(auto& p:entries)
     if(*p.pipeline && std::string_view(p.pipeline)!=rendererName(type()) && (*this)[p.id]!=p.initial)
       throw std::runtime_error(std::string(p.key)+" is only available on "+p.pipeline);
+  if((*this)[P::vtStream] && (*this)[P::texturePages])
+    throw std::runtime_error("Choose vt_stream or legacy vt_pages");
+  if((*this)[P::occlusion] && type()==RendererType::hmobile)
+    throw std::runtime_error("occlusion requires Mobile or Frontier");
   if((*this)[P::frontierAov] && (reference() || (*this)[P::debugView] || (*this)[P::rayView]))
     throw std::runtime_error("frontier_aov requires a real-time Frontier mode without debug_view or rt_view");
   if((*this)[P::cyclesLights] && !(reference() || hybrid()))
@@ -226,12 +247,13 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
   d.iblIntensity=v[P::sky];
   if(type()==RendererType::frontier){
     d.frontierAov=uint32_t(v[P::frontierAov]);
+    d.frontierCyclesLights=bool(v[P::cyclesLights]);
     d.frontierSoftSun=!hybrid() && !reference() && bool(v[P::softSun]);
     d.referenceSkyYaw=glm::radians(v[P::skyYaw]);
   }
   d.enableGPUFrustumCulling=v[P::frustum];
   d.enableGPUOcclusionCulling=v[P::occlusion];
-  d.enableGPUMeshletOcclusionCulling=false;
+  d.enableGPUMeshletOcclusionCulling=type()==RendererType::frontier && v[P::occlusion];
   d.enablePointLights=v[P::pointLights];
   d.pointLightIntensityScale=v[P::power];
   params.lightSettings.shadowStrength=v[P::shadow];
@@ -277,7 +299,8 @@ RendererSettings RenderSettings::apply(RenderParams& params) const
       product.materialBins=product.tvb2 && bool(v[P::materialBins]);
       product.hybrid={hybrid(),bool(v[P::restir]),bool(v[P::compact]),uint32_t(v[P::raySamples]),
         uint32_t(v[P::rayBounces]),v[P::rayDistance],v[P::rayBias],uint32_t(v[P::rayView]),
-        bool(v[P::objectMotion]),bool(v[P::worldCache]),bool(v[P::adaptiveRays]),v[P::rayBudget],bool(v[P::rayUpscale]),v[P::resolutionBudget],bool(v[P::lightTree]),uint32_t(v[P::pathReuse]),bool(v[P::guiding]),bool(v[P::wavefront]),v[P::frameBudget]};
+        bool(v[P::objectMotion]),bool(v[P::worldCache]),bool(v[P::adaptiveRays]),v[P::rayBudget],bool(v[P::rayUpscale]),v[P::resolutionBudget],bool(v[P::lightTree]),uint32_t(v[P::pathReuse]),bool(v[P::guiding]),bool(v[P::wavefront]),v[P::frameBudget],uint32_t(v[P::raySeed]),uint32_t(v[P::queueCapacity]),bool(v[P::rayDenoise]),uint32_t(v[P::cacheSlots]),
+        bool(v[P::reuseTime]),bool(v[P::reuseSpace]),bool(v[P::reuseValidate]),uint32_t(v[P::shiftMapping])};
       out.pipeline=product;
       break;
     }

@@ -216,7 +216,7 @@ MetalCommandAllocator::acquireIndexedIndirectCommandBuffer(
   descriptor->setInheritFrontFacingWinding(true);
   descriptor->setInheritTriangleFillMode(true);
 
-  auto commandBuffer = NS::TransferPtr(m_device->newIndirectCommandBuffer(
+  MetalUniquePtr<MTL::IndirectCommandBuffer> commandBuffer(m_device->newIndirectCommandBuffer(
     descriptor.get(), maxCommandCount,
     static_cast<MTL::ResourceOptions>(
       MTL::ResourceStorageModePrivate |
@@ -229,7 +229,7 @@ MetalCommandAllocator::acquireIndexedIndirectCommandBuffer(
     .capacity = maxCommandCount,
     .inUse = true,
   });
-  commandBuffer.detach();
+  (void)commandBuffer.release();
   incrementHotPathCounter(
     BackendType::metal, HotPathCounter::commandRecordingNativeObjectCreations);
   return m_indexedIndirectCommandBuffers.back().commandBuffer;

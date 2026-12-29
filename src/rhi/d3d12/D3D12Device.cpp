@@ -9,7 +9,7 @@
 
 #define NOMINMAX
 #include <Windows.h>
-#include <d3d12.h>
+#include "D3D12Descriptors.h"
 #include <dxgi1_6.h>
 
 #include <array>
@@ -259,7 +259,7 @@ QueueInfo D3D12Device::NativeQueueInfo::toRhi() const
   return {
     .queueClass = queueClass,
     .capabilities = {
-      .supportsTimestamps = true,
+      .supportsTimestamps = supportsTimestamps,
       .supportsPresent = queueClass == QueueClass::graphics,
       .supportsSparseBinding = false,
     },
@@ -512,6 +512,22 @@ bool D3D12Device::isFormatSupported(
   return true;
 }
 
+uint64_t D3D12Device::currentAllocatedBytes() const noexcept
+{
+  // DXGI reports process usage for this adapter. Keep the native sample
+  // separate from committed allocation sizes, including on UMA.
+  if(!m_dxgiAdapter) return 0;
+  IDXGIAdapter3* adapter = nullptr;
+  if(FAILED(static_cast<IDXGIAdapter1*>(m_dxgiAdapter)->QueryInterface(IID_PPV_ARGS(&adapter))))
+    return 0;
+  DXGI_QUERY_VIDEO_MEMORY_INFO local{}, nonlocal{};
+  const auto result = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+  if(FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonlocal)))
+    nonlocal = {};
+  adapter->Release();
+  return SUCCEEDED(result) ? local.CurrentUsage + nonlocal.CurrentUsage : 0;
+}
+
 const MemoryProperties& D3D12Device::getPhysicalMemoryProperties() const
 {
   return m_memoryProperties;
@@ -618,6 +634,7 @@ void D3D12Device::releaseRetiredBuffer(BufferRecord& record) noexcept
     return;
   if(record.mapped != nullptr)
     resource->Unmap(0, nullptr);
+  if(m_allocationObserver) m_allocationObserver->released(resource);
   resource->Release();
   record = {};
 }
@@ -625,7 +642,10 @@ void D3D12Device::releaseRetiredBuffer(BufferRecord& record) noexcept
 void D3D12Device::releaseRetiredTexture(TextureRecord& record) noexcept
 {
   if(record.owned && record.resource != nullptr)
+  {
+    if(m_allocationObserver) m_allocationObserver->released(record.resource);
     static_cast<ID3D12Resource*>(record.resource)->Release();
+  }
   record = {};
 }
 
@@ -801,7 +821,7 @@ TextureViewHandle D3D12Device::createTextureView(const TextureViewCreateDesc& de
     hasUsage(textureDesc.usage, TextureUsageFlags::sampled) ||
     hasUsage(textureDesc.usage, TextureUsageFlags::inputAttachment);
   const D3D12_RESOURCE_DESC nativeTextureDesc =
-    static_cast<ID3D12Resource*>(texture->second.resource)->GetDesc();
+    descriptors::resource(static_cast<ID3D12Resource*>(texture->second.resource));
   const bool attachment =
     depthView ? hasUsage(textureDesc.usage, TextureUsageFlags::depthAttachment)
               : (nativeTextureDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0;
@@ -901,7 +921,7 @@ TextureViewHandle D3D12Device::createTextureView(const TextureViewCreateDesc& de
     }
 
     auto* heap = static_cast<ID3D12DescriptorHeap*>(m_resourceStagingHeap);
-    D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = descriptors::cpuStart(heap);
     handle.ptr += static_cast<SIZE_T>(descriptorIndex) * m_descriptorSize;
     device->CreateShaderResourceView(resource, &viewDesc, handle);
     nativeDescriptor = static_cast<uint64_t>(handle.ptr);
@@ -926,7 +946,7 @@ TextureViewHandle D3D12Device::createTextureView(const TextureViewCreateDesc& de
 
     auto* heap = static_cast<ID3D12DescriptorHeap*>(depthView ? m_dsvHeap : m_rtvHeap);
     const uint32_t increment = depthView ? m_dsvDescriptorSize : m_rtvDescriptorSize;
-    D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = descriptors::cpuStart(heap);
     handle.ptr += static_cast<SIZE_T>(attachmentDescriptorIndex) * increment;
 
     if(depthView)
@@ -1196,6 +1216,9 @@ TextureHandle D3D12Device::createTexture(const TextureDesc& desc)
     throw;
   }
 
+  if(m_allocationObserver)
+    m_allocationObserver->allocated(resource, AllocationObserver::Kind::texture, desc.debugName,
+        0, descriptors::allocationSize(static_cast<ID3D12Device*>(m_d3d12Device), resourceDesc));
   ++m_nextTextureIndex;
   return TextureHandle{index, m_handleGeneration};
 }
@@ -1208,7 +1231,7 @@ TextureHandle D3D12Device::adoptSwapchainTexture(void* externalResource)
     throw std::runtime_error("D3D12 texture handle space exhausted");
 
   auto* resource = static_cast<ID3D12Resource*>(externalResource);
-  const D3D12_RESOURCE_DESC nativeDesc = resource->GetDesc();
+  const D3D12_RESOURCE_DESC nativeDesc = descriptors::resource(resource);
   TextureDesc desc{
     .dimension = TextureDimension::e2D,
     .format = fromDxgiFormat(nativeDesc.Format),
@@ -1244,6 +1267,7 @@ void D3D12Device::destroyTexture(TextureHandle handle)
     return;
 
   const SubmissionTokenSet dependencies = found->second.pendingUses;
+  if(m_allocationObserver) m_allocationObserver->retiring(found->second.resource);
   m_retiredTextures.push_back(
     RetiredTexture{std::move(found->second), dependencies});
   m_textures.erase(found);
@@ -1350,6 +1374,9 @@ BufferHandle D3D12Device::createBuffer(const BufferDesc& desc)
     throw;
   }
 
+  if(m_allocationObserver)
+    m_allocationObserver->allocated(resource, AllocationObserver::Kind::buffer, desc.debugName,
+        desc.size, descriptors::allocationSize(static_cast<ID3D12Device*>(m_d3d12Device), resourceDesc));
   ++m_nextBufferIndex;
   return BufferHandle{index, m_handleGeneration};
 }
@@ -1364,6 +1391,7 @@ void D3D12Device::destroyBuffer(BufferHandle handle)
     return;
 
   const SubmissionTokenSet dependencies = found->second.pendingUses;
+  if(m_allocationObserver) m_allocationObserver->retiring(found->second.resource);
   m_retiredBuffers.push_back(
     RetiredBuffer{std::move(found->second), dependencies});
   m_buffers.erase(found);
@@ -1473,6 +1501,14 @@ RHIResult D3D12Device::invalidateMappedBufferRange(
 }
 QueryPoolHandle D3D12Device::createQueryPool(uint32_t queryCount)
 {
+  return createTimestampPool(QueueClass::graphics, queryCount);
+}
+
+QueryPoolHandle D3D12Device::createTimestampPool(QueueClass queue, uint32_t queryCount)
+{
+  const bool copy = queue == QueueClass::transfer;
+  if(copy && !m_transferQueue.supportsTimestamps)
+    throw std::runtime_error("D3D12 copy queue timestamps are unavailable");
   if(!m_initialized || queryCount == 0)
     throw std::runtime_error("D3D12Device::createQueryPool requires an initialized device and queries");
   if(m_nextQueryPoolIndex == 0)
@@ -1481,7 +1517,7 @@ QueryPoolHandle D3D12Device::createQueryPool(uint32_t queryCount)
   auto* device = static_cast<ID3D12Device*>(m_d3d12Device);
   ID3D12QueryHeap* queryHeap = nullptr;
   const D3D12_QUERY_HEAP_DESC heapDesc{
-    .Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+    .Type = copy ? D3D12_QUERY_HEAP_TYPE_COPY_QUEUE_TIMESTAMP : D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
     .Count = queryCount,
     .NodeMask = 0,
   };
@@ -1521,6 +1557,7 @@ QueryPoolHandle D3D12Device::createQueryPool(uint32_t queryCount)
     const uint32_t index = m_nextQueryPoolIndex++;
     m_queryPools.emplace(index, QueryPoolRecord{
       .queryHeap = queryHeap,
+      .copyQueue = copy,
       .readbackBuffer = readback,
       .count = queryCount,
       .available = std::vector<uint8_t>(queryCount, 0),
@@ -1593,6 +1630,33 @@ bool D3D12Device::getQueryPoolResultsWithAvailability(
   return true;
 }
 
+TimestampCorrelation D3D12Device::timestampCorrelation(QueueClass queue) const
+{
+  if(queue == QueueClass::graphics) return {};
+
+  const auto& source = queue == QueueClass::transfer ? m_transferQueue : m_computeQueue;
+  TimestampCorrelation pair{.mode = TimestampCorrelation::Mode::unavailable};
+  LARGE_INTEGER frequency{};
+  if(!source.supportsTimestamps || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+    return pair;
+
+  auto* other = static_cast<ID3D12CommandQueue*>(source.commandQueue);
+  auto* graphics = static_cast<ID3D12CommandQueue*>(m_graphicsQueue.commandQueue);
+  if(!other || !graphics ||
+     FAILED(other->GetTimestampFrequency(&pair.source.frequency)) || !pair.source.frequency ||
+     FAILED(graphics->GetTimestampFrequency(&pair.graphics.frequency)) || !pair.graphics.frequency)
+    return pair;
+
+  // Sample the queues back-to-back. The GPU clocks need not have the same
+  // origin or rate. A new pair per frame limits drift across idle periods.
+  if(FAILED(other->GetClockCalibration(&pair.source.gpu, &pair.source.host)) ||
+     FAILED(graphics->GetClockCalibration(&pair.graphics.gpu, &pair.graphics.host)))
+    return pair;
+  pair.hostFrequency = static_cast<uint64_t>(frequency.QuadPart);
+  pair.mode = TimestampCorrelation::Mode::calibrated;
+  return pair;
+}
+
 float D3D12Device::getTimestampPeriodNs() const
 {
   if(m_graphicsQueue.commandQueue == nullptr)
@@ -1628,6 +1692,8 @@ void D3D12Device::writeTimestamp(
 
   QueryPoolRecord& record = found->second;
   auto* list = static_cast<ID3D12GraphicsCommandList*>(commandList);
+  if(record.copyQueue != (list->GetType() == D3D12_COMMAND_LIST_TYPE_COPY))
+    throw std::runtime_error("D3D12 timestamp heap does not match command list type");
   auto* heap = static_cast<ID3D12QueryHeap*>(record.queryHeap);
   auto* readback = static_cast<ID3D12Resource*>(record.readbackBuffer);
   list->EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, queryIndex);
@@ -1736,7 +1802,7 @@ SamplerHandle D3D12Device::createSampler(const SamplerDesc& desc)
   };
 
   auto* heap = static_cast<ID3D12DescriptorHeap*>(m_samplerStagingHeap);
-  D3D12_CPU_DESCRIPTOR_HANDLE destination = heap->GetCPUDescriptorHandleForHeapStart();
+  D3D12_CPU_DESCRIPTOR_HANDLE destination = descriptors::cpuStart(heap);
   destination.ptr += static_cast<SIZE_T>(descriptorIndex) * m_samplerDescriptorSize;
   static_cast<ID3D12Device*>(m_d3d12Device)->CreateSampler(&native, destination);
 
@@ -2051,12 +2117,11 @@ void D3D12Device::updateArgumentTable(ArgumentTableHandle table, ArgumentWriteBa
   auto* resourceHeap = static_cast<ID3D12DescriptorHeap*>(m_cbvSrvUavHeap);
   auto* samplerHeap = static_cast<ID3D12DescriptorHeap*>(m_samplerHeap);
   const D3D12_CPU_DESCRIPTOR_HANDLE resourceStart =
-    resourceHeap->GetCPUDescriptorHandleForHeapStart();
+    descriptors::cpuStart(resourceHeap);
   const D3D12_CPU_DESCRIPTOR_HANDLE samplerStart =
-    samplerHeap->GetCPUDescriptorHandleForHeapStart();
+    descriptors::cpuStart(samplerHeap);
   const D3D12_CPU_DESCRIPTOR_HANDLE samplerStagingStart =
-    static_cast<ID3D12DescriptorHeap*>(m_samplerStagingHeap)
-      ->GetCPUDescriptorHandleForHeapStart();
+    descriptors::cpuStart(static_cast<ID3D12DescriptorHeap*>(m_samplerStagingHeap));
   const auto recordReferencedResource =
     [&tableIt](uint32_t binding, uint32_t arrayElement, ResidencyResource resource)
     {
@@ -2258,7 +2323,7 @@ void D3D12Device::updateArgumentTable(ArgumentTableHandle table, ArgumentWriteBa
       }
       recordReferencedResource(write.binding, write.arrayElement, residencyResource(write.textureView));
       auto* resource = static_cast<ID3D12Resource*>(viewIt->second.resource);
-      const D3D12_RESOURCE_DESC resourceDesc = resource->GetDesc();
+      const D3D12_RESOURCE_DESC resourceDesc = descriptors::resource(resource);
       D3D12_UNORDERED_ACCESS_VIEW_DESC view{
         .Format = resourceDesc.Format,
       };
@@ -2307,7 +2372,7 @@ uint64_t D3D12Device::resolveArgumentTableResourceGpu(ArgumentTableHandle handle
   if(found == m_argumentTables.end() || found->second.resourceBase == ~0u)
     return 0;
   D3D12_GPU_DESCRIPTOR_HANDLE descriptor =
-    static_cast<ID3D12DescriptorHeap*>(m_cbvSrvUavHeap)->GetGPUDescriptorHandleForHeapStart();
+    descriptors::gpuStart(static_cast<ID3D12DescriptorHeap*>(m_cbvSrvUavHeap));
   descriptor.ptr += static_cast<UINT64>(found->second.resourceBase) * m_descriptorSize;
   return descriptor.ptr;
 }
@@ -2320,7 +2385,7 @@ uint64_t D3D12Device::resolveArgumentTableSamplerGpu(ArgumentTableHandle handle)
   if(found == m_argumentTables.end() || found->second.samplerBase == ~0u)
     return 0;
   D3D12_GPU_DESCRIPTOR_HANDLE descriptor =
-    static_cast<ID3D12DescriptorHeap*>(m_samplerHeap)->GetGPUDescriptorHandleForHeapStart();
+    descriptors::gpuStart(static_cast<ID3D12DescriptorHeap*>(m_samplerHeap));
   descriptor.ptr += static_cast<UINT64>(found->second.samplerBase) * m_samplerDescriptorSize;
   return descriptor.ptr;
 }
@@ -2478,7 +2543,7 @@ void D3D12Device::transitionTexture(
 
   TextureRecord& record = found->second;
   auto* resource = static_cast<ID3D12Resource*>(record.resource);
-  const D3D12_RESOURCE_DESC resourceDesc = resource->GetDesc();
+  const D3D12_RESOURCE_DESC resourceDesc = descriptors::resource(resource);
   const uint32_t totalMipLevels = resourceDesc.MipLevels;
   const uint32_t totalArrayLayers =
     resourceDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
@@ -2644,6 +2709,11 @@ void D3D12Device::initD3D12Queues()
   createQueue(D3D12_COMMAND_LIST_TYPE_DIRECT, m_graphicsQueue, QueueClass::graphics, false);
   createQueue(D3D12_COMMAND_LIST_TYPE_COMPUTE, m_computeQueue, QueueClass::compute, true);
   createQueue(D3D12_COMMAND_LIST_TYPE_COPY, m_transferQueue, QueueClass::transfer, true);
+  m_graphicsQueue.supportsTimestamps = m_computeQueue.supportsTimestamps = true;
+  D3D12_FEATURE_DATA_D3D12_OPTIONS3 options{};
+  m_transferQueue.supportsTimestamps =
+    SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &options, sizeof(options))) &&
+    options.CopyQueueTimestampQueriesSupported;
 }
 
 void D3D12Device::initDescriptorHeaps()

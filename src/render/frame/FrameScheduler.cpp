@@ -109,6 +109,7 @@ rhi::CommandBuffer& FrameScheduler::beginFrame()
   m_device->collectGarbage();
   const rhi::SubmissionToken baseline = m_queue->lastSubmittedToken();
   frame.commandBuffer->computeDependency = {};
+  m_sceneProducer = {};
   frame.commandBuffer->begin(*frame.allocator);
   m_recordingBaseline = baseline;
   m_recording = true;
@@ -135,9 +136,10 @@ rhi::SubmissionToken FrameScheduler::submitFrame(
   m_recordingBaseline = m_queue->lastSubmittedToken();
 
   std::array<rhi::CommandBuffer*, 1> commandBuffers{&commandBuffer};
-  std::array<rhi::SubmitWaitPoint, 2> waitPoints{};
+  std::array<rhi::SubmitWaitPoint, 3> waitPoints{};
   size_t waitCount = 0;
   if (waitPoint.isValid()) waitPoints[waitCount++] = waitPoint;
+  if (m_sceneProducer.isValid()) waitPoints[waitCount++].submission=m_sceneProducer;
   if (commandBuffer.computeDependency.isValid())
     waitPoints[waitCount++].submission = commandBuffer.computeDependency;
   std::array<rhi::SubmitSignalPoint, 1> signalPoints{signalPoint};
@@ -247,11 +249,14 @@ bool FrameScheduler::allFramesComplete() const
   return true;
 }
 
-void FrameScheduler::waitForAllFrames()
+void FrameScheduler::waitForAllFrames(bool releaseResidency)
 {
   VKDEMO_CPU_SCOPE("RHI.Frame.WaitForCompletion");
   for(uint32_t index = 0; index < m_frames.size(); ++index)
     waitForFrame(index);
+  if(releaseResidency)
+    for(auto& slot : m_frames)
+      slot.commandBuffer->releaseCompletedResidency();
   if(m_device != nullptr)
     m_device->collectGarbage();
 }

@@ -1,11 +1,12 @@
 #include "../frame/FrameSubmission.h"
-#include <cstdlib>
+#include <array>
 #include "../resources/EnvironmentPath.h"
 #include "MaterialResources.h"
 #include "SceneResources.h"
 #include "SceneAssetResources.h"
 #include "../../loader/GltfLoader.h"
 #include "../../scene/SceneAsset.h"
+#include "../../scene/RgbaMip.h"
 #include "SceneUploadPlan.h"
 #include "../resources/MipmapGenerator.h"
 #include "../../loader/Ktx2Loader.h"
@@ -28,19 +29,34 @@
 
 namespace demo
 {
+    static constexpr uint32_t virtualTextureBit=0x40000000u;
     // Seven bits per channel in sqrt space. The tagged value remains exactly
     // representable in both DrawUniforms (int) and RT alphaAndWorkflow (float).
-    static int32_t gpuWorkflow(int32_t workflow,glm::vec3 specular)
+    static int32_t gpuWorkflow(int32_t workflow,glm::vec3 specular,bool doubleSided,const MaterialLayers& layers,float transmission)
     {
 #if defined(DEMO_FRONTIER_VB2) || defined(DEMO_FRONTIER_METAL_HYBRID)
+        const int32_t sides = (doubleSided ? 0x800000 : 0) | (layers.active() ? 0x1000000 : 0);
         if(workflow==1){
             auto encode=[](float v){
                 return std::isfinite(v) ? int32_t(std::sqrt(std::clamp(v,0.f,1.f))*127.f+.5f) : 0;
             };
-            return (1<<21) | encode(specular.r) | (encode(specular.g)<<7) | (encode(specular.b)<<14);
+            return sides | (1<<21) | encode(specular.r) | (encode(specular.g)<<7) | (encode(specular.b)<<14);
         }
-#endif
+        // Bit 20 is available on non-paged metallic/roughness materials.
+        // Preserve neutral dielectric reflectance at 12-bit precision.
+        if(workflow==0 && glm::any(glm::notEqual(specular,glm::vec3(1.f)))){
+            const float r=(layers.optical.z-1.f)/(layers.optical.z+1.f);
+            const glm::vec3 f=glm::sqrt(glm::clamp(specular*(r*r),0.f,1.f));
+            if(f.r==f.g && f.g==f.b)
+                return sides | (transmission>0 ? 0x1000000 : 0) | 0x100000 | int(f.r*4095.f+.5f);
+            // Chromatic overrides share the existing layered first-hit lookup.
+            return sides | 0x1000000 | 0x180000 | int(f.r*63.f+.5f) |
+                   (int(f.g*63.f+.5f)<<6) | (int(f.b*63.f+.5f)<<12);
+        }
+        return sides | workflow;
+#else
         return workflow;
+#endif
     }
 	namespace
 	{
@@ -100,6 +116,35 @@ namespace demo
 		{
 			return mip >= 32u ? 1u : std::max(extent >> mip, 1u);
 		}
+
+        // Build in linear light. A color texture's alpha (coverage or gloss)
+        // is linear, as are all channels of data textures. The packed offsets
+        // use the very same preflight and upload path as decoded KTX levels.
+        void buildRgba8Levels(Ktx2Loader::Ktx2Texture& dst, const rhi::TextureDesc& desc,
+                              const uint8_t* source, size_t bytes)
+        {
+            const bool srgb=desc.format==rhi::TextureFormat::rgba8Srgb;
+            uint32_t w=desc.extent.width,h=desc.extent.height;
+            dst.width=w;
+            dst.height=h;
+            dst.format=desc.format;
+            dst.mipLevels=MipmapGenerator::calculateMipLevelCount(w,h);
+            dst.data.reserve(bytes+bytes/2);
+            dst.data.assign(source,source+bytes);
+            dst.mipSizes.push_back(bytes);
+            dst.mipOffsets.push_back(0);
+            while(w>1 || h>1) {
+                const uint32_t nw=std::max(w/2,1u), nh=std::max(h/2,1u);
+                const size_t offset=dst.data.size(), count=size_t(nw)*nh*4;
+                dst.data.resize(offset+count);
+                const auto* in=dst.data.data()+dst.mipOffsets.back();
+                auto* out=dst.data.data()+offset;
+                filterRgbaMip(in,w,h,out,nw,nh,srgb);
+                dst.mipOffsets.push_back(offset);
+                dst.mipSizes.push_back(count);
+                w=nw; h=nh;
+            }
+        }
 
 		[[nodiscard]] bool validateKtxTextureUpload(
 			const Ktx2Loader::Ktx2Texture& texture,
@@ -455,9 +500,33 @@ namespace demo
 		m_deviceState.m_runtime.device().destroySampler(m_materials->materialSamplerHandle);
 		m_materials->materialSamplerHandle = {};
 	}
+    rhi::TextureHandle SceneAssetResources::physicalTexture(TextureHandle handle) const {
+        auto* record=m_materials->texturePool.tryGet(handle);
+        return record?record->cold.ownedTexture:rhi::TextureHandle{};
+    }
+    rhi::BufferHandle SceneAssetResources::textureFeedback() const {return m_materials->feedback;}
+    void SceneAssetResources::bindTextureFeedback(rhi::BufferHandle buffer) {
+        auto next=buffer.isNull()?m_emptyFeedback:buffer;
+        if(next!=m_materials->feedback) {
+            m_materials->feedback=next;
+            m_materials->markDescriptorsDirty();
+        }
+    }
+    rhi::TextureHandle SceneTransfers::physicalTexture(TextureHandle handle) const {
+        return m_sceneAssets->physicalTexture(handle);
+    }
+    rhi::BufferHandle SceneTransfers::textureFeedback() const {
+        return m_sceneAssets?m_sceneAssets->textureFeedback():rhi::BufferHandle{};
+    }
+    void SceneTransfers::bindTextureFeedback(rhi::BufferHandle buffer) {
+        m_sceneAssets->bindTextureFeedback(buffer);
+    }
 	void SceneAssetResources::resetBindings()
 	{
 		m_materialBindings.shutdown(m_deviceState.m_runtime.device());
+        m_materials->feedback={};
+        if(!m_emptyFeedback.isNull())m_deviceState.m_runtime.device().destroyBuffer(m_emptyFeedback);
+        m_emptyFeedback={};
 		m_materials->resetBindings(0);
 	}
 	rhi::ArgumentTableHandle SceneAssetResources::defaultTable() const { return m_materials->materialArgumentTable; }
@@ -639,6 +708,14 @@ namespace demo
 
 	void SceneAssetResources::createMaterialArgumentTable()
 	{
+#ifdef DEMO_FRONTIER_VB2
+        if(m_deviceState.m_backend!=rhi::BackendType::vulkan && m_emptyFeedback.isNull()) {
+            m_emptyFeedback=m_deviceState.m_runtime.device().createBuffer({
+                .size=16,.usage=rhi::BufferUsageFlags::storage,.allowArgumentTableBinding=true,
+                .debugName="Frontier.DefaultVTFeedback"});
+            m_materials->feedback=m_emptyFeedback;
+        }
+#endif
 		// Create per-frame material bind groups early - needed for pipeline layout creation
 		const auto layoutEntries = m_materials->buildLayout(m_deviceState.m_backend == rhi::BackendType::metal);
 		const uint32_t frameCount = std::max<uint32_t>(1u, m_frames.m_perFrame.frameUserData.size());
@@ -863,6 +940,27 @@ namespace demo
 				};
 			}
 
+            // Page tables use alpha as an integer address and have their own
+            // coarse level. Never spatially filter them during upload.
+            if(plan.generateMaterialMips && !prepared.isKtx &&
+               plan.role(texturePlan.textureIndex)==SceneUploadPlan::Role::ordinary &&
+               (texturePlan.width>1 || texturePlan.height>1) &&
+               !std::any_of(asset.materials.begin(),asset.materials.end(),[&](const auto& m) {
+                   return (m.materialWorkflow&0x400000) && m.baseColorTexture>=0 &&
+                          uint32_t(m.baseColorTexture)==texturePlan.textureIndex;
+               })) {
+                std::string error;
+                if(!validateRawRgba8TextureUpload(prepared.textureDesc,prepared.sourceSize,0,
+                                                  prepared.sourceSize,error)) {
+                    LOGE("Cannot generate material mip levels: %s",error.c_str());
+                    return result;
+                }
+                buildRgba8Levels(prepared.ktx,prepared.textureDesc,prepared.source,prepared.sourceSize);
+                prepared.source=prepared.ktx.data.data();
+                prepared.sourceSize=prepared.ktx.data.size();
+                prepared.textureDesc.mipLevels=prepared.ktx.mipLevels;
+                prepared.isKtx=true; // Already decoded and stored as explicit subresources.
+            }
 			uint64_t sliceEnd = 0;
 			if (!tryAlignUpU64(estimatedTextureUploadBytes, prepared.alignment, prepared.sliceOffset) ||
 				!tryAddU64(prepared.sliceOffset, prepared.sourceSize, sliceEnd))
@@ -927,7 +1025,31 @@ namespace demo
 			const uint32_t width = prepared.textureDesc.extent.width;
 			const uint32_t height = prepared.textureDesc.extent.height;
 			const uint32_t mipLevels = prepared.textureDesc.mipLevels;
-			const rhi::TextureHandle imageHandle = m_deviceState.m_runtime.device().createTexture(prepared.textureDesc);
+			auto& device = m_deviceState.m_runtime.device();
+			const auto index = texturePlan.textureIndex;
+			auto allocation = prepared.textureDesc;
+			rhi::TextureHandle imageHandle{};
+			if (index < plan.placements.size() && plan.placements[index].tiles)
+			{
+				const auto spec = plan.placements[index];
+				if (plan.role(index) != SceneUploadPlan::Role::atlas || prepared.isKtx ||
+				    width > spec.width || height > spec.height || width%64 || height%64 ||
+				    (width/64)*(height/64) > spec.tiles)
+					throw std::invalid_argument("Invalid sparse atlas upload");
+				allocation.extent = {spec.width, spec.height, 1};
+				std::vector<rhi::SparseTextureMapping> initial;
+				for (uint32_t y = 0; y < height/64; ++y)
+					for (uint32_t x = 0; x < width/64; ++x)
+						initial.push_back({y*(spec.width/64)+x, uint32_t(initial.size())});
+				imageHandle = device.createSparseTexture(allocation, spec.tiles);
+				if (imageHandle.isNull() || !device.updateSparseTexture(imageHandle, initial))
+				{
+					if (!imageHandle.isNull()) device.destroyTexture(imageHandle);
+					throw std::runtime_error("Cannot map initial texture tiles");
+				}
+			}
+			else
+				imageHandle = device.createTexture(allocation);
 			const rhi::TextureSubresourceRange imageRange{
 				.aspect = rhi::TextureAspect::color,
 				.baseMipLevel = 0,
@@ -974,7 +1096,7 @@ namespace demo
 				const TextureUploadValidationResult recorded = textureBatchUpload.recordTextureUpload(
 					slice,
 					imageHandle,
-					prepared.textureDesc,
+					allocation,
 					rhi::BufferTextureCopyDesc{
 						.texture = imageHandle,
 						.aspect = rhi::TextureAspect::color,
@@ -1011,6 +1133,7 @@ namespace demo
 						.ownedTextureView = imageViewHandle,
 						.sourceExtent = {width, height},
 						.mipLevels = mipLevels,
+                        .pageTable = plan.role(texturePlan.textureIndex)==SceneUploadPlan::Role::table,
 					},
 				});
 		}
@@ -1057,6 +1180,7 @@ namespace demo
 			record.normalScale = materialPlan.normalScale;
 			record.occlusionStrength = materialPlan.occlusionStrength;
 			record.transmissionFactor = materialPlan.transmissionFactor;
+			record.layers = materialPlan.layers;
 			record.emissiveFactor = materialPlan.emissiveFactor;
 			record.alphaMode = materialPlan.alphaMode;
 			record.alphaCutoff = materialPlan.alphaCutoff;
@@ -1106,6 +1230,7 @@ namespace demo
 				.derivedIndices = derivedIndices,
 				.transform = mesh.exportTransform,
 				.materialIndex = static_cast<int32_t>(mesh.materialIndex),
+				.pageRanges = meshPlan.pageRanges,
 			};
 
 			MeshHandle meshHandle = m_uploads.m_resourceBinding.mesh->uploadMesh(sceneMeshData, cmd, &meshBatchUpload);
@@ -1122,34 +1247,24 @@ namespace demo
 			if (material != nullptr)
 			{
 				m_uploads.m_resourceBinding.mesh->setMeshAlphaMode(meshHandle, material->alphaMode, material->alphaCutoff);
-				m_uploads.m_resourceBinding.mesh->setMeshMaterialData(meshHandle,
+				auto slot=[&](int32_t index) -> int32_t {
+                    if(index<0)return -1;
+                    uint32_t tag=plan.role(index)==SceneUploadPlan::Role::table?virtualTextureBit:0u;
+                    return int32_t(tag|(SceneTransfers::getGltfTextureBaseIndex()+index));
+                };
+                m_uploads.m_resourceBinding.mesh->setMeshMaterialData(meshHandle,
 				                               material->baseColorFactor,
-				                               material->baseColorTexture >= 0
-					                               ? static_cast<int32_t>(SceneTransfers::getGltfTextureBaseIndex() + material->
-						                               baseColorTexture)
-					                               : -1,
-				                               material->normalTexture >= 0
-					                               ? static_cast<int32_t>(SceneTransfers::getGltfTextureBaseIndex() + material->
-						                               normalTexture)
-					                               : -1,
-				                               material->metallicRoughnessTexture >= 0
-					                               ? static_cast<int32_t>(SceneTransfers::getGltfTextureBaseIndex() + material->
-						                               metallicRoughnessTexture)
-					                               : -1,
-				                               material->occlusionTexture >= 0
-					                               ? static_cast<int32_t>(SceneTransfers::getGltfTextureBaseIndex() + material->
-						                               occlusionTexture)
-					                               : -1,
-				                               material->emissiveTexture >= 0
-					                               ? static_cast<int32_t>(SceneTransfers::getGltfTextureBaseIndex() + material->
-						                               emissiveTexture)
-					                               : -1,
-				                               material->metallicFactor,
+				                               slot(material->baseColorTexture),
+                                                       slot(material->normalTexture),
+                                                       slot(material->metallicRoughnessTexture),
+                                                       slot(material->occlusionTexture),
+                                                       slot(material->emissiveTexture),
+                                                        material->metallicFactor,
 				                               material->roughnessFactor,
 				                               material->normalScale,
 				                               material->occlusionStrength,
 				                               glm::vec4(material->emissiveFactor, material->transmissionFactor),
-				                               gpuWorkflow(material->materialWorkflow, material->specularFactor));
+				                               gpuWorkflow(material->materialWorkflow, material->specularFactor, material->doubleSided, material->layers, material->transmissionFactor));
 
 				if (material->alphaMode == shaderio::LAlphaOpaque)
 				{
@@ -1326,6 +1441,8 @@ namespace demo
 		}
 
 		textureBatchUpload.executeUploads(cmd);
+		result.meshCopyCount = meshBatchUpload.operationCount();
+		result.meshUploadBytes = meshBatchUpload.usedBytes();
 		meshBatchUpload.executeUploads(cmd);
 
 		for (const PendingTextureUploadState& state : textureUploadStates)
@@ -1719,9 +1836,11 @@ namespace demo
 			record.normalScale = matData.normalScale;
 			record.occlusionStrength = matData.occlusionStrength;
 			record.transmissionFactor = matData.transmissionFactor;
+			record.layers = matData.layers;
 			record.emissiveFactor = matData.emissiveFactor;
 			record.alphaMode = matData.alphaMode;
 			record.alphaCutoff = matData.alphaCutoff;
+			record.doubleSided = matData.doubleSided;
 			record.descriptorIndex = static_cast<rhi::ResourceIndex>(materialIndex);
 			record.debugName = matData.name.empty() ? "gltf-material" : matData.name.c_str();
 
@@ -1775,7 +1894,7 @@ namespace demo
 				                               matData.normalScale,
 				                               matData.occlusionStrength,
 				                               glm::vec4(matData.emissiveFactor, matData.transmissionFactor),
-				                               gpuWorkflow(matData.materialWorkflow, matData.specularFactor));
+				                               gpuWorkflow(matData.materialWorkflow, matData.specularFactor, matData.doubleSided, matData.layers, matData.transmissionFactor));
 
 				if (matData.alphaMode == shaderio::LAlphaOpaque)
 				{
@@ -2293,7 +2412,8 @@ namespace demo
 		{
 			if (gltfModel->textures[i] == material->baseColorTexture)
 			{
-				return static_cast<int32_t>(gltfTextureBaseIndex + i);
+				const auto* cold=tryGetTextureCold(gltfModel->textures[i]);
+                    return int32_t((gltfTextureBaseIndex+i)|(cold && cold->pageTable?virtualTextureBit:0u));
 			}
 		}
 
@@ -2322,6 +2442,14 @@ namespace demo
 		result.normalScale = material->normalScale;
 		result.occlusionStrength = material->occlusionStrength;
 		result.transmissionFactor = material->transmissionFactor;
+        result.layers = material->layers;
+        auto bindless = [&](int slot) {
+            if(slot<0 || size_t(slot)>=gltfModel->textures.size())return -1;
+            auto* cold=tryGetTextureCold(gltfModel->textures[slot]);
+            return int((SceneTransfers::getGltfTextureBaseIndex()+slot)|(cold && cold->pageTable?virtualTextureBit:0u));
+        };
+        for(int k=0;k<4;++k)result.layers.maps[k]=bindless(result.layers.maps[k]);
+        result.layers.coatNormal=bindless(result.layers.coatNormal);
 		result.emissiveFactor = material->emissiveFactor;
 
 		uint32_t gltfTextureBaseIndex = SceneTransfers::getGltfTextureBaseIndex();
@@ -2337,7 +2465,8 @@ namespace demo
 			{
 				if (gltfModel->textures[i] == handle)
 				{
-					return static_cast<int32_t>(gltfTextureBaseIndex + i);
+					const auto* cold=tryGetTextureCold(gltfModel->textures[i]);
+                    return int32_t((gltfTextureBaseIndex+i)|(cold && cold->pageTable?virtualTextureBit:0u));
 				}
 			}
 			return -1;

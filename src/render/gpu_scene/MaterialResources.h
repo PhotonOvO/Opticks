@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../scene/MaterialLayers.h"
+
 #include "../../core/HandlePool.h"
 #include "../../rhi/RHIArgumentTable.h"
 #include "../../rhi/RHIBindlessTypes.h"
@@ -36,6 +38,7 @@ namespace demo
 			rhi::TextureViewHandle ownedTextureView{};
 			rhi::Extent2D sourceExtent{};
 			uint32_t mipLevels{1};
+            bool pageTable{};
 		};
 
 		struct TextureRecord
@@ -61,6 +64,7 @@ namespace demo
 			float normalScale{1.0f};
 			float occlusionStrength{1.0f};
 			float transmissionFactor{0.0f};
+			MaterialLayers layers{};
 			glm::vec3 emissiveFactor{0.0f};
 
 			// Alpha properties
@@ -83,7 +87,8 @@ namespace demo
 		rhi::ArgumentTableHandle materialArgumentTable{};
 		std::vector<rhi::ArgumentTableHandle> materialArgumentTables;
 
-		void resetBindings(uint32_t frameCount);
+		rhi::BufferHandle feedback{};
+        void resetBindings(uint32_t frameCount);
 		void reserveTables(std::size_t frameCount);
 		void setTexture(uint32_t index, rhi::TextureViewHandle view);
 		void invalidateTexture(uint32_t index);

@@ -15,6 +15,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -163,9 +165,9 @@ namespace demo
 		{
 			m_bindings.publishRawCullingBootstrap(context.frameIndex, currentIndirectObjectCount);
 		}
-		// GPU culling already compacts opaque and alpha commands into the N and 2N
-		// partitions. Material-order sorting has no correctness value for these passes;
-		// only transparent draws retain the sorted visibility-patch path.
+		// The uncompressed partition keeps the original draw order. The N and
+		// 2N partitions hold compacted opaque and masked draws. Transparency
+		// uses the separately sorted visibility-patch path.
 		const bool useCurrentRawStream = currentRawCullingProduced;
 		if (m_bindings.recordRawVisibilitySource)
 		{
@@ -175,31 +177,36 @@ namespace demo
         bool resolveOpaque = false;
 #ifdef DEMO_FRONTIER_VB2
         FrontierVisibility* frontier = nullptr;
+        FrontierVisibility* hardware = nullptr;
+        rhi::DrawIndirectDesc stableDraw{};
         // A visibility word holds a 32-bit reverse depth and a nonzero 32-bit
         // triangle ID. Fall back to MDI before an ID could wrap to a different draw.
         const bool fitsId = currentIndirectObjectCount != 0 &&
             (!context.params->debugOptions.frontierCompact || currentIndirectObjectCount < 0xffffffu) &&
             view.maxTrianglesPerCommand <= UINT32_MAX / 2u / currentIndirectObjectCount;
-        if (view.visibilityDevice && fitsId && currentRawCullingProduced && context.cameraAllocValid)
+        const bool fixedFunction=view.hardwareSurfaceDevice!=nullptr;
+        auto* device=fixedFunction?view.hardwareSurfaceDevice:view.visibilityDevice;
+        if (device && fitsId && currentRawCullingProduced && context.cameraAllocValid)
         {
-            const uint32_t stride = view.visibilityDevice->getBackendInfo().type == rhi::BackendType::metal ? 20u : 24u;
+            const uint32_t stride = device->getBackendInfo().type == rhi::BackendType::metal ? 20u : 24u;
             if (next || visibility.indirectCommandStride != stride)
                 throw std::runtime_error("Unsupported Frontier VB2 draw layout");
             if (m_visibilitySlots.size() <= context.frameIndex)
                 m_visibilitySlots.resize(context.frameIndex + 1);
             auto& slot = m_visibilitySlots[context.frameIndex];
-            if (!slot || !slot->fits(extent, view.materialLayout, context.params->debugOptions.frontierMaterials))
+            if (!slot || !slot->fits(extent, view.materialLayout, context.params->debugOptions.frontierMaterials,fixedFunction))
             {
-                auto fresh = std::make_shared<FrontierVisibility>(*view.visibilityDevice);
-                fresh->init(extent, view.materialLayout, view.colors, view.depth, false, context.params->debugOptions.frontierMaterials);
+                auto fresh = std::make_shared<FrontierVisibility>(*device);
+                fresh->init(extent, view.materialLayout, view.colors, view.depth, false, context.params->debugOptions.frontierMaterials,fixedFunction);
                 slot = std::move(fresh);
             }
-            frontier = slot.get();
-            asyncVisibility = frontier->record(*context.commandBuffer, context.params->cameraUniforms->viewProjection,
+            if(fixedFunction) hardware=slot.get();
+            else frontier=slot.get();
+            asyncVisibility = slot->record(*context.commandBuffer, context.params->cameraUniforms->viewProjection,
                 currentIndirectObjectCount, bindings.materialArgumentTable, {view.vertexBuffer, view.indexBuffer,
                 currentRawIndirectBuffer, currentRawCountBuffer, view.drawData}, {}, 0,
                 glm::vec4(context.params->debugOptions.frontierObjectMotion ? 1.f : 0.f,
-                          context.params->debugOptions.frontierCompact ? 1.f : 0.f,0,0),
+                          context.params->debugOptions.frontierCompact ? 1.f : 0.f,1,0),
                 context.params->cameraUniforms->prevUnjitteredViewProjection);
             if(context.params->debugOptions.frontierCompact){
                 frontierSurface=frontier->surfaceBuffer();
@@ -207,7 +214,7 @@ namespace demo
                 // The ray integrator reads base and emission from the cache.
                 colorTargets[0].storeOp=colorTargets[2].storeOp=rhi::StoreOp::dontCare;
             }
-            resolveOpaque = true;
+            resolveOpaque = !fixedFunction;
         }
 #endif
 #ifdef DEMO_HAS_TVB2
@@ -257,7 +264,22 @@ namespace demo
 						.maxDrawCount = currentIndirectObjectCount,
 						.stride = indirectCommandStride,
 					};
-					if (!resolveOpaque) context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
+#ifdef DEMO_FRONTIER_VB2
+                    if (hardware || view.stableRaster) {
+                        // Compaction by atomic append can reorder equal-depth
+                        // draws from one frame to the next. The first partition
+                        // retains GPU-selected LOD and zero instances for culled
+                        // draws in scene order. Blend is handled by ForwardPass.
+                        stableDraw = {.argsBuffer = indirectBuffer, .offset = 0,
+                                      .drawCount = currentIndirectObjectCount, .stride = indirectCommandStride};
+                        context.commandBuffer->prepareIndexedIndirect(rhi::PrepareIndexedIndirectDesc{
+                            .draw = stableDraw, .indexBuffer = indexBuffer,
+                            .indexFormat = rhi::IndexFormat::uint32,
+                            .topology = rhi::PrimitiveTopology::triangleList,
+                        });
+                    } else
+#endif
+                    if (!resolveOpaque) context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
 						.draw = opaqueDraw,
 						.indexBuffer = indexBuffer,
 						.indexBufferOffset = 0,
@@ -265,7 +287,7 @@ namespace demo
 						.topology = rhi::PrimitiveTopology::triangleList,
 					});
 #ifdef DEMO_FRONTIER_VB2
-                    if (!frontier)
+                    if (!frontier && !hardware && !view.stableRaster)
 #endif
 					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
 						.draw = alphaDraw,
@@ -308,10 +330,25 @@ namespace demo
 			});
 			enc->setScissor(rhi::Rect2D{{0, 0}, extent});
 #ifdef DEMO_FRONTIER_VB2
+            if(hardware && drawReady){
+                if(alphaTest) return; // Both opaque and masked are in stableDraw.
+                if(std::getenv("MGIP_FRONTIER_STATS"))
+                    std::fprintf(stderr,"[FrontierSurface] coverage=hardware attributes=triangle draws=%u\n",
+                                 currentIndirectObjectCount);
+                hardware->bindHardware(encoder,bindings.materialArgumentTable);
+                enc->bindIndexBuffer(indexBuffer,0,rhi::IndexFormat::uint32);
+                DrawStreamRecorder::recordIndexedIndirect(*enc,stableDraw);
+                if(context.recordingStats)context.recordingStats->gbufferIndirectLimit=currentIndirectObjectCount;
+                return;
+            }
             if (frontier)
             {
                 if (!alphaTest)
                 {
+                    if(std::getenv("MGIP_FRONTIER_STATS"))
+                        std::fprintf(stderr,"[FrontierSurface] coverage=compute attributes=%s draws=%u tile_ids=%u scratch_bytes=%llu\n",
+                                     frontierSurface.isValid()?"binned":"triangle",currentIndirectObjectCount,
+                                     frontier->triangleBinLimit(),static_cast<unsigned long long>(frontier->scratchBytes()));
                     frontier->shade(encoder, bindings.materialArgumentTable);
                     frontierVisibilityRecorded = true;
                 }
@@ -327,6 +364,17 @@ namespace demo
 #endif
 			if (drawReady)
 			{
+#ifdef DEMO_FRONTIER_VB2
+                if (view.stableRaster) {
+                    // One ordered stream includes both solid and cutout
+                    // materials. The masked pipeline checks each draw's mode.
+                    if (alphaTest) return;
+                    alphaTest = true;
+                    if (std::getenv("MGIP_FRONTIER_STATS"))
+                        std::fprintf(stderr,"[FrontierSurface] coverage=hardware attributes=mdi draws=%u\n",
+                                     currentIndirectObjectCount);
+                }
+#endif
 				enc->setPipeline(alphaTest ? view.alphaTestMDIPipeline : view.opaqueMDIPipeline);
 				enc->bindVertexBuffer(0, vertexBuffer, 0);
 				enc->bindIndexBuffer(indexBuffer, 0, rhi::IndexFormat::uint32);
@@ -340,7 +388,12 @@ namespace demo
 					enc->setArgumentTable(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, cameraTable);
 				}
 				enc->setArgumentTable(rhi::ShaderStage::allGraphics, shaderio::LSetDraw, mdiDrawTable);
-				DrawStreamRecorder::recordIndexedIndirectCount(*enc, alphaTest ? alphaDraw : opaqueDraw);
+#ifdef DEMO_FRONTIER_VB2
+                if (view.stableRaster)
+                    DrawStreamRecorder::recordIndexedIndirect(*enc, stableDraw);
+                else
+#endif
+                    DrawStreamRecorder::recordIndexedIndirectCount(*enc, alphaTest ? alphaDraw : opaqueDraw);
 				if (context.recordingStats)
 					context.recordingStats->gbufferIndirectLimit = currentIndirectObjectCount;
 			}

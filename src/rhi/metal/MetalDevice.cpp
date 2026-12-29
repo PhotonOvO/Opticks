@@ -8,6 +8,7 @@
 #include "MetalSurface.h"
 #include "MetalSwapchain.h"
 
+#include "../../core/HandlePool.h"
 #include "../RHIDebugCounters.h"
 
 #if defined(DEMO_HAS_EMBEDDED_METAL_SHADERS)
@@ -17,6 +18,8 @@
 #include <CoreFoundation/CFData.h>
 #include <Metal/Metal.hpp>
 #include <mach/mach_time.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -219,6 +222,9 @@ void MetalDevice::init(const DeviceCreateInfo& createInfo)
     if(m_textureViewPool == nullptr)
       throw std::runtime_error(errorMessage("MTLDevice::newTextureViewPool", error));
 
+    // Completion values start over with each new set of native events.
+    const auto queueGeneration = demo::detail::encodeHandleGeneration(
+      demo::detail::acquireHandlePoolOwner(), 1);
     constexpr std::array<QueueClass, 3> queueClasses{
       QueueClass::graphics, QueueClass::compute, QueueClass::transfer};
     constexpr std::array<const char*, 3> queueLabels{
@@ -241,13 +247,13 @@ void MetalDevice::init(const DeviceCreateInfo& createInfo)
       event->setLabel(nsString(queueLabels[index]));
       m_queues[index] = std::make_unique<MetalQueue>();
       m_queues[index]->init(
-        nativeQueue, event, QueueIdentity{index + 1, m_queueGeneration},
+        nativeQueue, event, QueueIdentity{index + 1, queueGeneration},
         QueueInfo{
           .queueClass = queueClasses[index],
           .capabilities = {
             .supportsTimestamps = true,
             .supportsPresent = index == 0,
-            .supportsSparseBinding = false,
+            .supportsSparseBinding = index == 0 && supportsSparseRGBA8(),
           },
           .dedicated = true,
           .available = true,
@@ -390,6 +396,11 @@ bool MetalDevice::supports(CapabilityTier tier) const
   return supportsTier(m_capabilities, tier);
 }
 
+uint64_t MetalDevice::currentAllocatedBytes() const noexcept
+{
+  return m_device ? m_device->currentAllocatedSize() : 0;
+}
+
 const MemoryProperties& MetalDevice::getPhysicalMemoryProperties() const
 {
   return m_memoryProperties;
@@ -458,10 +469,14 @@ void MetalDevice::enqueueRetirement(
       m_textureViewPool->setTextureView(nullptr, textureViewPoolIndex);
       m_freeTextureViewIndices.push_back(textureViewPoolIndex);
     }
+    if(kind == RetirementKind::allocation && m_allocationObserver)
+      m_allocationObserver->released(primary);
     if(secondary != nullptr) secondary->release();
     if(primary != nullptr) primary->release();
     return;
   }
+  if(kind == RetirementKind::allocation && m_allocationObserver)
+    m_allocationObserver->retiring(primary);
   m_retirements.push_back(NativeRetirement{
     .primary = primary,
     .secondary = secondary,
@@ -488,6 +503,8 @@ void MetalDevice::collectGarbage()
                                           retirement.textureViewPoolIndex);
         m_freeTextureViewIndices.push_back(retirement.textureViewPoolIndex);
       }
+      if(retirement.kind == RetirementKind::allocation && m_allocationObserver)
+        m_allocationObserver->released(retirement.primary);
       if(retirement.secondary != nullptr) retirement.secondary->release();
       if(retirement.primary != nullptr) retirement.primary->release();
       retirement = {};
@@ -627,6 +644,9 @@ TextureHandle MetalDevice::createTexture(const TextureDesc& desc)
 
   TextureDesc storedDesc = desc;
   storedDesc.debugName = nullptr;
+  if(m_allocationObserver)
+    m_allocationObserver->allocated(asObject(texture), AllocationObserver::Kind::texture,
+                                     desc.debugName, 0, texture->allocatedSize());
   return m_resources->registerTexture(MetalTextureRecord{
     .nativeTexture = texture,
     .desc = storedDesc,
@@ -635,13 +655,113 @@ TextureHandle MetalDevice::createTexture(const TextureDesc& desc)
   });
 }
 
+bool MetalDevice::supportsSparseRGBA8() const
+{
+  if(!m_device) return false;
+  // The bundled C++ headers predate the 26.4 capability accessor. Use
+  // positive runtime feature detection, including on earlier 26.x systems.
+  SEL query = sel_registerName("supportsPlacementSparse");
+  auto device = reinterpret_cast<id>(m_device);
+  if(!class_respondsToSelector(object_getClass(device), query) ||
+     !reinterpret_cast<BOOL (*)(id, SEL)>(objc_msgSend)(device, query))
+    return false;
+  if(m_device->sparseTileSizeInBytes(MTL::SparsePageSize16) != 16384)
+    return false;
+  for(auto format : {MTL::PixelFormatRGBA8Unorm, MTL::PixelFormatRGBA8Unorm_sRGB})
+  {
+    auto size = m_device->sparseTileSize(MTL::TextureType2D, format, 1, MTL::SparsePageSize16);
+    if(size.width != 64 || size.height != 64 || size.depth != 1) return false;
+  }
+  return true;
+}
+
+TextureHandle MetalDevice::createSparseTexture(const TextureDesc& desc, uint32_t tiles)
+{
+  validateInitialized("MetalDevice::createSparseTexture");
+  auto extent = desc.extent;
+  if(!supportsSparseRGBA8() || !tiles || !extent.width || !extent.height ||
+     extent.width % 64 || extent.height % 64 || extent.depth != 1 ||
+     uint64_t(tiles) > uint64_t(extent.width/64) * (extent.height/64) ||
+     desc.dimension != TextureDimension::e2D || desc.arrayLayers != 1 || desc.mipLevels != 1 ||
+     desc.sampleCount != SampleCount::count1 || desc.memoryUsage != MemoryUsage::gpuOnly ||
+     desc.usage != (TextureUsageFlags::sampled | TextureUsageFlags::transferDst) ||
+     (desc.format != TextureFormat::rgba8Unorm && desc.format != TextureFormat::rgba8Srgb))
+    throw std::invalid_argument("Unsupported Metal sparse texture descriptor");
+
+  auto heapDesc = NS::TransferPtr(MTL::HeapDescriptor::alloc()->init());
+  heapDesc->setType(MTL::HeapTypePlacement);
+  heapDesc->setStorageMode(MTL::StorageModePrivate);
+  heapDesc->setHazardTrackingMode(MTL::HazardTrackingModeUntracked);
+  heapDesc->setMaxCompatiblePlacementSparsePageSize(MTL::SparsePageSize16);
+  heapDesc->setSize(uint64_t(tiles) * 16384);
+  auto heap = NS::TransferPtr(m_device->newHeap(heapDesc.get()));
+  if(!heap) throw std::runtime_error("Cannot reserve Metal sparse texture tiles");
+
+  auto native = NS::TransferPtr(MTL::TextureDescriptor::alloc()->init());
+  native->setTextureType(MTL::TextureType2D);
+  native->setPixelFormat(toMetalPixelFormat(desc.format));
+  native->setWidth(extent.width);
+  native->setHeight(extent.height);
+  native->setStorageMode(MTL::StorageModePrivate);
+  native->setHazardTrackingMode(MTL::HazardTrackingModeUntracked);
+  native->setUsage(MTL::TextureUsageShaderRead);
+  native->setPlacementSparsePageSize(MTL::SparsePageSize16);
+  auto texture = NS::TransferPtr(m_device->newTexture(native.get()));
+  if(!texture || texture->sparseTextureTier() != MTL::TextureSparseTier2 || !texture->firstMipmapInTail())
+    throw std::runtime_error("Metal placement sparse texture unavailable");
+  texture->setLabel(nsString("Frontier.VT.Sparse"));
+  heap->setLabel(nsString("Frontier.VT.Tiles"));
+  TextureDesc stored = desc;
+  stored.debugName = nullptr;
+  auto handle = m_resources->registerTexture(MetalTextureRecord{
+    .nativeTexture = texture.get(), .sparseHeap = heap.get(), .desc = stored,
+    .debugName = "Frontier.VT.Sparse", .owned = true});
+  texture->retain();
+  heap->retain();
+  // Sparse handles own the heap. The virtual address range is not backing.
+  if(m_allocationObserver)
+    m_allocationObserver->allocated(asObject(texture.get()), AllocationObserver::Kind::texture,
+                                     desc.debugName, tiles * 16384ull, heap->size());
+  return handle;
+}
+
+bool MetalDevice::updateSparseTexture(TextureHandle handle, std::span<const SparseTextureMapping> changes)
+{
+  validateInitialized("MetalDevice::updateSparseTexture");
+  auto* image = m_resources->tryGetTexture(handle);
+  if(!image || !image->sparseHeap) return false;
+  if(changes.empty()) return true;
+  auto columns = image->desc.extent.width / 64;
+  auto rows = image->desc.extent.height / 64;
+  std::vector<MTL4::UpdateSparseTextureMappingOperation> unmap, map;
+  for(auto [address, tile] : changes)
+  {
+    bool remove = tile == UINT32_MAX;
+    if(address >= columns*rows || (!remove && tile >= image->sparseHeap->size()/16384))
+      return false;
+    (remove ? unmap : map).push_back({
+      remove ? MTL::SparseTextureMappingModeUnmap : MTL::SparseTextureMappingModeMap,
+      MTL::Region(address%columns, address/columns, 1, 1), 0, 0, remove ? 0u : tile});
+  }
+  auto& queue = *m_queues[0];
+  auto& readers = image->pendingUses;
+  queue.waitForDependencies({readers.tokens.data(), readers.count});
+  if(!unmap.empty())
+    queue.nativeQueue()->updateTextureMappings(image->nativeTexture, nullptr, unmap.data(), unmap.size());
+  if(!map.empty())
+    queue.nativeQueue()->updateTextureMappings(image->nativeTexture, image->sparseHeap, map.data(), map.size());
+  if(!readers.record(queue.signalMapping()))
+    throw std::logic_error("Sparse mapping dependency overflow");
+  return true;
+}
+
 void MetalDevice::destroyTexture(TextureHandle handle)
 {
   if(handle.isNull() || m_resources == nullptr)
     return;
   MetalTextureRecord record = m_resources->removeTexture(handle);
   if(record.owned && record.nativeTexture != nullptr)
-    enqueueRetirement(asObject(record.nativeTexture), record.pendingUses);
+    enqueueRetirement(asObject(record.nativeTexture), record.pendingUses, asObject(record.sparseHeap), RetirementKind::allocation);
 }
 
 TextureViewHandle MetalDevice::createTextureView(
@@ -781,6 +901,9 @@ BufferHandle MetalDevice::createBuffer(const BufferDesc& desc)
     buffer->setLabel(nsString(desc.debugName));
   BufferDesc storedDesc = desc;
   storedDesc.debugName = nullptr;
+  if(m_allocationObserver)
+    m_allocationObserver->allocated(asObject(buffer), AllocationObserver::Kind::buffer,
+                                     desc.debugName, desc.size, buffer->allocatedSize());
   return m_resources->registerBuffer(MetalBufferRecord{
     .nativeBuffer = buffer,
     .desc = storedDesc,
@@ -795,7 +918,7 @@ void MetalDevice::destroyBuffer(BufferHandle handle)
     return;
   MetalBufferRecord record = m_resources->removeBuffer(handle);
   if(record.owned && record.nativeBuffer != nullptr)
-    enqueueRetirement(asObject(record.nativeBuffer), record.pendingUses);
+    enqueueRetirement(asObject(record.nativeBuffer), record.pendingUses, nullptr, RetirementKind::allocation);
 }
 
 GpuPtr MetalDevice::getBufferGpuAddress(BufferHandle handle) const
@@ -1556,6 +1679,10 @@ AccelerationStructureHandle MetalDevice::createAccelerationStructure(
     throw std::runtime_error("MTLDevice::newAccelerationStructure failed");
   if(desc.debugName != nullptr && desc.debugName[0] != '\0')
     nativeAS->setLabel(nsString(desc.debugName));
+  if(m_allocationObserver)
+    m_allocationObserver->allocated(asObject(nativeAS),
+        desc.type == AccelerationStructureType::bottomLevel ? AllocationObserver::Kind::bottom : AllocationObserver::Kind::top,
+        desc.debugName, desc.sizeBytes, nativeAS->allocatedSize());
   return m_resources->registerAccelerationStructure(MetalAccelerationStructureRecord{
     .nativeAS = nativeAS,
     .desc = desc,
@@ -1570,7 +1697,7 @@ void MetalDevice::destroyAccelerationStructure(AccelerationStructureHandle handl
   MetalAccelerationStructureRecord record =
     m_resources->removeAccelerationStructure(handle);
   if(record.nativeAS != nullptr)
-    enqueueRetirement(asObject(record.nativeAS), record.pendingUses);
+    enqueueRetirement(asObject(record.nativeAS), record.pendingUses, nullptr, RetirementKind::allocation);
 }
 
 uint32_t MetalDevice::getRTInstanceStride() const

@@ -110,7 +110,7 @@ namespace demo
 				simplifiedCount = meshopt_simplifyWithAttributes(
 					destination.data(), source.data(), source.size(), vertices, vertexCount,
 					vertexStride, packedAttributes.data(), attributeCount * sizeof(float),
-					attributeWeights.data(), attributeCount, nullptr, targetIndexCount, FLT_MAX,
+					attributeWeights.data(), attributeCount, attributes.locks, targetIndexCount, FLT_MAX,
 					kSimplifyOptions, &relativeError);
 			}
 			else

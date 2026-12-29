@@ -294,7 +294,7 @@ python tools/blender/frontier_calibration.py build/rain-terms build/rain-check r
 
 ```powershell
 $env:MGIP_FRONTIER_LIGHTING = (Resolve-Path build/rain-lighting).Path
-python tests/render/frontier_budget.py build/MGIPViewer.exe build/west/west-cafe-rain.gltf build/rain-budget --seconds 10
+python tests/render/frontier_bistro_budget.py build/MGIPViewer.exe build/west/west-cafe-rain.gltf build/rain-budget --seconds 10
 ```
 
 `--seconds` 是每组的最短计时时间。复核已有数据时加 `--check-only`。各组独立启动，使用 32 帧预热、固定机位、原生 960 × 540、固定曝光、普通材质解析。HybridRT 每波瓣 2 个样本、3 次反弹。单独测试一组时对 Viewer 使用 `--benchmark-seconds N`、`--output` 和 `--hdr`。

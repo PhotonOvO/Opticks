@@ -21,6 +21,7 @@
 
 namespace demo::rhi::metal
 {
+class MetalPresentTrace;
 class MetalFXFrameGeneration
 {
 public:
@@ -65,7 +66,7 @@ public:
 
   // Hand the frame to the present thread (dual presentation). Called from the
   // render thread after the frame's GPU work is committed.
-  void present();
+  void present(uint64_t frame, MetalPresentTrace* trace, bool overlayWritten);
   void drainPendingPresents();
 
   // The render queue signals this event after committing the frame (interpolation
@@ -90,7 +91,17 @@ private:
   CA::MetalLayer* m_layer{nullptr};
   MTL4FX::FrameInterpolator* m_interpolator{nullptr};
   MTL4::CommandQueue* m_presentQueue{nullptr};
-  MTL4::CommandAllocator* m_presentAllocator{nullptr};
+  // A slot is safe for both CPU and GPU reuse only after the present
+  // queue has consumed the *second* image, not when present() returns.
+  struct PresentSlot
+  {
+    MTL4::CommandAllocator* allocator{};
+    MetalPresentTrace* trace{};
+    uint64_t frame{}, signal{};
+    bool interpolated{}, overlayWritten{};
+  };
+  PresentSlot m_slots[kNumBuffers]{};
+  MTL::SharedEvent* m_consumed{nullptr};
   MTL::SharedEvent* m_frameEvent{nullptr};
   MTL::SharedEvent* m_paceEvent{nullptr};
   MTL::SharedEvent* m_paceEvent2{nullptr};
@@ -98,7 +109,6 @@ private:
 
   MTL::Texture* m_backBuffers[kNumBuffers]{nullptr, nullptr, nullptr};
   MTL::Texture* m_interpolationOutputs[kNumBuffers]{nullptr, nullptr, nullptr};
-  MTL::Texture* m_copySources[kNumBuffers]{nullptr, nullptr, nullptr};
   MTL::Texture* m_uiOverlays[kNumBuffers]{nullptr, nullptr, nullptr};
   MTL::RenderPipelineState* m_copyPipeline{nullptr};
   MTL::ComputePipelineState* m_uiBlendPipeline{nullptr};

@@ -16,6 +16,7 @@
 #include <Metal/MTL4RenderPass.hpp>
 #include <Metal/MTLArgumentEncoder.hpp>
 #include <Metal/MTLBuffer.hpp>
+#include <Metal/MTLHeap.hpp>
 #include <Metal/MTLComputePipeline.hpp>
 #include <Metal/MTLDevice.hpp>
 #include <Metal/MTLIndirectCommandBuffer.hpp>
@@ -26,6 +27,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -1108,6 +1111,9 @@ void MetalComputeEncoder::copyBufferToTexture(const BufferTextureCopyDesc& desc)
   const MTL::Size copySize = metalSize(desc.width, desc.height, desc.depth);
   const MTL::Origin origin = metalOrigin(desc.textureOffset,
                                          "Metal buffer-to-texture copy");
+  if(texture->sparseHeap != nullptr)
+    m_encoder->barrierAfterQueueStages(MTL::StageResourceState, MTL::StageBlit,
+                                       MTL4::VisibilityOptionDevice);
   for(uint32_t layer = 0; layer < desc.layerCount; ++layer)
   {
     m_encoder->copyFromBuffer(
@@ -2494,6 +2500,7 @@ void MetalCommandBuffer::writeTimestamp(
   if(queryIndex >= record->count)
     throw std::out_of_range("Metal timestamp query index is invalid");
   m_commandBuffer->writeTimestampIntoHeap(record->nativeHeap, queryIndex);
+  ++m_timestampWrites;
   trackQueryPool(pool);
   retainNative(asObject(record->nativeHeap));
   recordCommand([pool, queryIndex, afterAllCommands](MetalCommandBuffer& owner) {
@@ -2703,7 +2710,9 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
         trackAccelerationStructure(value->accelerationStructure);
         retainNative(asObject(accel->nativeAS));
       }
-      else if(placement.bufferIndex != kInvalidMetalBinding)
+      else if(placement.bufferIndex != kInvalidMetalBinding ||
+              (placement.type == ArgumentType::storageBuffer &&
+               placement.nestedArgumentIndex != kInvalidMetalBinding))
       {
         BufferHandle bufferHandle = value->buffer;
         uint64_t dynamicOffset = 0;
@@ -2722,8 +2731,11 @@ MTL4::ArgumentTable* MetalCommandBuffer::materializeArgumentTable(
           : (value->size == 0 ? buffer->desc.size - bindingOffset : value->size);
         checkedEnd(bindingOffset, bindingSize, buffer->desc.size,
                    "Metal argument buffer binding");
-        snapshot->setAddress(buffer->nativeBuffer->gpuAddress() + bindingOffset,
-                             placement.bufferIndex + element);
+        if(placement.nestedArgumentIndex != kInvalidMetalBinding)
+          nestedEncoder->setBuffer(buffer->nativeBuffer, bindingOffset, placement.nestedArgumentIndex + element);
+        else
+          snapshot->setAddress(buffer->nativeBuffer->gpuAddress() + bindingOffset,
+                               placement.bufferIndex + element);
         retainNative(asObject(buffer->nativeBuffer));
       }
 
@@ -2933,6 +2945,7 @@ void MetalCommandBuffer::reencodeForSubmit()
   // RHI command buffers observe the table's final version.
   MTL4::CommandBuffer* previous = m_commandBuffer;
   m_commandBuffer = replacement;
+  m_timestampWrites = 0;
   previous->release();
   m_state = CommandBufferState::reusable;
   m_replaying = true;
@@ -2957,6 +2970,7 @@ void MetalCommandBuffer::reencodeForSubmit()
       m_allocator->releaseRecording(*this);
       MTL4::CommandBuffer* failed = m_commandBuffer;
       m_commandBuffer = m_allocator->device()->newCommandBuffer();
+      m_timestampWrites = 0;
       failed->release();
       m_state = CommandBufferState::reusable;
     }
@@ -2989,6 +3003,7 @@ void MetalCommandBuffer::rebuildAutomaticResidencySet()
        texture->desc.memoryUsage != MemoryUsage::transientAttachment)
     {
       next.push_back(texture->nativeTexture);
+      if(texture->sparseHeap != nullptr) next.push_back(texture->sparseHeap);
     }
   }
   for(TextureViewHandle handle : m_textureViews)
@@ -3002,6 +3017,7 @@ void MetalCommandBuffer::rebuildAutomaticResidencySet()
         parent->desc.memoryUsage != MemoryUsage::transientAttachment))
     {
       next.push_back(view->nativeTextureView);
+      if(parent != nullptr && parent->sparseHeap != nullptr) next.push_back(parent->sparseHeap);
     }
   }
   for(PipelineHandle handle : m_pipelines)
@@ -3376,6 +3392,26 @@ void MetalCommandBuffer::markSubmitted(SubmissionToken token)
   m_allocator->noteSubmitted(*this, token);
 }
 
+void MetalCommandBuffer::releaseCompletedResidency()
+{
+  if(m_state != CommandBufferState::submitted)
+    return;
+  require(m_submission.isValid() && m_allocator->queue().isComplete(m_submission),
+          "Cannot discard in-flight Metal residency");
+  // Normal reuse diffs the last set against the next recording. On a
+  // resize, that would hold old textures and queues until every slot is
+  // submitted again, beyond their logical retirement by the renderer.
+  if(!m_automaticResidencyAllocations.empty())
+  {
+    m_automaticResidencySet->removeAllAllocations();
+    m_automaticResidencySet->commit();
+    m_automaticResidencyAllocations.clear();
+  }
+  releaseRetainedResources();
+  clearReplayCommands();
+  clearTracking();
+}
+
 void MetalCommandBuffer::markReusable()
 {
   if(m_state == CommandBufferState::recording)
@@ -3384,6 +3420,19 @@ void MetalCommandBuffer::markReusable()
      !m_allocator->queue().isComplete(m_submission))
   {
     throw std::runtime_error("Metal command buffer cannot become reusable before completion");
+  }
+  // On Metal 4, timestamp bookkeeping can grow across allocator resets.
+  // Retire only the native buffer, after completion, without dropping queries.
+  if(m_timestampWrites >= 4096)
+  {
+    auto* replacement = m_allocator->device()->newCommandBuffer();
+    require(replacement != nullptr, "Metal failed to renew a timestamp command buffer");
+    m_commandBuffer->release();
+    m_commandBuffer = replacement;
+    if(std::getenv("MGIP_FRONTIER_QUEUE_TRACE") != nullptr)
+      std::fprintf(stderr, "[FrontierTimestampRenew] writes=%llu\n",
+                   static_cast<unsigned long long>(m_timestampWrites));
+    m_timestampWrites = 0;
   }
   releaseRetainedResources();
   clearTracking();

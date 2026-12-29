@@ -25,6 +25,7 @@ public:
   const PhysicalDeviceInfo& getPhysicalDeviceInfo() const override;
   const DeviceFeatureInfo&  getEnabledFeatureInfo() const override;
   CapabilityReport          queryCapabilities() const override;
+  uint64_t currentAllocatedBytes() const noexcept override;
   bool                      supports(CapabilityTier tier) const override;
   const MemoryProperties&   getPhysicalMemoryProperties() const override;
 
@@ -57,6 +58,8 @@ public:
   RHIResult invalidateMappedBufferRange(BufferHandle handle, uint64_t offset, uint64_t size) override;
 
   QueryPoolHandle createQueryPool(uint32_t queryCount) override;
+  QueryPoolHandle createTimestampPool(QueueClass queue, uint32_t queryCount) override;
+  TimestampCorrelation timestampCorrelation(QueueClass queue) const override;
   void destroyQueryPool(QueryPoolHandle handle) override;
   uint64_t getQueryPoolResult(QueryPoolHandle handle, uint32_t queryIndex) override;
   bool getQueryPoolResultsWithAvailability(QueryPoolHandle handle, uint32_t firstQuery, std::span<uint64_t> outValueAvailabilityPairs) override;
@@ -178,6 +181,7 @@ private:
   struct QueryPoolRecord
   {
     void* queryHeap{nullptr};
+    bool copyQueue{};
     void* readbackBuffer{nullptr};
     uint32_t count{0};
     std::vector<uint8_t> available;
@@ -343,6 +347,7 @@ private:
     uint32_t   queueIndex{0};
     QueueClass queueClass{QueueClass::graphics};
     bool       dedicated{false};
+    bool       supportsTimestamps{false};
 
     QueueInfo toRhi() const;
   };

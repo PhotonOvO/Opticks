@@ -31,6 +31,7 @@ namespace demo
 			out.baseColorFactor = m_assets.getMaterialBaseColorFactor(drawRecord.materialHandle);
 			out.emissiveFactor = glm::vec4(mat.emissiveFactor, mat.transmissionFactor);
 			out.metallicFactor = mat.metallicFactor;
+			out.layers = mat.layers;
 			out.roughnessFactor = mat.roughnessFactor;
 			out.normalScale = mat.normalScale;
 			out.occlusionStrength = mat.occlusionStrength;
@@ -61,6 +62,38 @@ namespace demo
 			out.emissiveTextureIndex = mesh.emissiveTextureIndex;
 		}
 		return out;
+	}
+
+	std::vector<rhi::TextureViewHandle> IndirectLighting::rtTextureViews() const
+	{
+		// Preserve raster descriptor indices, including holes occupied by safe placeholder views.
+		std::vector<rhi::TextureViewHandle> views;
+		for (const auto& write : m_assets.m_sceneAssets->buildWrites())
+		{
+			if (write.textureView.isNull() || write.arrayElement >= GPUGeometryMaterialDB::kMaxBindlessMaterialTextures)
+				continue;
+			if (views.size() <= write.arrayElement) views.resize(write.arrayElement + 1u);
+			views[write.arrayElement] = write.textureView;
+		}
+		return views;
+	}
+
+	bool IndirectLighting::frontierRays(FrontierRayInput& out) const
+	{
+		if (!m_rays || !m_scene.upload.active) return false;
+		const auto& live=m_scene.upload.storage;
+		out = {};
+		out.scene=&m_rays->scene;
+		out.topology=m_scene.topology;
+		out.views=rtTextureViews();
+		for (const auto& rec : live.drawRecords)
+		{
+			auto* mesh=m_peerScene.getMeshPool().tryGet(rec.meshHandle);
+			if (!mesh) return false;
+			out.materials.push_back(resolveRTMaterialForDraw(rec, *mesh, &live));
+			out.dynamic.push_back(mesh->deformable);
+		}
+		return true;
 	}
 
 	void IndirectLighting::ensureRayTracingScene()
@@ -97,15 +130,7 @@ namespace demo
 		const RTSceneFeature::Upload executeUpload = [this](auto record) {
 			return m_submission.m_runtime.uploadManager.execute(record);
 		};
-		// Preserve raster descriptor indices, including holes occupied by safe placeholder views.
-		std::vector<rhi::TextureViewHandle> views;
-		for (const auto& write : m_assets.m_sceneAssets->buildWrites())
-		{
-			if (write.textureView.isNull() || write.arrayElement >= GPUGeometryMaterialDB::kMaxBindlessMaterialTextures)
-				continue;
-			if (views.size() <= write.arrayElement) views.resize(write.arrayElement + 1u);
-			views[write.arrayElement] = write.textureView;
-		}
+		const auto views=rtTextureViews();
 		const bool rtBuilt = m_rays->scene.rebuild(m_submission.getRHIDevice(), executeUpload, upload.drawRecords,
 			meshLookup, materialLookup, m_peerScene.getMeshPool().getSharedVertexBufferRHIHandle(),
 			m_peerScene.getMeshPool().getSharedIndexBufferRHIHandle(), views);

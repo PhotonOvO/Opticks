@@ -451,6 +451,10 @@ function(compile_slang_metal SHADER_FILES OUTPUT_DIR)
     get_filename_component(_shader_name "${_shader}" NAME)
     string(REPLACE "." "_" _embed_name "${_shader_name}")
     set(_base "${OUTPUT_DIR}/${_shader_name}")
+    set(_vt_flags)
+    if(NOT DEMO_PLATFORM_IOS AND _shader_name MATCHES "shader[.](gbuffer|frontier_vb|shadow|depth_prepass|forward)")
+      list(APPEND _vt_flags -DFRONTIER_VT_FEEDBACK=1)
+    endif()
     set(_metal_source "${_base}.metal")
     set(_air_file "${_base}.air")
     set(_metallib_file "${_base}.metallib")
@@ -484,7 +488,7 @@ function(compile_slang_metal SHADER_FILES OUTPUT_DIR)
           -matrix-layout-column-major
           -O0
           "$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,-g1,-g0>"
-          -DDEMO_METAL=1
+          -DDEMO_METAL=1 ${_vt_flags}
           -DDEMO_METAL_ICB=1
           ${METAL_SHADER_EXTRA_FLAGS}
           -o "${_icb_metal_source}"
@@ -515,7 +519,7 @@ function(compile_slang_metal SHADER_FILES OUTPUT_DIR)
         -matrix-layout-column-major
         -O0
         "$<IF:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,-g1,-g0>"
-        -DDEMO_METAL=1
+        -DDEMO_METAL=1 ${_vt_flags}
         ${METAL_SHADER_EXTRA_FLAGS}
         -o "${_metal_source}"
         "${_shader}"
@@ -817,7 +821,7 @@ endfunction()
 #   OUTPUT_DIR <dir> HEADER_VAR <var>
 #   [SRV <n>] [UAV <n>] [SMP <n>] [VARIABLE_NAME <id>] [EXTRA_FLAGS ...])
 function(compile_slang_metal_rt_kernel)
-  cmake_parse_arguments(K "" "NAME;SHADER_FILE;ENTRY;OUTPUT_DIR;HEADER_VAR;SRV;UAV;SMP;VARIABLE_NAME;AVAILABLE_VAR" "EXTRA_FLAGS" ${ARGN})
+  cmake_parse_arguments(K "" "NAME;SHADER_FILE;ENTRY;OUTPUT_DIR;HEADER_VAR;SRV;UAV;SMP;VARIABLE_NAME;AVAILABLE_VAR" "EXTRA_FLAGS;DXC_FLAGS" ${ARGN})
   if(NOT K_VARIABLE_NAME)
     string(MAKE_C_IDENTIFIER "${K_NAME}_metallib" K_VARIABLE_NAME)
   endif()
@@ -892,7 +896,7 @@ function(compile_slang_metal_rt_kernel)
     VERBATIM)
   add_custom_command(
     OUTPUT "${_dxil}"
-    COMMAND "${MGIP_DXC_EXECUTABLE}" -T cs_6_5 -E "${K_ENTRY}" "${_hlsl}" -Fo "${_dxil}"
+    COMMAND "${MGIP_DXC_EXECUTABLE}" ${K_DXC_FLAGS} -T cs_6_5 -E "${K_ENTRY}" "${_hlsl}" -Fo "${_dxil}"
     MAIN_DEPENDENCY "${_hlsl}"
     COMMENT "RT kernel HLSL->DXIL: ${K_NAME} ${K_ENTRY}"
     VERBATIM)

@@ -1,5 +1,6 @@
 #pragma once
 #include "HybridStagePass.h"
+#include "FrontierBudget.h"
 #include "../../graph/PassExecutor.h"
 #include "../../renderer/RendererSettings.h"
 #include <array>
@@ -25,19 +26,19 @@ public:
     const rhi::BufferHandle* compactSurfaceSlot{};
     // Changes apply at the next safe resize, never during graph recording.
     float resolutionScale{1.f};
-    float resolutionLimit{1.f};
+    FrontierBudget budget;
     float selectScale(float maximum) {
-        if (!settings.enabled || settings.resolutionBudgetMs<=0 || settings.view!=0) {
-            resolutionLimit=resolutionScale=maximum;
-            return maximum;
-        }
-        if (resolutionLimit!=maximum) resolutionScale=resolutionLimit=maximum;
-        return resolutionScale;
+        const auto& c=settings;
+        const bool dynamic=c.enabled && c.view==0 && c.resolutionBudgetMs>0;
+        budget.configure({c.frameBudgetMs,c.budgetMs,dynamic?c.resolutionBudgetMs:0.f,
+            dynamic?std::max(.5f,maximum):maximum,c.samples,c.adaptive,c.worldCache,
+            c.pathReuse>0 && c.reuseSpatial});
+        return resolutionScale=budget.current().scale;
     }
     const char* denoiser{"none"};
     void schedule(PassExecutor&, IndirectLighting&);
     void deactivate();
-    void shutdown() { state.reset(); retired.clear(); scalerPool.clear(); }
+    void shutdown();
 
 private:
     struct State;

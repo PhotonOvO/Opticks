@@ -24,6 +24,7 @@ struct VertexOutput
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
+    nointerpolation float winding : TEXCOORD7;
     float3 objectPos : TEXCOORD5;
     float3 previousObjectPos : TEXCOORD6;
 };
@@ -38,6 +39,9 @@ struct MetalIcbMaterialResources
 {
     Texture2D<float4> textures[LMaterialTextureCapacity];
     SamplerState sampler;
+#ifdef FRONTIER_VT_FEEDBACK
+    RWByteAddressBuffer pageFeedback;
+#endif
 };
 [[vk::binding(LBindTextures, LSetTextures)]]
 ParameterBlock<MetalIcbMaterialResources> materialResources;
@@ -52,6 +56,12 @@ Sampler2D inTexture[LMaterialTextureCapacity];
 #define sampleBindlessTexture(index, uv) inTexture[index].Sample(uv)
 #endif
 
+#include "frontier_virtual.h"
+float4 sampleMaterialMap(uint index,float2 uv) {
+    if(vtImage(index))return vtSample(index,uv,ddx(uv),ddy(uv),-1);
+    return sampleBindlessTexture(index,uv);
+}
+
 float4 readBaseTexture(uint index,float2 uv,uint tag){
     if(pagedBase(tag)){
         float2 table=pageTableUV(tag,uv);
@@ -63,7 +73,7 @@ float4 readBaseTexture(uint index,float2 uv,uint tag){
         return inTexture[index].SampleLevel(pageUV(tag,uv,page),0);
 #endif
     }
-    return sampleBindlessTexture(index,uv);
+    return sampleMaterialMap(index,uv);
 }
 
 // Set 1: Scene-level camera uniform buffer
@@ -118,14 +128,14 @@ VertexOutput vertexMain(VertexInput input)
     // Pass UV
     output.uv = input.texCoord;
     output.objectPos = input.position;
-    output.previousObjectPos = input.tangent.w == -4.0 ? input.tangent.xyz : input.position;
+    output.previousObjectPos = hasPreviousPosition(input.tangent.w) ? input.tangent.xyz : input.position;
+    float4 tangent = materialTangent(input.tangent);
 
-    // Transform normal and tangent to world space
-    // For normals/tangents (w=0), we use the same transform without translation
-    // Use mul(matrix, vector) for correct M×v transformation
-    output.worldNormal = normalize(mul(draw.modelMatrix, float4(input.normal, 0.0)).xyz);
-    output.worldTangent = normalize(mul(draw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
-    output.tangentW = input.tangent.w;
+    float3x3 m = (float3x3)draw.modelMatrix;
+    output.winding = orientation(m);
+    output.worldNormal = mul(materialCofactor(m),input.normal)*output.winding;
+    output.worldTangent = mul(m,tangent.xyz);
+    output.tangentW = tangent.w * output.winding;
 
     return output;
 }
@@ -137,6 +147,7 @@ struct VertexOutputMdi
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
+    nointerpolation float winding : TEXCOORD7;
     float3 objectPos : TEXCOORD5;
     float3 previousObjectPos : TEXCOORD6;
     nointerpolation uint drawIndex : TEXCOORD4;
@@ -161,10 +172,13 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     output.position = mul(camera.viewProjection, worldPos);
     output.uv = input.texCoord;
     output.objectPos = input.position;
-    output.previousObjectPos = input.tangent.w == -4.0 ? input.tangent.xyz : input.position;
-    output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
-    output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
-    output.tangentW = input.tangent.w;
+    output.previousObjectPos = hasPreviousPosition(input.tangent.w) ? input.tangent.xyz : input.position;
+    float4 tangent = materialTangent(input.tangent);
+    float3x3 m = (float3x3)mdiDraw.modelMatrix;
+    output.winding = orientation(m);
+    output.worldNormal = mul(materialCofactor(m),input.normal)*output.winding;
+    output.worldTangent = mul(m,tangent.xyz);
+    output.tangentW = tangent.w * output.winding;
     output.drawIndex = drawIndex;
     return output;
 }
@@ -204,7 +218,17 @@ float filterRoughness(float perceptualRoughness, float3 worldNormal)
     const float3 du = ddx(worldNormal);
     const float3 dv = ddy(worldNormal);
 #endif
-    return materialFilteredRoughness(perceptualRoughness, du, dv);
+    return materialFilteredRoughness(perceptualRoughness,du,dv);
+}
+
+// Position derivatives stay on the hardware primitive, including helper
+// invocations. Orient the plane independently of the viewport Y convention.
+float3 rasterFrame(float3 n, float3 p, float4x4 model, bool back)
+{
+    float3 face=mul(materialCofactor((float3x3)model),cross(ddx(p),ddy(p)));
+    float3 toEye=camera.cameraPosition-mul(model,float4(p,1)).xyz;
+    if((dot(face,toEye)<0)!=back)face=-face;
+    return materialOrientNormal(normalize(n),face);
 }
 
 struct GBufferOutput
@@ -236,35 +260,17 @@ GBufferOutput fragmentMain(
         }
     }
 
-    // 3. Normal: apply normal mapping if texture available
-    float3 worldNormal = normalize(input.worldNormal);
-
-    if(draw.normalTextureIndex >= 0)
+    bool back = isFrontFace != (input.winding > 0);
+    float3 worldNormal = rasterFrame(input.worldNormal,input.objectPos,draw.modelMatrix,back);
+    if (draw.normalTextureIndex >= 0)
     {
-        // Reconstruct positive tangent-space Z from XY (exact for standard OpenGL,
-        // [0,1]-Z, and BC5 two-channel normal maps), cap extreme crevice slopes,
-        // and guard against degenerate tangents.
-        uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
-        float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
-        float xy2 = dot(nXY, nXY);
-        if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
-        float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
-        float3 tangentNormal = normalize(float3(nXY, nZ));
-
-        float3 N = worldNormal;
-        float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
-        float tLen2 = dot(Traw, Traw);
-        if (tLen2 > 1.0e-6)
-        {
-            float3 T = Traw * rsqrt(tLen2);
-            float3 B = cross(N, T) * (input.tangentW < 0.0 ? -1.0 : 1.0);
-            worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
-        }
+        uint index = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
+        float2 xy = (sampleMaterialMap(index,input.uv).rg*2-1)*draw.normalScale;
+        worldNormal = materialMappedNormal(worldNormal,float4(input.worldTangent,input.tangentW),xy);
     }
-
-    // Flip normal for back faces (double-sided rendering support)
-    if (!isFrontFace)
+    if (back)
     {
+        if (!twoSided(uint(draw.materialWorkflow))) DEMO_DISCARD_FRAGMENT();
         worldNormal = -worldNormal;
     }
 
@@ -274,7 +280,7 @@ GBufferOutput fragmentMain(
     if(draw.metallicRoughnessTextureIndex >= 0)
     {
         uint index = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.metallicRoughnessTextureIndex));
-        mrSample = sampleBindlessTexture(index, input.uv);
+        mrSample = sampleMaterialMap(index, input.uv);
     }
     const float2 mr = materialMetalRough(uint(draw.materialWorkflow),
         float2(draw.metallicFactor, draw.roughnessFactor), mrSample);
@@ -285,7 +291,7 @@ GBufferOutput fragmentMain(
     if(draw.occlusionTextureIndex >= 0)
     {
         uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.occlusionTextureIndex));
-        float sampledAo = sampleBindlessTexture(occlusionTextureIndex, input.uv).r;
+        float sampledAo = sampleMaterialMap(occlusionTextureIndex, input.uv).r;
         ao = lerp(1.0, sampledAo, draw.occlusionStrength);
     }
 
@@ -293,7 +299,7 @@ GBufferOutput fragmentMain(
     if(draw.emissiveTextureIndex >= 0)
     {
         uint emissiveTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.emissiveTextureIndex));
-        emissive *= sampleBindlessTexture(emissiveTextureIndex, input.uv).rgb;
+        emissive *= sampleMaterialMap(emissiveTextureIndex, input.uv).rgb;
     }
 
     // Pack outputs（roughness 经 Geometric Specular AA 调制）
@@ -310,6 +316,12 @@ GBufferOutput fragmentMain(
 GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha)
 {
     const DrawUniformsStorage draw = drawData[input.drawIndex];
+#ifdef DEMO_METAL
+    // The ordered diagnostic draw contains all buckets. Keep blends for
+    // the forward pass and test alpha only on cutout surfaces.
+    if (maskAlpha && draw.alphaMode == LAlphaBlend) DEMO_DISCARD_FRAGMENT();
+    maskAlpha = maskAlpha && draw.alphaMode == LAlphaMask;
+#endif
     float4 color = draw.baseColorFactor;
     if(draw.baseColorTextureIndex >= 0)
     {
@@ -326,27 +338,17 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         }
     }
 
-    float3 worldNormal = normalize(input.worldNormal);
-    if(draw.normalTextureIndex >= 0)
+    bool back = isFrontFace != (input.winding > 0);
+    float3 worldNormal = rasterFrame(input.worldNormal,input.objectPos,draw.modelMatrix,back);
+    if (draw.normalTextureIndex >= 0)
     {
-        uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
-        float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
-        float xy2 = dot(nXY, nXY);
-        if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
-        float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
-        float3 tangentNormal = normalize(float3(nXY, nZ));
-        float3 N = worldNormal;
-        float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
-        float tLen2 = dot(Traw, Traw);
-        if (tLen2 > 1.0e-6)
-        {
-            float3 T = Traw * rsqrt(tLen2);
-            float3 B = cross(N, T) * (input.tangentW < 0.0 ? -1.0 : 1.0);
-            worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
-        }
+        uint index = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
+        float2 xy = (sampleMaterialMap(index,input.uv).rg*2-1)*draw.normalScale;
+        worldNormal = materialMappedNormal(worldNormal,float4(input.worldTangent,input.tangentW),xy);
     }
-    if (!isFrontFace)
+    if (back)
     {
+        if (!twoSided(uint(draw.materialWorkflow))) DEMO_DISCARD_FRAGMENT();
         worldNormal = -worldNormal;
     }
 
@@ -355,7 +357,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     if(draw.metallicRoughnessTextureIndex >= 0)
     {
         uint index = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.metallicRoughnessTextureIndex));
-        mrSample = sampleBindlessTexture(index, input.uv);
+        mrSample = sampleMaterialMap(index, input.uv);
     }
     const float2 mr = materialMetalRough(uint(draw.materialWorkflow),
         float2(draw.metallicFactor, draw.roughnessFactor), mrSample);
@@ -364,7 +366,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     if(draw.occlusionTextureIndex >= 0)
     {
         uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.occlusionTextureIndex));
-        float sampledAo = sampleBindlessTexture(occlusionTextureIndex, input.uv).r;
+        float sampledAo = sampleMaterialMap(occlusionTextureIndex, input.uv).r;
         ao = lerp(1.0, sampledAo, draw.occlusionStrength);
     }
 
@@ -372,7 +374,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     if(draw.emissiveTextureIndex >= 0)
     {
         uint emissiveTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.emissiveTextureIndex));
-        emissive *= sampleBindlessTexture(emissiveTextureIndex, input.uv).rgb;
+        emissive *= sampleMaterialMap(emissiveTextureIndex, input.uv).rgb;
     }
 
     GBufferOutput output;

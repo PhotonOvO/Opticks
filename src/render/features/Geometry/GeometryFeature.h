@@ -23,6 +23,7 @@ namespace demo
 		PipelineResources pipelines;
 		MeshPool sceneMeshPool{};
 		GPUMeshletBuffer meshletBuffer;
+        FrontierPageDraws streamed;
 		void markMeshletMetadataForFullRewrite() noexcept
 		{
 			meshletUploadDirty = true;

@@ -92,6 +92,8 @@ public:
   // alpha-blends it onto each drawable. Returns null handles when FG is inactive.
   virtual TextureHandle frameGenerationUiOverlayTexture() const { return {}; }
   virtual TextureViewHandle frameGenerationUiOverlayView() const { return {}; }
+  // Called only after the overlay was initialized for this frame.
+  virtual void markFrameGenerationUiOverlayWritten() {}
   // Native swapchain handles are backend-internal. Cast to VulkanSwapchain for
 };
 

@@ -25,10 +25,14 @@ namespace demo
 			uint32_t tlasBuilds{};
 			uint32_t tlasUpdates{};
             uint32_t blasRefits{};
-            bool hasDirtyBounds{};
+            bool hasDirtyBounds{}, emitterChanged{};
             glm::vec3 dirtyMin{},dirtyMax{};
 		} lastUpdate;
         uint64_t materialRevision{};
+        // Dense TLAS instance IDs change whenever a cluster is split. Motion
+        // history uses the source draw identity, stable across all cuts.
+        std::vector<uint32_t> pageDraws;
+        uint64_t poseRevision{};
 		rhi::SubmissionToken refitToken{};
 		using PatchRows = std::unordered_map<uint32_t, GPUGeometryMaterialDB::Patch>;
 		[[nodiscard]] const char* applyPatches(rhi::Device&, FrameScheduler&, UploadManager&, PatchRows&);
@@ -55,6 +59,7 @@ namespace demo
 				queue->wait(token);
 			};
 			rtgiInstanceCount = 0;
+            pageDraws.clear();
 			if (!asManager.rebuildScene(device, complete, draws, mesh, vertices, indices) ||
 			    !geometryMaterialDB.rebuild(device, complete, draws, mesh, material, vertices, indices, textures) ||
 			    asManager.getInstanceCount() != geometryMaterialDB.getInstanceCount())
@@ -73,11 +78,23 @@ namespace demo
 		{
 			refitToken = {};
 			lastUpdate = {};
-            materialRevision=0;
+            materialRevision=poseRevision=0;
+            pageDraws.clear();
 			topology = 0;
 			asManager.shutdown(device);
 			geometryMaterialDB.shutdown(device);
 			rtgiInstanceCount = 0;
 		}
+	};
+
+	// Snapshot of the source draw table. A streamed cut expands each draw
+	// into page instances, preserving the original raster material indices.
+	struct FrontierRayInput
+	{
+		RTSceneFeature* scene{};
+		uint64_t topology{};
+		std::vector<GPUGeometryMaterialDB::MaterialResolve> materials;
+		std::vector<rhi::TextureViewHandle> views;
+		std::vector<bool> dynamic;
 	};
 }

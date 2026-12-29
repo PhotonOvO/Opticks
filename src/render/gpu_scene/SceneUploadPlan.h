@@ -46,6 +46,7 @@ struct MeshUploadPlan {
   glm::vec3 localBoundsMin{0.0f};
   glm::vec3 localBoundsMax{0.0f};
   uint32_t primitiveIndex{std::numeric_limits<uint32_t>::max()};
+  std::vector<GeometryPageRange> pageRanges;
 };
 
 struct TextureUploadPlan {
@@ -67,6 +68,7 @@ struct MaterialCreatePlan {
   float normalScale{1.0f};
   float occlusionStrength{1.0f};
   float transmissionFactor{0.0f};
+  MaterialLayers layers{};
   glm::vec3 emissiveFactor{0.0f};
   int32_t baseColorTexture{-1};
   int32_t normalTexture{-1};
@@ -106,6 +108,16 @@ struct SceneUploadPlan {
   std::vector<InstanceCullRecord> cullRecords;
   std::vector<DescriptorUpdatePlan> descriptorUpdates;
   std::vector<DrawCommandBuildPlan> drawCommands;
+  // Runtime upload policy only. The source payload remains a single RGBA8 level.
+  bool generateMaterialMips{false};
+  // Software virtual images occupy their original descriptor. A table
+  // points into a separate physical atlas. Both must bypass mip generation.
+  enum class Role : uint8_t { ordinary, table, atlas };
+  std::vector<Role> textureRoles;
+  // Only a packed rectangle of initial contents travels through staging.
+  struct Placement {uint32_t width{},height{},tiles{};};
+  std::vector<Placement> placements;
+  Role role(size_t i) const noexcept {return i<textureRoles.size()?textureRoles[i]:Role::ordinary;}
 };
 
 enum class SceneUploadPlanError : uint8_t {

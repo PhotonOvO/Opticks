@@ -1,3 +1,4 @@
+#include "../diagnostics/FrontierTimeline.h"
 #include "UploadManager.h"
 
 #include <array>
@@ -190,6 +191,7 @@ rhi::SubmissionToken UploadManager::submitSlot(
   });
   require(slot.submission.isValid() && slot.submission.queue == channel.queue->identity(),
           "UploadManager received an invalid submission token");
+  frontier_trace::submitted(*channel.queue,slot.submission,*slot.commandBuffer);
   if(waitAfterSubmit)
     channel.queue->wait(slot.submission);
   channel.nextSlot = (channel.nextSlot + 1u)
@@ -207,7 +209,11 @@ rhi::SubmissionToken UploadManager::executeOn(
   Slot& slot = prepareSlot(channel);
   slot.allocator->reset(slot.submission);
   slot.commandBuffer->begin(*slot.allocator);
-  record(*slot.commandBuffer);
+  frontier_trace::device(*m_device);
+  {
+    frontier_trace::Span transfer("upload",slot.commandBuffer.get(),channel.queueClass);
+    record(*slot.commandBuffer);
+  }
   submitSlot(channel, slot, debugLabel, waitAfterSubmit);
   return slot.submission;
 }
@@ -230,8 +236,11 @@ rhi::SubmissionToken UploadManager::stageAndExecuteTransfer(
 
   slot.allocator->reset(slot.submission);
   slot.commandBuffer->begin(*slot.allocator);
-  record(*slot.commandBuffer,
-         StagingSlice{slot.stagingBuffer, 0, data.size()});
+  frontier_trace::device(*m_device);
+  {
+    frontier_trace::Span transfer("upload.staged",slot.commandBuffer.get(),channel.queueClass);
+    record(*slot.commandBuffer,StagingSlice{slot.stagingBuffer, 0, data.size()});
+  }
   return submitSlot(
     channel, slot,
     channel.queueClass == rhi::QueueClass::transfer

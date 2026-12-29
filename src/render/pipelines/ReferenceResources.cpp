@@ -67,11 +67,13 @@ namespace demo
 			{16, rhi::ArgumentType::sampledTexture,        rhi::ShaderStage::compute,
 			 GPUGeometryMaterialDB::kMaxBindlessMaterialTextures, true},
 		}};
-		const std::array<rhi::ArgumentBinding, 1> uavBindings{{
-			{0, rhi::ArgumentType::storageTexture, rhi::ShaderStage::compute, 1},
+		const std::array<rhi::ArgumentBinding, 2> uavBindings{{
+            {0, rhi::ArgumentType::storageTexture, rhi::ShaderStage::compute, 1},
+            {1, rhi::ArgumentType::storageBuffer, rhi::ShaderStage::compute, 1},
 		}};
-		const std::array<rhi::ArgumentBinding, 1> smpBindings{{
+		const std::array<rhi::ArgumentBinding, 2> smpBindings{{
 			{0, rhi::ArgumentType::sampler, rhi::ShaderStage::compute, 1},
+			{1, rhi::ArgumentType::sampler, rhi::ShaderStage::compute, 1},
 		}};
 
 		m_introRefSrvLayout = device.createArgumentLayout({.bindings = srvBindings, .debugName = "IntroRef.SRV"});

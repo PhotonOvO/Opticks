@@ -32,6 +32,9 @@ public:
   virtual void                deinit()                                                                           = 0;
   virtual SurfaceCapabilities queryCapabilities() const                                                          = 0;
   [[nodiscard]] virtual bool  isInitialized() const noexcept { return false; }
+  // Opt in before initialization. Unsupported backends cannot report
+  // actual display timestamps through this diagnostic.
+  [[nodiscard]] virtual bool enablePresentationTiming() { return false; }
   // Native surface handle is backend-internal. VulkanSurface exposes backendHandle() for
   // backend-internal swapchain init; upper layers must not call getBackendHandle() directly.
 };

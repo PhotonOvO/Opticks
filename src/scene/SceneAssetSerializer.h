@@ -12,7 +12,7 @@ public:
   // Bumped for projection identity, primitive, visibility, variant,
   // animation, source semantic-hash, texture source-image, and camera/light
   // source-identity fields.
-  static constexpr uint32_t kCurrentVersion = 14;
+  static constexpr uint32_t kCurrentVersion = 17; // glTF local-light units and MR specular factors
 
   [[nodiscard]] static std::filesystem::path buildAssetPath(const std::filesystem::path& sourcePath);
 

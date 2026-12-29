@@ -46,12 +46,12 @@ constexpr uint64_t kMaxReasonableModelPayloadBytes = 4ull << 30;
 constexpr std::array<uint8_t, 12> kKtx2Identifier{
     0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
 
-float convertGltfLightIntensity(SceneLightType type, float intensity, const tinygltf::Value& extras)
+float convertGltfLightIntensity(SceneLight& light, float intensity, const tinygltf::Value& extras)
 {
     // Some exporters also convert local radiometric intensities to photometric
     // values. Only undo the explicit conversion for those assets.
     constexpr float luminousEfficacy = 683.0f;
-    if(type == SceneLightType::directional)
+    if(light.type == SceneLightType::directional)
         return intensity / luminousEfficacy;
     if(extras.IsObject() && extras.Has("photometricCorrection"))
     {
@@ -64,6 +64,7 @@ float convertGltfLightIntensity(SceneLightType type, float intensity, const tiny
                 return intensity / luminousEfficacy;
         }
     }
+    light.intensityInCandela = true;
     return intensity;
 }
 
@@ -639,13 +640,6 @@ std::string readStringValue(const tinygltf::Value& object, const char* name, con
 
 }  // namespace
 
-// Forward declarations for tangent generation
-static std::vector<float> computeTangents(
-    const std::vector<float>& positions,
-    const std::vector<float>& normals,
-    const std::vector<float>& texCoords,
-    const std::vector<uint32_t>& indices
-);
 static void generateTangentsIfMissing(GltfMeshData& mesh);
 static int resolveTextureSourceIndex(const tinygltf::Model& model, int textureIndex);
 static void recordBasisuFallbackImages(const tinygltf::Model& model, GltfModel& outModel);
@@ -865,7 +859,7 @@ void GltfLoader::processLightDefinitions(const tinygltf::Model& model)
                                         static_cast<float>(gltfLight.color[2]));
             }
             light.intensity = convertGltfLightIntensity(
-                light.type, static_cast<float>(gltfLight.intensity), gltfLight.extras);
+                light, static_cast<float>(gltfLight.intensity), gltfLight.extras);
             light.range = static_cast<float>(gltfLight.range);
             light.innerConeAngle = static_cast<float>(gltfLight.spot.innerConeAngle);
             light.outerConeAngle = static_cast<float>(gltfLight.spot.outerConeAngle);
@@ -915,7 +909,7 @@ void GltfLoader::processLightDefinitions(const tinygltf::Model& model)
 
         light.color = readVec3Value(lightValue, "color", glm::vec3(1.0f));
         light.intensity = convertGltfLightIntensity(
-            light.type, readFloatValue(lightValue, "intensity", 1.0f), lightValue.Get("extras"));
+            light, readFloatValue(lightValue, "intensity", 1.0f), lightValue.Get("extras"));
         light.range = readFloatValue(lightValue, "range", 0.0f);
         light.innerConeAngle = 0.0f;
         light.outerConeAngle = glm::quarter_pi<float>();
@@ -1199,6 +1193,90 @@ bool GltfLoader::processNode(const tinygltf::Model& model,
     return true;
 }
 
+namespace {
+// Decoding into a temporary float row is exact for both unsigned joint
+// formats. Copy components because interleaved attributes can be unaligned.
+bool readInfluences(const tinygltf::Model& model, int index, size_t count, bool joints,
+                    std::vector<glm::vec4>& rows) {
+    if(index < 0 || size_t(index) >= model.accessors.size())return false;
+    const auto& a = model.accessors[index];
+    if(a.type != TINYGLTF_TYPE_VEC4 || a.count != count || a.bufferView < 0
+        || size_t(a.bufferView) >= model.bufferViews.size() || a.sparse.isSparse)return false;
+    const bool u8 = a.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE;
+    const bool u16 = a.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT;
+    if(u8 || u16) {
+        if(a.normalized == joints)return false;
+    } else if(joints || a.normalized || a.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT)return false;
+    const auto& view = model.bufferViews[a.bufferView];
+    if(view.buffer < 0 || size_t(view.buffer) >= model.buffers.size())return false;
+    const auto& data = model.buffers[view.buffer].data;
+    const int stride = a.ByteStride(view);
+    const int bytes = u8 ? 1 : u16 ? 2 : 4;
+    if(stride < bytes * 4 || view.byteOffset > data.size() || view.byteLength > data.size() - view.byteOffset
+       || a.byteOffset > view.byteLength || !count || 4u * bytes > view.byteLength - a.byteOffset
+       || count - 1 > (view.byteLength - a.byteOffset - 4u * bytes) / stride)return false;
+    rows.resize(count);
+    for(size_t i = 0; i < count; ++i) {
+        const auto* p = data.data() + view.byteOffset + a.byteOffset + i * stride;
+        for(int k = 0; k < 4; ++k, p += bytes) {
+            float value{};
+            if(u8)value = float(*p);
+            else if(u16) {
+                uint16_t n;
+                std::memcpy(&n, p, sizeof(n));
+                value = float(n);
+            } else std::memcpy(&value, p, sizeof(value));
+            if(a.normalized)value /= u8 ? 255.f : 65535.f;
+            if(!std::isfinite(value) || value < 0)return false;
+            rows[i][k] = value;
+        }
+    }
+    return true;
+}
+
+bool readSkin(const tinygltf::Model& model, int index, const tinygltf::Primitive& primitive,
+              size_t count, GltfSkinBinding& dst) {
+    if(size_t(index) >= model.skins.size() || !count)return false;
+    const auto& skin = model.skins[index];
+    if(skin.joints.empty() || skin.joints.size() > model.nodes.size())return false;
+    dst.joints = skin.joints;
+    dst.inverseBind.assign(skin.joints.size(), glm::mat4(1));
+    if(skin.inverseBindMatrices >= 0) {
+        std::vector<float> raw;
+        if(size_t(skin.inverseBindMatrices) >= model.accessors.size())return false;
+        const auto& a = model.accessors[skin.inverseBindMatrices];
+        if(a.count != skin.joints.size() || !readFloatAccessor(model, a, TINYGLTF_TYPE_MAT4, 16, raw)
+           || !std::all_of(raw.begin(), raw.end(), [](float x){return std::isfinite(x);}))return false;
+        for(size_t i = 0; i < a.count; ++i)dst.inverseBind[i] = glm::make_mat4(raw.data() + i * 16);
+    }
+    std::vector<glm::vec4> ids, weights;
+    std::vector<float> sums(count);
+    for(const auto& [name, accessor] : primitive.attributes) {
+        if(!name.starts_with("JOINTS_"))continue;
+        auto w = primitive.attributes.find("WEIGHTS_" + name.substr(7));
+        if(w == primitive.attributes.end() || dst.indices.size() > kMaxReasonableAccessorElements - count
+           || !readInfluences(model, accessor, count, true, ids)
+           || !readInfluences(model, w->second, count, false, weights))return false;
+        for(size_t i = 0; i < count; ++i) {
+            auto& row = dst.indices.emplace_back();
+            for(int k = 0; k < 4; ++k) {
+                row[k] = static_cast<uint16_t>(ids[i][k]);
+                if(row[k] >= skin.joints.size())return false;
+                sums[i] += weights[i][k];
+            }
+            dst.weights.push_back(weights[i]);
+        }
+    }
+    if(dst.weights.empty())return false;
+    for(size_t i = 0; i < dst.weights.size(); ++i) {
+        const float total = sums[i % count];
+        if(!std::isfinite(total) || total <= 0)return false;
+        dst.weights[i] /= total;
+    }
+    return true;
+}
+} // namespace
+
 bool GltfLoader::processMesh(const tinygltf::Model& model,
                               int meshIndex,
                               int nodeIndex,
@@ -1276,6 +1354,12 @@ bool GltfLoader::processMesh(const tinygltf::Model& model,
         }
         if (!readFloatAccessor(model, posAccessor, TINYGLTF_TYPE_VEC3, 3, meshData.positions)) {
             m_lastError = "Mesh POSITION accessor must be VEC3 float";
+            return false;
+        }
+
+        const int skin = model.nodes[nodeIndex].skin;
+        if(skin >= 0 && !readSkin(model, skin, primitive, vertexCount, meshData.skin)) {
+            m_lastError = "Invalid mesh skin, inverse bind matrices or joint influences";
             return false;
         }
 
@@ -1463,11 +1547,49 @@ void GltfLoader::processMaterials(const tinygltf::Model& model, GltfModel& outMo
             data.emissiveTexture = resolveTextureSourceIndex(model, mat.emissiveTexture.index);
         }
 
+        auto& layers = data.layers;
+        auto dataMap = [&](const auto& ext, const char* key) -> int {
+            int slot=-1;
+            if(readExtensionTextureIndex(model, ext, key, slot)) {
+                int texture=-1;
+                if(readTinyGltfInt(ext.Get(key).Get("index"),texture)) markTextureUsage(texture,kLinearUsage);
+            }
+            return slot;
+        };
+        if (auto it=mat.extensions.find("KHR_materials_clearcoat"); it!=mat.extensions.end()) {
+            const auto& ext=it->second;
+            layers.optical.x=readFloatExtensionFactor(ext,"clearcoatFactor",0.f);
+            layers.optical.y=readFloatExtensionFactor(ext,"clearcoatRoughnessFactor",0.f);
+            layers.maps.y=dataMap(ext,"clearcoatTexture");
+            layers.maps.z=dataMap(ext,"clearcoatRoughnessTexture");
+            layers.coatNormal=dataMap(ext,"clearcoatNormalTexture");
+            if(layers.coatNormal>=0)
+                layers.sigma.w=readFloatExtensionFactor(ext.Get("clearcoatNormalTexture"),"scale",1.f);
+        }
+        if (auto it=mat.extensions.find("KHR_materials_ior"); it!=mat.extensions.end()) {
+            float ior=readFloatExtensionFactor(it->second,"ior",1.5f);
+            layers.optical.z=ior==0.f ? 1e5f : std::max(ior,1.f);
+        }
+        if (auto it=mat.extensions.find("KHR_materials_volume"); it!=mat.extensions.end()) {
+            const auto& ext=it->second;
+            layers.optical.w=readFloatExtensionFactor(ext,"thicknessFactor",0.f);
+            layers.maps.w=dataMap(ext,"thicknessTexture");
+            const float meters=readFloatExtensionFactor(ext,"attenuationDistance",0.f);
+            const auto tint=readVec3Value(ext,"attenuationColor",glm::vec3(1));
+            if(meters>0.f)for(int c=0;c<3;++c)
+                layers.sigma[c]=-std::log(std::clamp(tint[c],1e-12f,1.f))/meters;
+        }
         const auto transmission = mat.extensions.find("KHR_materials_transmission");
         if(transmission != mat.extensions.end() && transmission->second.IsObject())
         {
+            layers.maps.x=dataMap(transmission->second,"transmissionTexture");
             const float value = readFloatExtensionFactor(transmission->second, "transmissionFactor", 0.0f);
             data.transmissionFactor = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+        }
+        if (auto it=mat.extensions.find("KHR_materials_specular"); it!=mat.extensions.end()) {
+            const auto& ext=it->second;
+            data.specularFactor=readVec3Value(ext,"specularColorFactor",glm::vec3(1))
+                * readFloatExtensionFactor(ext,"specularFactor",1.f);
         }
         const auto specGlossIt = mat.extensions.find("KHR_materials_pbrSpecularGlossiness");
         if(specGlossIt != mat.extensions.end() && specGlossIt->second.IsObject())
@@ -1656,11 +1778,11 @@ void GltfLoader::processImages(const tinygltf::Model& model, const std::filesyst
 }
 
 // Tangent generation using Lengyel's method
-static std::vector<float> computeTangents(
-    const std::vector<float>& positions,
-    const std::vector<float>& normals,
-    const std::vector<float>& texCoords,
-    const std::vector<uint32_t>& indices
+std::vector<float> computeMeshTangents(
+    std::span<const float> positions,
+    std::span<const float> normals,
+    std::span<const float> texCoords,
+    std::span<const uint32_t> indices
 ) {
     const size_t vertexCount = positions.size() / 3;
     std::vector<glm::vec3> tangents(vertexCount, glm::vec3(0.0f));
@@ -1685,7 +1807,11 @@ static std::vector<float> computeTangents(
         const glm::vec2 duv1 = uv1 - uv0;
         const glm::vec2 duv2 = uv2 - uv0;
 
-        const float r = 1.0f / (duv1.x * duv2.y - duv2.x * duv1.y);
+        // A triangle with collapsed UVs supplies no derivative. Do not
+        // contaminate a neighbouring valid face sharing the same vertex.
+        const float det = duv1.x * duv2.y - duv2.x * duv1.y;
+        if (!std::isfinite(det) || std::abs(det) < 1e-20f) continue;
+        const float r = 1.0f / det;
 
         const glm::vec3 tangent = r * (e1 * duv2.y - e2 * duv1.y);
         const glm::vec3 bitangent = r * (e2 * duv1.x - e1 * duv2.x);
@@ -1706,7 +1832,13 @@ static std::vector<float> computeTangents(
     for (size_t i = 0; i < vertexCount; ++i) {
         const glm::vec3 n(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]);
         glm::vec3 t = tangents[i] - n * glm::dot(n, tangents[i]);
-        t = glm::normalize(t);
+        const float len2 = glm::dot(t, t);
+        if (!std::isfinite(len2) || len2 <= 1e-20f) {
+            // A zero tangent disables normal mapping on an undefined frame.
+            result.insert(result.end(), 4, 0.0f);
+            continue;
+        }
+        t *= 1.0f / std::sqrt(len2);
 
         // Handedness (w component)
         const float w = (glm::dot(glm::cross(n, t), bitangents[i]) < 0.0f) ? -1.0f : 1.0f;
@@ -1722,7 +1854,7 @@ static std::vector<float> computeTangents(
 
 static void generateTangentsIfMissing(GltfMeshData& mesh) {
     if (mesh.tangents.empty() && !mesh.normals.empty() && !mesh.texCoords.empty() && !mesh.indices.empty()) {
-        mesh.tangents = computeTangents(mesh.positions, mesh.normals, mesh.texCoords, mesh.indices);
+        mesh.tangents = computeMeshTangents(mesh.positions, mesh.normals, mesh.texCoords, mesh.indices);
     }
 }
 

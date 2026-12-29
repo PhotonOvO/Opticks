@@ -13,6 +13,38 @@ namespace demo
 		explicit SessionSceneUpload(IndirectLighting& gi, SceneUpdates& scene) : m_gi(gi), m_sceneService(scene)
 		{}
 
+        const SceneUploadResult* frontierBinding() const override {return &m_sceneService.m_scene.upload.storage;}
+        bool frontierRays(FrontierRayInput& out) override {return m_gi.frontierRays(out);}
+        rhi::Device* frontierDevice() override {return &m_sceneService.m_submission.getRHIDevice();}
+        std::span<const shaderio::GPUCullObject> frontierObjects() const override {
+            return m_sceneService.m_geometryFeature.meshletCullObjectsCpu;
+        }
+        rhi::TextureHandle frontierTexture(uint32_t i) const override {
+            return m_sceneService.m_assets.physicalTexture(frontierBinding()->textures.at(i));
+        }
+        void frontierMaterialChanged() override {m_sceneService.advanceShadowContentVersion();}
+        void bindTextureFeedback(rhi::BufferHandle feedback) override {
+            auto& s=m_sceneService;
+            s.m_assets.bindTextureFeedback(feedback);
+            s.m_data.m_textureFeedback=s.m_assets.textureFeedback();
+            s.m_data.m_virtualTextures=!feedback.isNull();
+        }
+        void bindFrontierPages(const FrontierPageDraws& pages) override {
+            auto& geometry=m_sceneService.m_geometryFeature;
+            if(pages && (!pages.cull.isValid() || pages.objects.size()!=geometry.meshletBuffer.getMeshletCount()))
+                throw std::invalid_argument("Incompatible streamed draw table");
+            if(pages.version!=geometry.streamed.version) {
+                // Previous depth draws contain physical arena addresses.
+                // A changed cut must bootstrap from today's commands.
+                auto& bootstrap=m_sceneService.m_scene.visibility.bootstrap;
+                bootstrap.invalidateAllRaw();
+                bootstrap.invalidateAllSorted();
+                m_sceneService.advanceShadowContentVersion();
+            }
+            geometry.streamed=pages;
+            m_sceneService.refreshSceneView();
+        }
+
 		void initializeGltfUploadResult(const GltfModel& model, GltfUploadResult& outResult) const override
 		{ m_sceneService.initializeGltfUploadResult(model, outResult); }
 

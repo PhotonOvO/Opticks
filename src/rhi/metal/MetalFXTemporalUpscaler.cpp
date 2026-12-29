@@ -107,7 +107,6 @@ void MetalFXTemporalUpscaler::resize(uint32_t inputWidth, uint32_t inputHeight,
                     MTL::TextureUsageRenderTarget);
   texDesc->setStorageMode(MTL::StorageModePrivate);
   m_output = m_device->newTexture(texDesc);
-  texDesc->release();
 
   m_inputWidth = inputWidth;
   m_inputHeight = inputHeight;

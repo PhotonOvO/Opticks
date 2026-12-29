@@ -7,6 +7,8 @@
 #include <Metal/MTL4CommandQueue.hpp>
 #include <Metal/MTLEvent.hpp>
 
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -107,7 +109,30 @@ SubmissionToken MetalQueue::submit(const SubmitBatch& batch)
   }
 
   const uint64_t submissionValue = ++m_lastSubmittedValue;
-  m_queue->commit(nativeBuffers.data(), nativeBuffers.size());
+  static const bool trace = std::getenv("MGIP_FRONTIER_QUEUE_TRACE") != nullptr;
+  if(trace)
+  {
+    // Feedback can outlive the queue wrapper. Capture only the token, never
+    // the event or the device. Completion still requires the shared event.
+    const auto queue = m_identity;
+    auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
+    options->addFeedbackHandler([queue, submissionValue](MTL4::CommitFeedback* feedback) {
+      auto* error = feedback->error();
+      const double start = feedback->GPUStartTime();
+      const double end = feedback->GPUEndTime();
+      if(start <= 0 || end < start)
+        std::fprintf(stderr, "[FrontierClock] queue=%u generation=%u value=%llu start=%.9f end=%.9f\n",
+                     queue.index, queue.generation, static_cast<unsigned long long>(submissionValue), start, end);
+      std::fprintf(stderr, "[FrontierCommit] queue=%u generation=%u value=%llu gpu_ms=%.6f code=%ld domain=%s\n",
+                   queue.index, queue.generation, static_cast<unsigned long long>(submissionValue),
+                   (end - start) * 1000.,
+                   error ? static_cast<long>(error->code()) : 0L,
+                   error ? error->domain()->utf8String() : "none");
+    });
+    m_queue->commit(nativeBuffers.data(), nativeBuffers.size(), options.get());
+  }
+  else
+    m_queue->commit(nativeBuffers.data(), nativeBuffers.size());
   if(drawable != nullptr)
     m_queue->signalDrawable(drawable);
   m_queue->signalEvent(m_completionEvent, submissionValue);
@@ -122,6 +147,25 @@ SubmissionToken MetalQueue::submit(const SubmitBatch& batch)
   return token;
 }
 
+void MetalQueue::waitForDependencies(std::span<const SubmissionToken> dependencies)
+{
+  for(auto token : dependencies)
+  {
+    if(!token.isValid()) continue;
+    MetalQueue& producer = resolveQueue(token.queue);
+    if(producer.completedValue() < token.value)
+      m_queue->wait(producer.completionEvent(), token.value);
+  }
+}
+
+SubmissionToken MetalQueue::signalMapping()
+{
+  // Mapping commands execute on the queue outside a command buffer.
+  // Include them in retirement even if a later upload is cancelled.
+  m_queue->signalEvent(m_completionEvent, ++m_lastSubmittedValue);
+  return {m_identity, m_lastSubmittedValue};
+}
+
 bool MetalQueue::isComplete(SubmissionToken token) const
 {
   if(!token.isValid())
@@ -134,11 +178,15 @@ void MetalQueue::wait(SubmissionToken token)
 {
   if(!token.isValid())
     return;
-  MetalQueue& queue = resolveQueue(token.queue);
-  if(queue.completedValue() >= token.value)
+  resolveQueue(token.queue).waitForValue(token.value);
+}
+
+void MetalQueue::waitForValue(uint64_t value) const
+{
+  if(completedValue() >= value)
     return;
-  if(!queue.m_completionEvent->waitUntilSignaledValue(
-       token.value, std::numeric_limits<uint64_t>::max()))
+  if(!m_completionEvent->waitUntilSignaledValue(
+       value, std::numeric_limits<uint64_t>::max()))
   {
     throw std::runtime_error("Metal shared-event wait timed out");
   }
@@ -146,8 +194,9 @@ void MetalQueue::wait(SubmissionToken token)
 
 void MetalQueue::waitIdle()
 {
-  if(m_lastSubmittedValue != 0)
-    wait(SubmissionToken{m_identity, m_lastSubmittedValue});
+  // During device teardown earlier entries in the peer registry may already
+  // be destroyed. Draining this queue only depends on its own shared event.
+  waitForValue(m_lastSubmittedValue);
 }
 
 SubmissionToken MetalQueue::lastSubmittedToken() const noexcept

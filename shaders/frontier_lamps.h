@@ -88,7 +88,7 @@ float3 lampTransmission(float2 uv, float3 world, float3 ray)
             index = entry & LClusterLightIndexMask;
             if(index >= 256u) continue;
         }
-        float3 pos = pointLightBuffer[index].positionOrDirection;
+        float3 pos = decodeRasterLight(pointLightBuffer[index]).positionOrDirection;
         float3 relative = world - pos;
         if(dot(relative, relative) > 1.0) continue;
         int2 tile = int2(index & 15u, index >> 4) * size;

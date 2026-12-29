@@ -33,8 +33,9 @@ def difference(a, b):
                 rms=float(np.sqrt(np.mean(delta ** 2))))
 
 
-@lru_cache(None)
 def digest(path):
+    # Evidence checks must observe in-place replacement of a binary, source
+    # or capture. Never cache a verification digest solely by pathname.
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -42,7 +43,18 @@ def digest(path):
     return h.hexdigest()
 
 
-@lru_cache(None)
+@lru_cache(1024)
+def _asset_digest(path, identity):
+    return digest(path)
+
+
+def asset_hash(path):
+    # Repeated renders share large textures. Invalidate at a changed inode,
+    # length or timestamp and enumerate scene dependencies on every request.
+    s = path.stat()
+    return _asset_digest(path, (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
+
+
 def assets(scene):
     files = {"scene": digest(scene)}
     if scene.suffix.lower() == ".gltf":
@@ -50,8 +62,8 @@ def assets(scene):
         for entry in model.get("buffers", []) + model.get("images", []):
             uri = entry.get("uri", "")
             if uri and not uri.startswith("data:"):
-                files[uri] = digest(scene.parent / unquote(uri))
-    files["environment"] = digest(Path(os.environ["MGIP_ENVIRONMENT_PATH"]))
+                files[uri] = asset_hash(scene.parent / unquote(uri))
+    files["environment"] = asset_hash(Path(os.environ["MGIP_ENVIRONMENT_PATH"]))
     return files
 
 
@@ -100,7 +112,7 @@ def capture(args, scene, label, mode, *options, serial=False):
                 "max_bounces", "environment_intensity", "environment_yaw_degrees", "cycles_lights",
                 "width", "height", "denoised")
         if mode == "HybridRT":
-            keys += ("ray_bias", "ray_distance", "rays_per_lobe", "rt_frames", "compact", "restir")
+            keys += ("ray_bias", "ray_distance", "rays_per_lobe", "rt_frames", "compact", "restir", "rt_seed")
         else:
             keys += ("seed", "samples_per_dispatch", "target_spp")
         record.update({key: info[key] for key in keys})

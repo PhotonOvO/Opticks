@@ -39,12 +39,15 @@ public:
   [[nodiscard]] SubmissionToken lastSubmittedToken() const noexcept override;
 
   void waitDrawable(MTL::Drawable* drawable);
+  void waitForDependencies(std::span<const SubmissionToken>);
+  SubmissionToken signalMapping();
 
   [[nodiscard]] MTL4::CommandQueue* nativeQueue() const noexcept { return m_queue; }
   [[nodiscard]] MTL::SharedEvent* completionEvent() const noexcept { return m_completionEvent; }
   [[nodiscard]] uint64_t completedValue() const noexcept;
 
 private:
+  void waitForValue(uint64_t value) const;
   [[nodiscard]] MetalQueue& resolveQueue(QueueIdentity identity) const;
 
   MTL4::CommandQueue* m_queue{nullptr};

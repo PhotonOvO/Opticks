@@ -65,11 +65,22 @@ def capture(args, mode, vb, channel, returning=False):
 def compare_sum(total, terms):
     # These are separate renders, not MRTs from the same invocation. Keep both
     # the strict binary16 closure result and the cross-render energy error.
-    error = np.abs(total - sum(terms))
-    bad = error > 0.002 * np.abs(total) + 3.0e-7
+    combined = sum(terms)
+    error = np.abs(total - combined)
+    tolerance = 0.002 * np.abs(total) + 3.0e-7
+    bad = error > tolerance
+    worst = None
+    if bad.any():
+        # The largest absolute error can still be in tolerance on a bright pixel.
+        index = np.unravel_index(np.argmax(error - tolerance), error.shape)
+        y, x, channel = map(int, index)
+        worst = dict(x=x, y=y, channel="RGB"[channel], total=float(total[index]),
+                     terms=[float(t[index]) for t in terms], combined=float(combined[index]),
+                     residual=float(total[index] - combined[index]), tolerance=float(tolerance[index]))
     return dict(mae=float(error.mean()), max_error=float(error.max()),
                 relative_l1=float(error.sum() / max(np.abs(total).sum(), 1e-8)),
-                outside_half_tolerance=int(bad.sum()), outlier_fraction=float(bad.mean()))
+                outside_half_tolerance=int(bad.sum()), outlier_fraction=float(bad.mean()),
+                worst_outlier=worst)
 
 
 def measure(data):

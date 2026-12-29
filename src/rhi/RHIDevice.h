@@ -15,16 +15,26 @@
 #include "RHISurface.h"
 #include "RHISwapchain.h"
 #include "RHITypes.h"
+#include "RHITimestamp.h"
 
 #include <cassert>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <span>
 #include <vector>
 
 
 namespace demo::rhi
 {
+
+	// Single-level sampled RGBA8 tiles. Both indices are in tiles. One
+	// operation removes an old mapping or installs one new mapping.
+	struct SparseTextureMapping
+	{
+		uint32_t address{};
+		uint32_t physical{UINT32_MAX}; // unmap
+	};
 
 	// Vulkan-specific fields have been moved to VulkanDeviceCreateInfo (D-08).
 	// D3D12/Metal paths use only these backend-neutral fields.
@@ -90,9 +100,30 @@ namespace demo::rhi
 		[[nodiscard]] virtual uint64_t activeSurfaceCount() const noexcept { return 0; }
 	};
 
+    // Optional per-session observer. A physical resource is reported once,
+    // not once per view or bindless alias. Retire and release are separate:
+    // GPU clients can still hold a retired allocation until its last fence.
+    struct AllocationObserver {
+        enum class Kind { buffer, texture, bottom, top };
+        virtual ~AllocationObserver() = default;
+        virtual void allocated(const void* resource, Kind kind, const char* label,
+                               uint64_t requested, uint64_t physical) noexcept = 0;
+        virtual void retiring(const void* resource) noexcept = 0;
+        virtual void released(const void* resource) noexcept = 0;
+    };
+
 	class Device
 	{
+    protected:
+        AllocationObserver* m_allocationObserver{};
 	public:
+        // Install before uploading a scene, detach before destroying its host.
+        AllocationObserver* observeAllocations(AllocationObserver* observer) noexcept {
+            auto* previous=m_allocationObserver;
+            m_allocationObserver=observer;
+            return previous;
+        }
+
 		virtual ~Device() = default;
 
 		virtual void init(const DeviceCreateInfo& createInfo) = 0;
@@ -105,6 +136,8 @@ namespace demo::rhi
 		virtual CapabilityReport queryCapabilities() const = 0;
 		virtual bool supports(CapabilityTier tier) const = 0;
 		virtual const MemoryProperties& getPhysicalMemoryProperties() const = 0;
+		// Native device allocation sample, in bytes. Zero means unavailable.
+		[[nodiscard]] virtual uint64_t currentAllocatedBytes() const noexcept { return 0; }
 
 
 		virtual Queue* getQueue(QueueClass queueClass) = 0;
@@ -130,6 +163,9 @@ namespace demo::rhi
 
 		// GPU timestamp tick period in nanoseconds (for GPU profiling). 0 when unknown.
 		virtual float getTimestampPeriodNs() const { return 0.0f; }
+		// Most queues share a device clock. Backends with separate queue
+		// clocks supply a fresh correlation for the frame being recorded.
+		virtual TimestampCorrelation timestampCorrelation(QueueClass) const { return {}; }
 
 		// D3D12/Metal: conservative default — no capability assumed until backend overrides.
 		// Vulkan backend queries vkGetPhysicalDeviceFormatProperties with optimalTilingFeatures.
@@ -148,6 +184,13 @@ namespace demo::rhi
 		virtual TextureHandle createTexture(const TextureDesc&) = 0;
 
 		virtual void destroyTexture(TextureHandle handle) = 0;
+
+		// The placement path requires 64 x 64 RGBA8 tiles (16 KiB). Graphical
+		// queues order mapping changes after outstanding users and before uploads.
+		virtual bool supportsSparseRGBA8() const { return false; }
+		virtual TextureHandle createSparseTexture(const TextureDesc&, uint32_t /*physicalTiles*/) { return {}; }
+		virtual bool updateSparseTexture(TextureHandle, std::span<const SparseTextureMapping>) { return false; }
+
 
 		// ----- Modern GPU interface (Wave 0 contract) ----------------------------
 		// destroy* invalidates the logical handle immediately. For owned resources,
@@ -258,6 +301,10 @@ namespace demo::rhi
 
 		// --- Query pool ---
 		virtual QueryPoolHandle createQueryPool(uint32_t queryCount) = 0;
+		virtual QueryPoolHandle createTimestampPool(QueueClass, uint32_t queryCount)
+		{
+			return createQueryPool(queryCount);
+		}
         // Optional diagnostic. One unsigned invocation count per query, read
         // using the same availability/lifetime contract as timestamp pools.
         virtual QueryPoolHandle createFragmentInvocationPool(uint32_t) { return {}; }

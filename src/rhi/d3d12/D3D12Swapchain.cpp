@@ -4,7 +4,7 @@
 
 #define NOMINMAX
 #include <Windows.h>
-#include <d3d12.h>
+#include "D3D12Descriptors.h"
 #include <dxgi1_6.h>
 
 #include <algorithm>
@@ -321,7 +321,7 @@ void D3D12Swapchain::createBackBuffers()
 {
   auto* device = static_cast<ID3D12Device*>(m_d3d12Device);
   auto* heap = static_cast<ID3D12DescriptorHeap*>(m_rtvDescriptorHeap);
-  D3D12_CPU_DESCRIPTOR_HANDLE descriptor = heap->GetCPUDescriptorHandleForHeapStart();
+  D3D12_CPU_DESCRIPTOR_HANDLE descriptor = descriptors::cpuStart(heap);
 
   m_images.reserve(m_requestedImageCount);
   try

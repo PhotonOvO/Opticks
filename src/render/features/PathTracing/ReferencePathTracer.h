@@ -53,6 +53,7 @@ namespace demo
 		uint64_t lastRevisionHash{0u};
 		// Set when accumulation restarted this frame, so the GPU pass can overwrite instead of blend.
 		bool restartedThisFrame{true};
+		bool tracedThisFrame{}; // A converged replay has no new texture feedback.
 
 		[[nodiscard]] bool converged() const
 		{

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../scene/MaterialLayers.h"
+
 #include "../../rhi/RHICommandBuffer.h"
 #include "../../rhi/RHIDevice.h"
 #include "../../rhi/RHIHandles.h"
@@ -12,6 +14,7 @@
 #include <functional>
 #include <span>
 #include <vector>
+#include <utility>
 
 namespace demo
 {
@@ -42,7 +45,7 @@ namespace demo
 	static_assert(sizeof(EmissiveLightInstance) == 32u);
 
 	// GPU-side unified PBR material record shared between Raster and RT Hit Shading / Alpha-Test.
-	// 16-byte aligned (96 bytes total).
+	// 16-byte aligned. Keep the common first six vectors at their original offsets.
 	struct alignas(16) GPUMaterialData
 	{
 		glm::vec4 baseColorFactor{1.0f, 1.0f, 1.0f, 1.0f};
@@ -50,15 +53,21 @@ namespace demo
 		glm::vec4 pbrFactors{0.0f, 1.0f, 1.0f, 1.0f};     // x=metallic, y=roughness, z=normalScale, w=occlusionStrength
 		glm::vec4 alphaAndWorkflow{0.5f, 0.0f, 0.0f, 0.0f}; // x=alphaCutoff, y=alphaMode, z=materialWorkflow, w=flags
 		glm::ivec4 textureIndices0{-1, -1, -1, -1};       // x=baseColor, y=normal, z=metallicRoughness, w=occlusion
-		glm::ivec4 textureIndices1{-1, 0, 0, 0};          // x=emissive, yzw=reserved
+        glm::ivec4 textureIndices1{-1,-1,-1,-1}; // emissive, coat normal, reserved
+        glm::vec4 optical{0.f,0.f,1.5f,0.f};
+        glm::vec4 sigma{};
+        glm::ivec4 layerTextures{-1};
 	};
-	static_assert(sizeof(GPUMaterialData) == 96u);
+	static_assert(sizeof(GPUMaterialData) == 144u);
 	static_assert(offsetof(GPUMaterialData, baseColorFactor) == 0);
 	static_assert(offsetof(GPUMaterialData, emissiveFactor) == 16);
 	static_assert(offsetof(GPUMaterialData, pbrFactors) == 32);
 	static_assert(offsetof(GPUMaterialData, alphaAndWorkflow) == 48);
 	static_assert(offsetof(GPUMaterialData, textureIndices0) == 64);
 	static_assert(offsetof(GPUMaterialData, textureIndices1) == 80);
+    static_assert(offsetof(GPUMaterialData, optical) == 96);
+    static_assert(offsetof(GPUMaterialData, sigma) == 112);
+    static_assert(offsetof(GPUMaterialData, layerTextures) == 128);
 	static_assert(offsetof(RTInstanceShading, geometry) == 48);
 	static_assert(offsetof(RTInstanceShading, normalRow0) == 64);
 
@@ -83,11 +92,34 @@ namespace demo
 			float alphaCutoff{0.5f};
 			int32_t alphaMode{0};
 			int32_t materialWorkflow{0};
+			MaterialLayers layers{};
 			int32_t baseColorTextureIndex{-1};
 			int32_t normalTextureIndex{-1};
 			int32_t metallicRoughnessTextureIndex{-1};
 			int32_t occlusionTextureIndex{-1};
 			int32_t emissiveTextureIndex{-1};
+
+            // Called only for simpleOpaque(), which already rules out layer
+            // maps. Virtual indices carry a tag beyond the real descriptor
+            // array. Legacy paged albedo uses an ordinary descriptor instead.
+            [[nodiscard]] bool residentMaps() const noexcept {
+                auto resident=[](int32_t index){
+                    return index == -1 || static_cast<uint32_t>(index) < kMaxBindlessMaterialTextures;
+                };
+                return (materialWorkflow & 0x400000) == 0 &&
+                       resident(baseColorTextureIndex) && resident(normalTextureIndex) &&
+                       resident(metallicRoughnessTextureIndex) && resident(occlusionTextureIndex) &&
+                       resident(emissiveTextureIndex);
+            }
+
+            // Opaque coverage alone does not rule out a transmitting BSDF.
+            // Layer texture reads must also be preserved for page feedback.
+            [[nodiscard]] bool simpleOpaque() const noexcept {
+                return alphaMode == 0 && emissiveFactor.w == 0.f &&
+                       (materialWorkflow & 0x1000000) == 0 && !layers.active() &&
+                       layers.optical.x == 0.f && layers.optical.w == 0.f &&
+                       glm::all(glm::lessThan(layers.maps, glm::ivec4(0))) && layers.coatNormal < 0;
+            }
 		};
 
 		GPUGeometryMaterialDB() = default;
@@ -95,6 +127,15 @@ namespace demo
 
 		GPUGeometryMaterialDB(const GPUGeometryMaterialDB&) = delete;
 		GPUGeometryMaterialDB& operator=(const GPUGeometryMaterialDB&) = delete;
+
+		// Exchange an entire version, including native handles. No live
+		// handle can be overwritten by ordinary copy/move assignment.
+		void swap(GPUGeometryMaterialDB& other) noexcept
+		{
+			GPUGeometryMaterialDB tmp(std::move(*this));
+			*this=std::move(other);
+			other=std::move(tmp);
+		}
 
 		void shutdown(rhi::Device& device);
 
@@ -106,7 +147,7 @@ namespace demo
 			const std::function<MaterialResolve(const SceneUploadResult::SceneDrawRecord&, const MeshRecord&)>& materialLookup,
 			rhi::BufferHandle sharedVertexArray,
 			rhi::BufferHandle sharedIndexArray,
-			std::span<const rhi::TextureViewHandle> bindlessTextureViews);
+			std::span<const rhi::TextureViewHandle> bindlessTextureViews, bool borrowSharedArena = false);
 
 		[[nodiscard]] bool isValid() const noexcept
 		{
@@ -116,6 +157,12 @@ namespace demo
 		[[nodiscard]] rhi::BufferHandle getVertexArena() const noexcept { return m_vertexArena; }
 		[[nodiscard]] rhi::BufferHandle getIndexArena() const noexcept { return m_indexArena; }
 		[[nodiscard]] rhi::BufferHandle getInstanceShadingBuffer() const noexcept { return m_instanceShadingBuffer; }
+        [[nodiscard]] bool simpleOpaqueScene() const noexcept { return m_simpleOpaque; }
+        // Emission edits update the live light list without rebuilding textures.
+        [[nodiscard]] bool residentOpaqueWithoutEmitters() const noexcept {
+            return m_residentOpaque && m_emissiveLights.empty();
+        }
+        [[nodiscard]] bool hasTransmission() const noexcept { return m_hasTransmission; }
 		[[nodiscard]] rhi::BufferHandle getMaterialBuffer() const noexcept { return m_materialBuffer; }
 		[[nodiscard]] uint32_t getInstanceCount() const noexcept { return m_instanceCount; }
 		[[nodiscard]] rhi::BufferHandle getEmissiveLightBuffer() const noexcept { return m_emissiveBuffer; }
@@ -153,6 +200,9 @@ namespace demo
 		bool patchInstances(rhi::Device&, std::span<const Patch>, const std::function<bool()>& submitRefit);
 
 	private:
+		GPUGeometryMaterialDB(GPUGeometryMaterialDB&&) noexcept = default;
+		GPUGeometryMaterialDB& operator=(GPUGeometryMaterialDB&&) noexcept = default;
+		bool m_borrowedArena{};
 		void destroyArenaBuffers(rhi::Device& device);
 
 		rhi::BufferHandle m_vertexArena{};
@@ -178,6 +228,8 @@ namespace demo
 		std::vector<rhi::TextureViewHandle> m_bindlessTextureViews;
 		std::vector<uint32_t> m_instanceByDraw;
 		std::vector<GPUMaterialData> m_cpuMaterials;
+		bool m_hasTransmission{};
+        bool m_simpleOpaque{}, m_residentOpaque{};
 		std::vector<RTInstanceShading> m_cpuInstanceShading;
 	};
 } // namespace demo

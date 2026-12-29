@@ -922,7 +922,8 @@ namespace demo
 		uint32_t safeCount = m_visibilityInputs.objectCount;
 		const bool meshletCullStreamActive =
 			m_geometryFeature.enableExperimentalMeshletPath && m_geometryFeature.meshletBuffer.getMeshletCount() > 0u
-			&& m_visibilityInputs.gpuCullObjectBuffer == m_geometryFeature.meshletBuffer.getMeshletCullObjectBuffer();
+			&& (m_visibilityInputs.gpuCullObjectBuffer == m_geometryFeature.meshletBuffer.getMeshletCullObjectBuffer()
+                || (m_geometryFeature.streamed && m_visibilityInputs.gpuCullObjectBuffer==m_geometryFeature.streamed.cull));
 		if (!meshletCullStreamActive && m_data.m_sceneView.drawMeshHandleCount > 0u)
 		{
 			safeCount = std::min(safeCount, m_data.m_sceneView.drawMeshHandleCount);
@@ -1008,8 +1009,10 @@ namespace demo
 				}
 			}
 		}
-		const rhi::BufferHandle vertexBuffer = meshPool.getSharedVertexBufferRHIHandle();
-		const rhi::BufferHandle indexBuffer = m_peerScene.isMeshletRenderingActive()
+		const rhi::BufferHandle vertexBuffer = m_geometryFeature.streamed ? m_geometryFeature.streamed.arena
+            : meshPool.getSharedVertexBufferRHIHandle();
+		const rhi::BufferHandle indexBuffer = m_geometryFeature.streamed ? m_geometryFeature.streamed.arena
+            : m_peerScene.isMeshletRenderingActive()
 			? m_geometryFeature.meshletBuffer.getMeshletIndexBufferRHIHandle()
 			: meshPool.getSharedIndexBufferRHIHandle();
 
@@ -1069,8 +1072,10 @@ namespace demo
 				}
 			}
 		}
-		const rhi::BufferHandle vertexBuffer = meshPool.getSharedVertexBufferRHIHandle();
-		const rhi::BufferHandle indexBuffer = m_peerScene.isMeshletRenderingActive()
+		const rhi::BufferHandle vertexBuffer = m_geometryFeature.streamed ? m_geometryFeature.streamed.arena
+            : meshPool.getSharedVertexBufferRHIHandle();
+		const rhi::BufferHandle indexBuffer = m_geometryFeature.streamed ? m_geometryFeature.streamed.arena
+            : m_peerScene.isMeshletRenderingActive()
 			? m_geometryFeature.meshletBuffer.getMeshletIndexBufferRHIHandle()
 			: meshPool.getSharedIndexBufferRHIHandle();
 
@@ -1086,6 +1091,11 @@ namespace demo
 			.alphaTestMDIPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestMDIPipelineHandle(),
 #ifdef DEMO_FRONTIER_VB2
             .visibilityDevice = m_surfaceFeature.frontierVisibilityEnabled ? &m_submission.getRHIDevice() : nullptr,
+            .hardwareSurfaceDevice = m_surfaceFeature.frontierHardwareSurface &&
+                m_submission.getRHIDevice().getBackendInfo().type==rhi::BackendType::metal ?
+                &m_submission.getRHIDevice() : nullptr,
+            .stableRaster = m_surfaceFeature.frontierStableRaster &&
+                m_submission.getRHIDevice().getBackendInfo().type==rhi::BackendType::metal,
             .maxTrianglesPerCommand = m_peerScene.isMeshletRenderingActive()
                 ? m_geometryFeature.meshletBuffer.maxTriangleCount() : meshPool.maxTriangleCount(),
             .materialLayout = m_surfaceFeature.pipelines.gbufferArgumentLayouts[0],
@@ -1159,8 +1169,10 @@ namespace demo
 				break;
 			}
 		}
-		const rhi::BufferHandle vertexBuffer = meshPool.getSharedVertexBufferRHIHandle();
-		const rhi::BufferHandle indexBuffer = m_peerScene.isMeshletRenderingActive()
+		const rhi::BufferHandle vertexBuffer = m_geometryFeature.streamed ? m_geometryFeature.streamed.arena
+            : meshPool.getSharedVertexBufferRHIHandle();
+		const rhi::BufferHandle indexBuffer = m_geometryFeature.streamed ? m_geometryFeature.streamed.arena
+            : m_peerScene.isMeshletRenderingActive()
 			? m_geometryFeature.meshletBuffer.getMeshletIndexBufferRHIHandle()
 			: meshPool.getSharedIndexBufferRHIHandle();
 		m_surfaceFeature.bindForward(ForwardDrawView{

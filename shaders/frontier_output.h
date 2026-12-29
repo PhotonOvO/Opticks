@@ -23,8 +23,18 @@ static const uint kOutputF0 = 15;
 // part of the diffuse lobe for thin transmission.
 float3 frontierSpecularF0(float aux, float3 albedo, float metallic)
 {
-    if (aux >= 0.0) return lerp(float3(0.04), albedo, metallic);
-    uint q = f32tof16(-aux) - 1024u;
+    // Layered surfaces use -8 for HybridRT primary lookup. Raster shades the base layer.
+    if (aux >= 0.0 || aux == -8.0) return lerp(float3(0.04), albedo, metallic);
+    uint code = f32tof16(-aux);
+    if (code >= 0x5c00u) {
+        float root = float(code-0x5c00u)/4095.f;
+        return lerp(float3(root*root),albedo,metallic);
+    }
+    if (code >= 0x4c00u) {
+        float neutral = float(code - 0x4c00u) / 4095.f;
+        return float3(neutral * neutral);
+    }
+    uint q = code - 1024u;
     float3 f = float3(q & 31u, (q >> 5) & 31u, q >> 10) / float3(31,31,15);
     return f * f;
 }

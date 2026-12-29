@@ -61,7 +61,9 @@ namespace demo
 		// Diagnostic (MGIP_REF_TERMS bit3): evaluate local-light NEE only at the primary vertex, so the
 		// reference can be split into the same primary/secondary lanes the real-time pipeline reports.
 		uint32_t localNeePrimaryOnly{0u};
-		// Diagnostic (MGIP_REF_TERMS): bit0 sun NEE, bit1 local lights, bit2 specular in sun NEE.
+		// MGIP_REF_TERMS disables bit0 sun NEE, bit1 local lights, bit2 sun specular.
+		// bit4 selects pixel centers for coverage diagnostics only (never a parity reference).
+		// Bit3 limits local NEE to the primary hit. Bit4 samples the pixel center.
 		uint32_t disableTerms{0u};
 		// Sun angular radius in radians; 0 = delta light. Must equal DDGIConfig.rtSunAngularRadius so the
 		// reference and the real-time direct path shade the same sun.

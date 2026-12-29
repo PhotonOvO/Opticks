@@ -1,4 +1,6 @@
+#include "../diagnostics/FrontierTimeline.h"
 #include "AccelerationStructureManager.h"
+#include <stdexcept>
 
 #include "../../core/logger.h"
 
@@ -30,7 +32,7 @@ namespace demo
 			device.destroyAccelerationStructure(m_tlas);
 			m_tlas = {};
 		}
-		for (rhi::AccelerationStructureHandle& blas : m_blases)
+		if (!m_borrowedBlases) for (rhi::AccelerationStructureHandle& blas : m_blases)
 		{
 			if (!blas.isNull())
 			{
@@ -38,6 +40,7 @@ namespace demo
 				blas = {};
 			}
 		}
+		m_borrowedBlases = false;
 		m_blases.clear();
 		m_instances.clear();
         m_dynamicGeometry.clear();
@@ -82,6 +85,7 @@ namespace demo
 			.allowGpuAddress = true,
 			.debugName = "ASManager.Scratch",
 		});
+		if (!m_scratchBuffer.isValid()) throw std::runtime_error("AS scratch allocation failed");
 		m_scratchBufferCapacity = aligned;
 	}
 
@@ -282,6 +286,7 @@ namespace demo
 		// The build callback completes this batch before any compacted-size readback.
 		executeUpload([&](rhi::CommandBuffer& cmd)
 		{
+            frontier_trace::Span trace("as.blas",&cmd);
 			rhi::ComputeEncoder* enc = cmd.beginComputePass();
 			for (size_t i = 0; i < blasEntries.size(); ++i)
 			{
@@ -348,6 +353,7 @@ namespace demo
 			{
 				executeUpload([&](rhi::CommandBuffer& cmd)
 				{
+            frontier_trace::Span trace("as.compact",&cmd);
 					rhi::ComputeEncoder* enc = cmd.beginComputePass();
 					for (size_t idx : toCompactIndices)
 					{
@@ -391,12 +397,57 @@ namespace demo
                 m_dynamicGeometry[i] = blasEntries[src.blasIndex].geometry;
 		}
 
+		const auto tlasBytes = buildTop(device, executeUpload);
+		if (!tlasBytes) return false;
+		const double savedPct = totalUncompactedBytes > 0u
+			? 100.0 * (1.0 - static_cast<double>(totalCompactedBytes) / static_cast<double>(totalUncompactedBytes))
+			: 0.0;
+		LOGI("[ASManager] built %zu BLASes (%.2f MiB -> %.2f MiB compacted, -%.1f%%), %zu instances, TLAS %.2f MiB (gpuID=%llu)",
+		     m_blases.size(),
+		     static_cast<double>(totalUncompactedBytes) / (1024.0 * 1024.0),
+		     static_cast<double>(totalCompactedBytes) / (1024.0 * 1024.0),
+		     savedPct,
+		     m_instances.size(),
+		     static_cast<double>(tlasBytes) / (1024.0 * 1024.0),
+		     static_cast<unsigned long long>(getTlasGpuId(device)));
+		return !m_tlas.isNull();
+	}
+
+	uint64_t AccelerationStructureManager::buildPageTLAS(
+		rhi::Device& device, const Record& upload,
+		std::vector<rhi::AccelerationStructureHandle> blases,
+		std::vector<rhi::RTInstanceDesc> instances, std::vector<rhi::RTTriangleGeometryDesc> dynamic)
+	{
+		if (isValid() || blases.empty() || instances.empty() || dynamic.size() != instances.size()) return 0;
+		m_borrowedBlases = true;
+		m_blases = std::move(blases);
+		m_instances = std::move(instances);
+		m_dynamicGeometry = std::move(dynamic);
+		uint64_t scratch=0;
+		for (const auto& geometry : m_dynamicGeometry) if (geometry.vertexCount)
+		{
+			const rhi::AccelerationStructureBuildDesc d{
+				.type = rhi::AccelerationStructureType::bottomLevel,
+				.buildFlags = rhi::AccelerationStructureBuildFlags::preferFastTrace
+				            | rhi::AccelerationStructureBuildFlags::allowUpdate,
+				.geometries = std::span{&geometry,1},
+			};
+			scratch = std::max(scratch,device.queryAccelerationStructureSizes(d).updateScratchSize);
+		}
+		if (scratch) ensureScratchCapacity(device,scratch);
+		m_instanceByDraw.resize(m_instances.size());
+		for (uint32_t i=0; i<m_instances.size(); ++i) m_instanceByDraw[i]=i;
+		return buildTop(device, upload);
+	}
+
+	uint64_t AccelerationStructureManager::buildTop(rhi::Device& device, const Record& executeUpload)
+	{
 		const uint32_t stride = device.getRTInstanceStride();
 		const uint64_t instanceBytes = static_cast<uint64_t>(m_instances.size()) * static_cast<uint64_t>(stride);
 		if (stride == 0u || instanceBytes == 0u)
 		{
 			destroyAll(device);
-			return false;
+			return 0;
 		}
 		if (m_instanceBuffer.isNull() || m_instanceBufferCapacity < instanceBytes)
 		{
@@ -412,6 +463,7 @@ namespace demo
 				.allowGpuAddress = true,
 				.debugName = "ASManager.Instances",
 			});
+			if (!m_instanceBuffer.isValid()) return 0;
 			m_instanceBufferCapacity = capacity;
 		}
 		if (void* mapped = device.mapBuffer(m_instanceBuffer))
@@ -423,13 +475,13 @@ namespace demo
 			if (!packed)
 			{
 				destroyAll(device);
-				return false;
+				return 0;
 			}
 		}
 		else
 		{
 			destroyAll(device);
-			return false;
+			return 0;
 		}
 
 		const rhi::AccelerationStructureBuildFlags tlasFlags =
@@ -454,11 +506,13 @@ namespace demo
 			.debugName = "ASManager.TLAS",
 		});
 
+		if (!m_tlas.isValid()) return 0;
 		// Build ResidencySet BEFORE building TLAS so Metal 4 sees every referenced BLAS as resident!
 		rebuildResidencySet(device);
 
 		executeUpload([&](rhi::CommandBuffer& cmd)
 		{
+            frontier_trace::Span trace("as.tlas",&cmd);
 			bindResidency(cmd);
 			rhi::ComputeEncoder* enc = cmd.beginComputePass();
 			enc->buildAccelerationStructure(m_tlas, tlasDesc, m_scratchBuffer, 0u);
@@ -468,18 +522,7 @@ namespace demo
 			            rhi::HazardFlags::accelerationStructure);
 		});
 
-		const double savedPct = totalUncompactedBytes > 0u
-			? 100.0 * (1.0 - static_cast<double>(totalCompactedBytes) / static_cast<double>(totalUncompactedBytes))
-			: 0.0;
-		LOGI("[ASManager] built %zu BLASes (%.2f MiB -> %.2f MiB compacted, -%.1f%%), %zu instances, TLAS %.2f MiB (gpuID=%llu)",
-		     m_blases.size(),
-		     static_cast<double>(totalUncompactedBytes) / (1024.0 * 1024.0),
-		     static_cast<double>(totalCompactedBytes) / (1024.0 * 1024.0),
-		     savedPct,
-		     m_instances.size(),
-		     static_cast<double>(tlasSizes.accelerationStructureSize) / (1024.0 * 1024.0),
-		     static_cast<unsigned long long>(getTlasGpuId(device)));
-		return !m_tlas.isNull();
+		return tlasSizes.accelerationStructureSize;
 	}
 
 	bool AccelerationStructureManager::refitTLAS(
@@ -555,6 +598,7 @@ namespace demo
                 .geometries = std::span{&m_dynamicGeometry[change.instance], 1},
             };
             bindResidency(cmd);
+            frontier_trace::Span trace("as.blas_refit",&cmd);
             cmd.beginComputePass()->refitAccelerationStructure(blas, blas, desc, m_scratchBuffer, 0u);
             cmd.endEncoding();
             cmd.barrier(rhi::StageFlags::accelerationStructureBuild,
@@ -567,6 +611,7 @@ namespace demo
 
 	void AccelerationStructureManager::encodeRefit(rhi::CommandBuffer& cmd)
 	{
+        frontier_trace::Span trace("as.tlas_refit",&cmd);
 		const rhi::AccelerationStructureBuildDesc tlasDesc{
 			.type = rhi::AccelerationStructureType::topLevel,
 			.buildFlags = rhi::AccelerationStructureBuildFlags::preferFastTrace

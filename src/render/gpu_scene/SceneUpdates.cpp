@@ -153,10 +153,10 @@ namespace demo
 		const auto patch = m_scene.upload.index->prepare(asset, changes);
 		if (patch.poses.empty() && patch.materials.empty() && changes.deformations.empty()) return nullptr;
 
-		if (gi.needsRayTracingScene()) gi.ensureRayTracingScene();
-		const bool hybrid = m_data.m_useHybridGraph && m_rays && m_rays->scene.topology == m_scene.topology &&
+		if (!changes.pageGeometry && gi.needsRayTracingScene()) gi.ensureRayTracingScene();
+		const bool hybrid = !changes.pageGeometry && m_data.m_useHybridGraph && m_rays && m_rays->scene.topology == m_scene.topology &&
 		                    m_rays->scene.asManager.isValid();
-		if (gi.needsRayTracingScene() && !hybrid)
+		if (!changes.pageGeometry && gi.needsRayTracingScene() && !hybrid)
 			return "Requested RT scene is not ready";
 		if (hybrid && m_rays->scene.asManager.getInstanceCount() != m_rays->scene.geometryMaterialDB.getInstanceCount())
 			return "RT geometry and shading tables disagree";
@@ -837,6 +837,7 @@ namespace demo
 	void SceneUpdates::refreshSceneView()
 	{
 		VKDEMO_CPU_SCOPE("Renderer.RefreshSceneView");
+        m_data.m_textureFeedback=m_assets.textureFeedback();
 		m_data.m_sceneView.gpuSceneObjectBufferAddress = m_scene.registry.getBufferAddress();
 		m_peerVisibility.m_visibilityInputs.gpuCullObjectBufferAddress = m_scene.registry.getCullBufferAddress();
 		m_peerVisibility.m_visibilityInputs.gpuCullObjectBuffer = m_scene.registry.getCullBufferHandle();
@@ -952,6 +953,19 @@ namespace demo
 			shadowPackedSource != nullptr
 				? static_cast<uint32_t>(shadowPackedSource->shadowPackedMeshes.size())
 				: 0;
+        if(const auto& pages=m_geometryFeature.streamed) {
+            auto& inputs=m_peerVisibility.m_visibilityInputs;
+            inputs.gpuCullObjectBufferAddress=m_submission.getRHIDevice().getBufferGpuAddress(pages.cull);
+            inputs.gpuCullObjectBuffer=pages.cull;
+            inputs.overlayObjects=pages.objects.data();
+            inputs.objectCount=inputs.overlayObjectCount=uint32_t(pages.objects.size());
+            m_shadowFeature.shadowPackedVertexBufferRHI=pages.arena;
+            m_shadowFeature.shadowPackedIndexBufferRHI=pages.arena;
+            m_data.m_sceneView.shadowPackedVertexBuffer=pages.arena;
+            m_data.m_sceneView.shadowPackedIndexBuffer=pages.arena;
+            m_data.m_sceneView.shadowPackedMeshes=pages.shadows.data();
+            m_data.m_sceneView.shadowPackedMeshCount=uint32_t(pages.shadows.size());
+        }
 		m_data.m_sceneView.shadowContentVersion = m_shadowFeature.shadowContentVersion;
 		m_data.m_sceneView.sceneBoundsMin = glm::vec3(0.0f);
 		m_data.m_sceneView.sceneBoundsMax = glm::vec3(0.0f);

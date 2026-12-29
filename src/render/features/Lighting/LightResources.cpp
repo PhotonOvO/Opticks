@@ -2,12 +2,21 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstddef>
 #include <span>
 
 namespace demo
 {
 	namespace
 	{
+		// shaders/raster_light_storage.h reads four 16-byte rows.
+		static_assert(sizeof(shaderio::LightData) == 64);
+		static_assert(offsetof(shaderio::LightData, intensity) == 12);
+		static_assert(offsetof(shaderio::LightData, range) == 28);
+		static_assert(offsetof(shaderio::LightData, spotInnerAngle) == 44);
+		static_assert(offsetof(shaderio::LightData, lightType) == 48);
+		static_assert(offsetof(shaderio::LightData, spotOuterAngle) == 52);
+
 		constexpr uint64_t kCoarseBoundsElementSize = sizeof(uint16_t) * 4;
 
 		rhi::BufferHandle createStorageBuffer(rhi::Device& device, uint64_t size, rhi::MemoryUsage memoryUsage)

@@ -251,6 +251,7 @@ void writeMaterial(std::ostream& stream, const SceneMaterial& mat) {
   writePod(stream, mat.occlusionStrength);
   writePod(stream, mat.specularFactor);
   writePod(stream, mat.transmissionFactor);
+  writePod(stream, mat.layers);
   writePod(stream, mat.emissiveFactor);
   writePod(stream, mat._padding);
   writePod(stream, mat.baseColorTexture);
@@ -273,7 +274,8 @@ bool readMaterial(std::istream& stream, SceneMaterial& mat) {
       && readPod(stream, mat.roughnessFactor)
       && readPod(stream, mat.normalScale)
       && readPod(stream, mat.occlusionStrength)
-      && readPod(stream, mat.specularFactor) && readPod(stream, mat.transmissionFactor) && readPod(stream, mat.emissiveFactor)
+      && readPod(stream, mat.specularFactor) && readPod(stream, mat.transmissionFactor)
+      && readPod(stream, mat.layers) && readPod(stream, mat.emissiveFactor)
       && readPod(stream, mat._padding)
       && readPod(stream, mat.baseColorTexture)
       && readPod(stream, mat.normalTexture)
@@ -501,9 +503,10 @@ void writeLight(std::ostream& stream, const SceneLight& light) {
   writePod(stream, light.outerConeAngle);
   writePod(stream, light.sourceLightIndex);
   writePod(stream, light.runtimeIdentity);
+  writePod(stream, light.intensityInCandela);
 }
 
-bool readLight(std::istream& stream, SceneLight& light) {
+bool readLight(std::istream& stream, SceneLight& light, uint32_t version) {
   return readString(stream, light.name)
       && readPod(stream, light.nodeIndex)
       && readPod(stream, light.type)
@@ -514,7 +517,8 @@ bool readLight(std::istream& stream, SceneLight& light) {
       && readPod(stream, light.innerConeAngle)
       && readPod(stream, light.outerConeAngle)
       && readPod(stream, light.sourceLightIndex)
-      && readPod(stream, light.runtimeIdentity);
+      && readPod(stream, light.runtimeIdentity)
+      && (version < 16 || readPod(stream, light.intensityInCandela));
 }
 
 } // namespace
@@ -790,7 +794,7 @@ bool SceneAssetSerializer::load(const std::filesystem::path& assetPath, SceneAss
       return false;
     }
 
-    if (std::memcmp(header.magic, kAssetMagic, sizeof(kAssetMagic)) != 0 || header.version != kAssetVersion) {
+    if (std::memcmp(header.magic, kAssetMagic, sizeof(kAssetMagic)) != 0 || (header.version != 15 && header.version != 16 && header.version != kAssetVersion)) {
       m_lastError = "Unsupported asset format";
       return false;
     }
@@ -874,7 +878,7 @@ bool SceneAssetSerializer::load(const std::filesystem::path& assetPath, SceneAss
     // Read lights
     stream.seekg(static_cast<std::streamoff>(table.lightsOffset), std::ios::beg);
     for(SceneLight& light : loaded.lights) {
-      if(!readLight(stream, light)) {
+      if(!readLight(stream, light, header.version)) {
         m_lastError = "Failed to read light payload";
         return false;
       }

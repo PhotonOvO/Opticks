@@ -14,6 +14,7 @@
 #include <functional>
 #include <span>
 #include <vector>
+#include <utility>
 
 namespace demo
 {
@@ -31,6 +32,15 @@ namespace demo
 		AccelerationStructureManager(const AccelerationStructureManager&) = delete;
 		AccelerationStructureManager& operator=(const AccelerationStructureManager&) = delete;
 
+		// Exchange an entire version, including native handles. No live
+		// handle can be overwritten by ordinary copy/move assignment.
+		void swap(AccelerationStructureManager& other) noexcept
+		{
+			AccelerationStructureManager tmp(std::move(*this));
+			*this=std::move(other);
+			other=std::move(tmp);
+		}
+
 		void shutdown(rhi::Device& device);
 
 		// Caller retires previous readers. Each upload must complete before
@@ -43,6 +53,13 @@ namespace demo
 			const std::function<const MeshRecord*(MeshHandle)>& meshLookup,
 			rhi::BufferHandle sharedVertexArray,
 			rhi::BufferHandle sharedIndexArray);
+
+		// The caller holds leases on the referenced page BLASes, and
+		// publishes this manager only after the producer completes.
+		using Record = std::function<void(std::function<void(rhi::CommandBuffer&)>)>;
+		uint64_t buildPageTLAS(rhi::Device&, const Record&,
+		                       std::vector<rhi::AccelerationStructureHandle>,
+		                       std::vector<rhi::RTInstanceDesc>, std::vector<rhi::RTTriangleGeometryDesc>);
 
 		// Updates instance transforms in-place on the frame's command buffer without
 		// rebuilding BLASes or stalling the CPU/GPU. Returns true if a refit was encoded.
@@ -73,6 +90,10 @@ namespace demo
 		}
 
 	private:
+		AccelerationStructureManager(AccelerationStructureManager&&) noexcept = default;
+		AccelerationStructureManager& operator=(AccelerationStructureManager&&) noexcept = default;
+		bool m_borrowedBlases{};
+		uint64_t buildTop(rhi::Device&, const Record&);
 		void destroyAll(rhi::Device& device);
 		void ensureScratchCapacity(rhi::Device& device, uint64_t requiredBytes);
 		void rebuildResidencySet(rhi::Device& device);

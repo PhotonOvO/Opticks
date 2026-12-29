@@ -1,4 +1,6 @@
 #pragma once
+
+#include "../../scene/MaterialLayers.h"
 #include "RasterFrameResources.h"
 #include "FrameHistory.h"
 #include "../renderer/DeviceSession.h"
@@ -94,6 +96,7 @@ namespace demo
 			float normalScale = 1.0f;
 			float occlusionStrength = 1.0f;
 			float transmissionFactor{0.0f};
+			MaterialLayers layers{};
 			glm::vec3 emissiveFactor{0.0f};
 			int32_t alphaMode = 0; // 0=OPAQUE, 1=MASK, 2=BLEND
 			float alphaCutoff = 0.5f;
@@ -372,6 +375,9 @@ namespace demo
 			m_resourceBinding = binding;
 		}
 		void clearResourceBinding() noexcept;
+        rhi::TextureHandle physicalTexture(TextureHandle) const;
+        rhi::BufferHandle textureFeedback() const;
+        void bindTextureFeedback(rhi::BufferHandle);
 		[[nodiscard]] rhi::ArgumentTableHandle getGraphicsMaterialArgumentTable() const;
 		// Get material baseColorFactor and texture info for glTF rendering
 		// CPU material pool only. No argument table or in-flight buffer writes.
@@ -902,6 +908,7 @@ namespace demo
 		void ensurePersistentIndirectStreamBuffer(PerFrameResources::FrameUserData& frameUserData,
 		                                                   uint32_t requiredDrawCount);
 		void updateShadowCullingBuffers(const FrameContext& frame, const RenderParams& params, const RenderSceneView* sceneView);
+		bool readCullingStats(rhi::SubmissionToken token, shaderio::GPUCullStats& output) const;
 		void cacheGPUCullingStats(const FrameContext& frame, bool readOverlayObjects);
 	};
 

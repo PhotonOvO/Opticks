@@ -20,6 +20,7 @@ class ArgumentEncoder;
 class Buffer;
 class ComputePipelineState;
 class DepthStencilState;
+class Heap;
 class Library;
 class RenderPipelineState;
 class ResidencySet;
@@ -47,6 +48,7 @@ struct MetalBufferRecord
 struct MetalTextureRecord
 {
   MTL::Texture* nativeTexture{nullptr};
+  MTL::Heap* sparseHeap{nullptr};
   TextureDesc desc{};
   std::string debugName;
   SubmissionTokenSet pendingUses{};

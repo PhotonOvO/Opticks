@@ -18,6 +18,7 @@
 
 namespace demo
 {
+	struct FrontierRayInput;
 	class ISurfaceFactory
 	{
 	public:
@@ -40,6 +41,14 @@ namespace demo
 	{
 	public:
 		virtual ~ISceneUpload() = default;
+        virtual const SceneUploadResult* frontierBinding() const {return nullptr;}
+        virtual bool frontierRays(FrontierRayInput&) {return false;}
+        virtual rhi::Device* frontierDevice() {return nullptr;}
+        virtual std::span<const shaderio::GPUCullObject> frontierObjects() const {return {};}
+        virtual rhi::TextureHandle frontierTexture(uint32_t) const {return {};}
+        virtual void bindTextureFeedback(rhi::BufferHandle) {}
+        virtual void frontierMaterialChanged() {}
+        virtual void bindFrontierPages(const FrontierPageDraws&) {}
 		virtual void initializeGltfUploadResult(const GltfModel& model, GltfUploadResult& outResult) const = 0;
 		virtual void uploadGltfModelBatch(
 			const GltfModel& model,
@@ -118,6 +127,9 @@ namespace demo
 		virtual ~ITelemetry() = default;
 		virtual const shaderio::GPUCullStats& getLastGPUCullingStats() const = 0;
 		virtual bool isGPUCullingStatsValid() const = 0;
+		// Nonblocking. Headless captures can target their own completed
+		// submission instead of inheriting a previous overlay observation.
+		virtual bool readCullingStats(rhi::SubmissionToken, shaderio::GPUCullStats&) const { return false; }
 		virtual RuntimeProfileSnapshot getRuntimeProfileSnapshot() const = 0;
 		virtual rhi::RHIHotPathCounters getRhiHotPathCounters() const noexcept = 0;
 		virtual HybridTelemetrySnapshot getHybridTelemetrySnapshot() const noexcept = 0;

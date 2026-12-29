@@ -53,7 +53,7 @@ def main():
         if a['mode'] == 'HybridRT':
             keys += ('rt_frames', 'rays_per_lobe', 'ray_bias', 'ray_distance', 'compact', 'restir',
                      'tvb2_active', 'vb_materials', 'rt_upscale', 'rt_adaptive', 'rt_cache',
-                     'rt_motion', 'rt_guiding', 'rt_wavefront', 'rt_light_tree', 'rt_reuse', 'rt_resolution_ms', 'rt_frame_ms', 'rt_budget_ms')
+                     'rt_motion', 'rt_seed', 'rt_guiding', 'rt_wavefront', 'rt_light_tree', 'rt_reuse', 'rt_resolution_ms', 'rt_frame_ms', 'rt_budget_ms')
         else:
             keys += ('seed', 'samples_per_dispatch', 'target_spp')
         for key in keys:
@@ -133,7 +133,7 @@ def main():
     run('reconstructed', **all_on, scale=.666667, rt_upscale=1)
     run('dynamic', 36, **all_on, rt_resolution_ms=2, rt_upscale=1)
     require(len(report['dynamic']['sizes']) > 1, 'no resolution changes')
-    # Isolate split traversal from the estimator and all unordered cache writes.
+    # Compare full wavefront traversal with the inline estimator, cache off.
     opts = dict(rt_adaptive=1, rt_view='Noisy', rt_reuse='PT', rt_guiding=1, vb_materials=1)
     scalar = run('inline', 8, **opts)
     split = run('split', 8, **opts, rt_wavefront=1)

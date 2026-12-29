@@ -439,7 +439,8 @@ else()
   if(APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS AND USE_SLANG)
     add_compile_definitions(DEMO_FRONTIER_VB2=1)
   else()
-    list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_vb.slang")
+    list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_vb.slang"
+         "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_traversal.slang")
   endif()
   list(REMOVE_ITEM SHADER_SLANG_FILES "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_pt.slang")
 endif()
@@ -624,12 +625,45 @@ if(USE_SLANG)
       OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
       HEADER_VAR FRONTIER_METAL_HEADER
       AVAILABLE_VAR FRONTIER_METAL_AVAILABLE
+      # Keep multiply/add and reciprocal ordering across inline and
+      # queue boundaries, including stored ReSTIR normalization.
+      DXC_FLAGS -Gis
       EXTRA_FLAGS -DFRONTIER_METAL_FX=1 ${frontier_flags}
-      SRV 529 UAV 19 SMP 2)
+      SRV 529 UAV 20 SMP 2)
     if(FRONTIER_METAL_AVAILABLE)
       add_compile_definitions(DEMO_FRONTIER_METAL_HYBRID=1)
     endif()
     list(APPEND GENERATED_SHADER_METAL_HEADERS "${FRONTIER_METAL_HEADER}")
+    # MSC consumes DXIL. Bake the program family before conversion so
+    # register pressure in path shifting does not penalize every phase.
+    if(FRONTIER_METAL_AVAILABLE)
+      # Specialize only after classifying the whole TLAS. The resident
+      # variant shares the opaque intersection and shadow program. Its
+      # shading programs require real descriptors and no mesh emitters.
+      foreach(family IN ITEMS surface wave rays temporal spatial validate
+                              opaque_wave opaque_rays opaque_temporal opaque_spatial opaque_validate
+                              resident_wave resident_temporal resident_spatial resident_validate)
+        string(TOUPPER "${family}" key)
+        set(specialization_flags "")
+        if(key MATCHES "^(OPAQUE|RESIDENT)_(.+)$")
+          set(key "${CMAKE_MATCH_2}")
+          if(family MATCHES "^resident_")
+            list(APPEND specialization_flags -DFRONTIER_RESIDENT_NO_EMITTERS=1)
+          endif()
+          list(APPEND specialization_flags -DFRONTIER_SIMPLE_OPAQUE=1)
+        endif()
+        compile_slang_metal_rt_kernel(
+          NAME frontier_${family}
+          SHADER_FILE "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.frontier_hybrid.slang"
+          ENTRY frontierHybridMain
+          OUTPUT_DIR "${SHADER_OUTPUT_DIR}"
+          HEADER_VAR FRONTIER_STAGE_HEADER
+          DXC_FLAGS -Gis
+          EXTRA_FLAGS -DFRONTIER_METAL_FX=1 ${frontier_flags} -DFRONTIER_PROGRAM_${key}=1 ${specialization_flags}
+          SRV 529 UAV 20 SMP 2)
+        list(APPEND GENERATED_SHADER_METAL_HEADERS "${FRONTIER_STAGE_HEADER}")
+      endforeach()
+    endif()
     # ReSTIR DI temporal reuse for Step 8 (feature 002, T031).
     compile_slang_metal_rt_kernel(
       NAME intro_restir_di
@@ -947,6 +981,7 @@ add_library(opticks_rendering OBJECT
   src/render/pipelines/TemporalBindings.h
   src/render/pipelines/TemporalBindings.cpp
   src/render/diagnostics/PassProfiler.cpp
+  src/render/diagnostics/FrontierTimeline.cpp
   src/render/gpu_scene/GPUSceneBuilder.cpp
   src/render/gpu_scene/GPUSceneBuilder.h
   src/render/pipelines/ReferenceRecording.cpp
@@ -1358,6 +1393,10 @@ endif()
 if(USE_SLANG)
   target_compile_definitions(opticks_rendering PUBLIC USE_SLANG)
 endif()
+if(USE_SLANG AND ((APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS) OR (WIN32 AND DEMO_ENABLE_D3D12)))
+  target_sources(opticks_rendering PRIVATE src/render/gpu_scene/FrontierTraversal.cpp
+    src/render/gpu_scene/FrontierPagePool.cpp)
+endif()
 if(APPLE AND DEMO_ENABLE_METAL4 AND USE_SLANG)
   target_compile_definitions(opticks_renderer PRIVATE DEMO_HAS_EMBEDDED_METAL_SHADERS=1)
   target_compile_definitions(opticks_rendering PRIVATE DEMO_HAS_EMBEDDED_METAL_SHADERS=1)
@@ -1510,8 +1549,21 @@ endif()
 if(WIN32 OR (APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS))
   add_library(mgip_render_host STATIC EXCLUDE_FROM_ALL
     src/integration/FeatureCatalog.cpp src/integration/FeatureCatalog.h
-    src/integration/RenderHost.cpp src/integration/RenderHost.h)
+    src/integration/RenderHost.cpp src/integration/RenderHost.h
+    src/integration/FrontierEnvelope.cpp src/integration/FrontierEnvelope.h
+    src/integration/FrontierGeometry.cpp src/integration/FrontierGeometry.h
+    src/integration/FrontierVirtualTexture.cpp src/integration/FrontierVirtualTexture.h
+    src/integration/FrontierGeometryScene.cpp src/integration/FrontierGeometryScene.h)
+  if(USE_SLANG AND ((APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS) OR (WIN32 AND DEMO_ENABLE_D3D12)))
+    target_sources(mgip_render_host PRIVATE src/integration/FrontierStream.cpp
+        src/integration/FrontierRayStream.cpp src/integration/FrontierMotion.cpp
+        src/integration/FrontierSkinning.cpp src/integration/FrontierMemory.cpp
+        src/integration/FrontierTextureStream.cpp)
+  endif()
   target_link_libraries(mgip_render_host PUBLIC opticks_renderer tinygltf)
+  if(WIN32)
+    target_link_libraries(mgip_render_host PRIVATE Psapi)
+  endif()
   add_executable(MGIPViewer EXCLUDE_FROM_ALL tools/viewer/Viewer.cpp)
   target_link_libraries(MGIPViewer PRIVATE mgip_render_host SDL3::SDL3)
   add_library(MGIPNative SHARED EXCLUDE_FROM_ALL tools/blender/Native.cpp)
@@ -1554,7 +1606,31 @@ if(WIN32 OR (APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS))
     add_executable(MGIPShaderBuild EXCLUDE_FROM_ALL src/rhi/d3d12/BlenderShaderBuild.cpp)
     target_link_libraries(MGIPShaderBuild PRIVATE opticks_renderer)
     set(dxil_file mgip_live/MGIPShaders.cbor)
-    set(dxil_stage COMMAND "$<TARGET_FILE:MGIPShaderBuild>"
+    set(dxil_builder "$<TARGET_FILE:MGIPShaderBuild>")
+    if(CMAKE_CROSSCOMPILING AND CMAKE_HOST_APPLE)
+      # Use the same packaging, reflection and serialization code against the
+      # Windows build's SPIR-V. The target executable cannot run on the Mac.
+      set(dxil_builder "${CMAKE_CURRENT_BINARY_DIR}/MGIPShaderBuildHost")
+      set(dxil_dependency "${dxil_builder}")
+      set(dxil_source "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/d3d12")
+      set(dxil_defines)
+      if(MGIP_FRONTIER_NRD)
+        list(APPEND dxil_defines "-DMGIP_NRD_SHADERS=\"${MGIP_NRD_ROOT}/Shaders\"")
+      endif()
+      add_custom_command(OUTPUT "${dxil_builder}"
+        COMMAND /usr/bin/xcrun --sdk macosx clang++ -std=c++20 -O2
+          "-I${tinygltf_SOURCE_DIR}" "-I${CMAKE_CURRENT_SOURCE_DIR}"
+          "-DDEMO_SLANGC_PATH=\"${Slang_SLANGC_EXECUTABLE}\""
+          "-DDEMO_DXC_PATH=\"${DEMO_DXC_EXECUTABLE}\""
+          "-DDEMO_SHADER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/shaders\""
+          "-DDEMO_SHADER_AUTOGEN_DIR=\"${SHADER_OUTPUT_DIR}\"" ${dxil_defines}
+          "${dxil_source}/BlenderShaderBuild.cpp" "${dxil_source}/D3D12Pipelines.cpp" -o "${dxil_builder}"
+        DEPENDS "${dxil_source}/BlenderShaderBuild.cpp" "${dxil_source}/D3D12Pipelines.cpp"
+          "${dxil_source}/D3D12Pipelines.h" "${dxil_source}/BlenderShaderArchive.h"
+          "${dxil_source}/../RHIPipeline.h" "${dxil_source}/../RHITypes.h"
+        VERBATIM)
+    endif()
+    set(dxil_stage COMMAND "${dxil_builder}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/rhi/d3d12/BlenderShaders.txt"
       "${mgip_addon_dir}/${dxil_file}" "$<BOOL:${MGIP_FRONTIER_NRD}>")
   endif()
@@ -1570,7 +1646,7 @@ if(WIN32 OR (APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS))
     COMMAND "${CMAKE_COMMAND}" -E chdir "${mgip_addon_dir}"
       "${CMAKE_COMMAND}" -E tar cf "$<TARGET_FILE_DIR:MGIPNative>/MGIP-Live.zip" --format=zip
       mgip_live/__init__.py mgip_live/$<TARGET_FILE_NAME:MGIPNative> ${nrd_addon_files} ${mgip_env_file} ${dxil_file}
-    DEPENDS MGIPNative tools/blender/mgip_live.py
+    DEPENDS MGIPNative tools/blender/mgip_live.py ${dxil_dependency}
     VERBATIM)
 endif()
 
@@ -1623,6 +1699,32 @@ if(BUILD_TESTING AND NOT ANDROID)
   target_link_libraries(runtime_gltf_source_tests PRIVATE opticks_gltf_source)
   add_executable(runtime_scene_update_tests tests/render/runtime_scene_update.cpp)
   target_link_libraries(runtime_scene_update_tests PRIVATE opticks_renderer)
+  if(TARGET mgip_render_host)
+    add_executable(frontier_shader_archive_tests tests/render/frontier_shader_archive.cpp)
+    target_link_libraries(frontier_shader_archive_tests PRIVATE tinygltf)
+    add_test(NAME frontier_shader_archive COMMAND frontier_shader_archive_tests)
+    add_executable(frontier_dag_tests tests/render/frontier_dag.cpp)
+    target_link_libraries(frontier_dag_tests PRIVATE mgip_render_host)
+    add_test(NAME frontier_dag COMMAND frontier_dag_tests)
+    if(USE_SLANG AND ((APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS) OR (WIN32 AND DEMO_ENABLE_D3D12)))
+      add_executable(frontier_residency_tests tests/render/frontier_residency.cpp)
+      target_link_libraries(frontier_residency_tests PRIVATE mgip_render_host)
+      if(WIN32 AND DEMO_ENABLE_D3D12)
+        # Both create their own native GPU device. Agility entry points
+        # must be exported by each executable, including the DAG GPU case.
+        foreach(test IN ITEMS frontier_dag_tests frontier_residency_tests)
+          target_sources(${test} PRIVATE src/rhi/d3d12/D3D12AgilitySDK.cpp)
+          demo_apply_d3d12_agility(${test})
+        endforeach()
+      endif()
+      add_test(NAME frontier_residency COMMAND frontier_residency_tests)
+      set_tests_properties(frontier_residency PROPERTIES TIMEOUT 90 LABELS "gpu")
+      add_test(NAME frontier_dag_gpu COMMAND frontier_dag_tests --gpu)
+      set_tests_properties(frontier_dag_gpu PROPERTIES TIMEOUT 90 LABELS "gpu")
+    endif()
+  endif()
+  add_executable(frontier_budget_tests tests/render/frontier_budget.cpp)
+  add_test(NAME frontier_budget COMMAND frontier_budget_tests)
   add_executable(renderer_selection_tests tests/render/renderer_selection.cpp)
   target_link_libraries(renderer_selection_tests PRIVATE opticks_renderer)
   add_executable(pass_execution_tests tests/render/pass_execution.cpp)

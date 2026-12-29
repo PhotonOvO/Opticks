@@ -92,6 +92,7 @@ namespace demo
 		void init(rhi::Device& device, uint64_t totalSize);
 		[[nodiscard]] bool isInitialized() const { return !m_stagingBuffer.isNull(); }
 		[[nodiscard]] uint64_t usedBytes() const { return m_head; }
+		[[nodiscard]] size_t operationCount() const { return m_pendingUploads.size(); }
 		[[nodiscard]] uint64_t capacityBytes() const { return m_capacity; }
 		[[nodiscard]] Slice allocate(uint64_t size, uint64_t alignment);
 		[[nodiscard]] std::vector<Slice> allocateSlices(const std::vector<uint64_t>& sizes, uint64_t alignment);

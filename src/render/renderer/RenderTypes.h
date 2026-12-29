@@ -94,8 +94,16 @@ namespace demo
 		bool enableLensEffects{false};
 		bool enableTAA{true};
         bool frontierObjectMotion{};
+        glm::uvec3 frontierInvalidTiles{};
         bool frontierUpscale{};
         bool frontierNativeAA{}, frontierSoftSun{};
+        // Blender 5.2 Sun.angle is the full diameter in radians.
+        static constexpr float cyclesSunRadius = 0.009180432185530663f * 0.5f;
+        bool frontierCyclesLights{};
+        float sunRadius(float configured) const noexcept
+        {
+            return frontierCyclesLights ? cyclesSunRadius : configured;
+        }
         bool frontierMaterials{}, frontierCompact{};
         uint32_t frontierAov{}; // Unfiltered scene-linear primary surface or lighting term.
         float frontierJitterX{}, frontierJitterY{};
@@ -208,7 +216,16 @@ namespace demo
 		shaderio::DrawUniforms drawData{};
 	};
 
-	struct SubmittedTransformHistory
+    // Borrowed from the submitted frame's immutable page-table slot.
+    struct FrontierPageDraws {
+        rhi::BufferHandle arena{},cull{};
+        std::span<const shaderio::GPUCullObject> objects;
+        std::span<const ShadowPackedMesh> shadows;
+        uint64_t version{};
+        explicit operator bool() const {return arena.isValid();}
+    };
+
+    struct SubmittedTransformHistory
 	{
 		glm::mat4 previousWorldTransform{1.0f};
 		glm::mat4 currentWorldTransform{1.0f};
@@ -373,6 +390,7 @@ namespace demo
 
 	struct RenderParams
 	{
+        rhi::SubmissionToken sceneProducer{};
 		std::span<const DebugDrawCommand> debugDraw{};
 		rhi::Extent2D viewportSize{};
 		float deltaTime{0.0F};
@@ -504,6 +522,7 @@ namespace demo
 
 	struct SceneUploadResult
 	{
+		uint64_t meshCopyCount{}, meshUploadBytes{};
 			struct SceneDrawRecord
 		{
 			uint32_t instanceIndex{UINT32_MAX};

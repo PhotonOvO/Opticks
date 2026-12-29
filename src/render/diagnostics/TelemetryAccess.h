@@ -25,6 +25,9 @@ namespace demo
 		bool isGPUCullingStatsValid() const override
 		{ return m_visibilityService.isGPUCullingStatsValid(); }
 
+		bool readCullingStats(rhi::SubmissionToken token, shaderio::GPUCullStats& output) const override
+		{ return m_visibilityService.readCullingStats(token, output); }
+
 		RuntimeProfileSnapshot getRuntimeProfileSnapshot() const override
 		{ return plans.profiler().snapshot(); }
 

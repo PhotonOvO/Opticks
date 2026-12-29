@@ -13,7 +13,7 @@ typedef uint16_t4 CoarseBounds;
 #endif
 // LightPass shader: deferred PBR lighting with coarse point-light culling and cascaded shadow maps.
 
-#include "shader_io.h"
+#include "raster_light_storage.h"
 #include "frontier_output.h"
 // DDGI SampleProbe (Wave D3-1): include-only module; pulls in ddgi_common.slang,
 // whose signNotZero overloads replace the local copy this file used to define.
@@ -58,7 +58,7 @@ Sampler2D iblBrdfLut;
 Sampler2DArray shadowMap;
 // Cube maps for split-sum IBL
 [[vk::binding(2, 0)]]
-StructuredBuffer<LightData> pointLightBuffer;
+StructuredBuffer<RasterLightStorage> pointLightBuffer;
 
 [[vk::binding(3, 0)]]
 StructuredBuffer<CoarseBounds> pointLightXYCoarseCullIndicesBuffer;
@@ -76,7 +76,7 @@ StructuredBuffer<uint> clusterLightIndices;
 ConstantBuffer<ClusteredLightUniforms> clusteredLight;
 
 [[vk::binding(8, 0)]]
-StructuredBuffer<LightData> spotLightBuffer;
+StructuredBuffer<RasterLightStorage> spotLightBuffer;
 
 [[vk::binding(LBindCamera, LSetScene)]]
 ConstantBuffer<CameraUniforms> camera;
@@ -694,12 +694,12 @@ vec3 evaluateLocalLight(uint index, LightData light, vec3 N, vec3 V, vec3 worldP
 
 vec3 evaluatePointLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
-    return evaluateLocalLight(lightIndex, pointLightBuffer[lightIndex], N, V, worldPos, surface);
+    return evaluateLocalLight(lightIndex, decodeRasterLight(pointLightBuffer[lightIndex]), N, V, worldPos, surface);
 }
 
 vec3 evaluateSpotLight(uint lightIndex, vec3 N, vec3 V, vec3 worldPos, SurfaceReflectance surface)
 {
-    return evaluateLocalLight(uint(clusteredLight.clusterZAndLightInfo.z) + lightIndex, spotLightBuffer[lightIndex], N, V, worldPos, surface);
+    return evaluateLocalLight(uint(clusteredLight.clusterZAndLightInfo.z) + lightIndex, decodeRasterLight(spotLightBuffer[lightIndex]), N, V, worldPos, surface);
 }
 
 vec3 evaluateFlaxEmissiveAreaLights(
@@ -1071,6 +1071,11 @@ vec3 evaluateEnvironmentIBL(vec3 worldPos, vec3 N, vec3 V, SurfaceReflectance su
     if (!useIBL)
     {
         if(uint(lighting.light.iblDebugInfo.w) == kOutputReflection) return float3(0);
+        // Without a captured background, use ambient radiance for the thin sheet.
+        // Keep direct diffuse attenuated and report the original transmission guide.
+        if(!captures && lightCoarseCulling.lightCountInfo.z == 0 && surface.transmission > 0)
+            through = lighting.light.ambientColorAndTexelSize.rgb * surface.transmissionTint
+                    * (1.0 - Fresnel_Schlick(saturate(dot(N, V)), surface.f0));
         const vec3 ambientTerm = lighting.light.ambientColorAndTexelSize.rgb * baseColor * ao;
         if (flaxDDGIEnabled())
         {
@@ -1951,9 +1956,22 @@ float4 fragmentFinalColorMain(VSOutput input) : SV_Target
     return float4(stableDisplayColor, 1.0);
 }
 
+// Three exact 24-bit integer values in the spare components of the
+// camera block. NDC indexing is independent of the framebuffer Y axis.
+bool changedSurface(float2 uv)
+{
+    if(!any(camera.motionOptions.yzw))return false;
+    // Snap ties at tile edges consistently on odd-width render targets.
+    uint2 tile=min(uint2(11,5),uint2(saturate(framebufferUvToNdc(uv)*0.5+0.5)*float2(12,6)
+        +1.e-5));
+    uint id=tile.y*12+tile.x;
+    return (uint(camera.motionOptions[1+id/24]) & (1u<<(id%24)))!=0;
+}
+
 [shader("fragment")]
 float4 fragmentVelocityMain(VSOutput input) : SV_Target
 {
+    if(changedSurface(input.uv))return float4(2.0,2.0,0.0,1.0);
     float depthSample = getBindlessTexture(kGBufferDepthIndex).Sample(input.uv).r;
     if(depthSample <= 0.0001)
     {
@@ -2070,7 +2088,7 @@ float4 fragmentTAAResolveMain(VSOutput input) : SV_Target
             ? currentSceneColor.a
             : 1.0;
     // TAA 关闭早退（行为不变）
-    if(postProcess.params5.x <= 0.5 || postProcess.params5.y <= 0.5)
+    if(postProcess.params5.x <= 0.5 || postProcess.params5.y <= 0.5 || changedSurface(input.uv))
     {
         return float4(max(currentColor, 0.0), currentShadowSignal);
     }

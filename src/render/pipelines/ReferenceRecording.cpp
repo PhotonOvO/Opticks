@@ -163,7 +163,7 @@ namespace demo
 
 	void IndirectLighting::setReferenceSampling(uint32_t seed, uint32_t blockSize, uint32_t output, bool restart)
 	{
-		if (output > 6u || seed > 0xffffffu || !blockSize || blockSize > kReferenceSamplesPerDispatch)
+		if (output > 15u || seed > 0xffffffu || !blockSize || blockSize > kReferenceSamplesPerDispatch)
 			throw std::invalid_argument("Reference seed or dispatch size out of range");
 		auto& reference = m_reconstructionFeature.history.frame.reference;
 		if (restart || reference.seed != seed) reference.restartedThisFrame = true;
@@ -244,7 +244,9 @@ namespace demo
 		mix(static_cast<float>(extent.width));
 		mix(static_cast<float>(extent.height));
 		mix(sun.direction.x); mix(sun.direction.y); mix(sun.direction.z);
-		mix(sun.color.r); mix(sun.color.g); mix(sun.color.b);
+		const float sunRadius = context.params->debugOptions.sunRadius(getDDGIConfig().rtSunAngularRadius);
+        mix(sunRadius);
+        mix(sun.color.r); mix(sun.color.g); mix(sun.color.b);
 		mix(static_cast<float>(m_policy.introSchedule.activeStep));
 		// Local analytic lights change converged radiance, so a light being added, moved, retinted or
 		// dimmed must restart the accumulator. Without this the reference blended samples from two
@@ -324,6 +326,7 @@ namespace demo
 		const bool restartRequested = m_reconstructionFeature.history.frame.reference.restartedThisFrame ||
 		                              m_reconstructionFeature.history.frame.reference.lastRevisionHash != revision;
 		const bool shouldTrace = output || introAdvanceReference(m_reconstructionFeature.history.frame.reference, revision, furnaceActive);
+		m_reconstructionFeature.history.frame.reference.tracedThisFrame = shouldTrace;
 		if (shouldTrace)
 		{
 			IntroReferenceInputs in{};
@@ -368,7 +371,7 @@ namespace demo
 			in.forceDiffuseOnly = getenv("MGIP_REF_FORCE_DIFFUSE") != nullptr ? 1u : 0u;
 			// Same sun disc the real-time direct path uses, so the two cannot disagree on penumbra
 			// width or on the specular sun response.
-			in.sunAngularRadius = getDDGIConfig().rtSunAngularRadius;
+			in.sunAngularRadius = sunRadius;
 			in.emissiveLightCount = m_rays->scene.geometryMaterialDB.getEmissiveLightCount();
 			if (const char* termEnv = std::getenv("MGIP_REF_TERMS"); termEnv != nullptr)
 			{
@@ -445,7 +448,8 @@ namespace demo
 					bindlessTexViews.size(), GPUGeometryMaterialDB::kMaxBindlessMaterialTextures))
 				: 0u;
 			// Pack bindless texture count into the unused sunColor.w slot (keeps 128B ABI intact).
-			m_rtReference->m_introReferenceConstants.sunColor[3] = static_cast<float>(texLimit);
+			m_rtReference->m_introReferenceConstants.sunColor[3] = materialBuffer.isNull() ? -1.f :
+                static_cast<float>(texLimit + (!furnaceActive && m_rays->scene.geometryMaterialDB.hasTransmission() ? 65536u : 0u));
             // A negative sample block selects an independent center ray, without changing the ABI.
             if (output) m_rtReference->m_introReferenceConstants.params1[1] = -static_cast<float>(output);
 
@@ -499,12 +503,20 @@ namespace demo
 					                     .textureView = bindlessTexViews[i]});
 				}
 			}
-			const std::array<rhi::ArgumentWrite, 1> uavWrites{{
-				{.binding = 0, .type = rhi::ArgumentType::storageTexture,
-				 .textureView = target.view()},
+			const std::array<rhi::ArgumentWrite, 2> uavWrites{{
+                {.binding = 0, .type = rhi::ArgumentType::storageTexture, .textureView = target.view()},
+                {.binding = 1, .type = rhi::ArgumentType::storageBuffer,
+                 .buffer = m_data.m_textureFeedback,.accessIntent=rhi::ArgumentAccessIntent::readWrite},
 			}};
-			const std::array<rhi::ArgumentWrite, 1> smpWrites{{
-				{.binding = 0, .type = rhi::ArgumentType::sampler, .sampler = m_data.m_linearRepeatSamplerHandle},
+			// Keep the existing radiance filter for each scene representation.
+			// Primary cutout tests must always match the raster material sampler.
+			const auto materialSampler = m_assets.materialSampler();
+			const auto linear = m_data.m_linearRepeatSamplerHandle;
+			const auto coverage = materialSampler.isNull() ? linear : materialSampler;
+			const auto radiance = m_rays->scene.pageDraws.empty() ? linear : coverage;
+			const std::array<rhi::ArgumentWrite, 2> smpWrites{{
+				{.binding = 0, .type = rhi::ArgumentType::sampler, .sampler = radiance},
+				{.binding = 1, .type = rhi::ArgumentType::sampler, .sampler = coverage},
 			}};
 			device.updateArgumentTable(srvTable, srvWrites);
 			device.updateArgumentTable(uavTable, uavWrites);

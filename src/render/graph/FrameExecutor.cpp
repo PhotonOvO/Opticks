@@ -1,3 +1,4 @@
+#include "../diagnostics/FrontierTimeline.h"
 #include "FrameExecutor.h"
 #include <stdexcept>
 #include "PassExecutor.h"
@@ -21,16 +22,22 @@ namespace demo
 			: m_acquire(acquire), m_present(present), m_profiler(profiler) {}
 		void beforePass(const PassContext& context, const PassNode& pass, uint32_t index) const override
 		{
-			if (&pass == m_present && m_acquire) m_acquire();
+			if (&pass == m_present && m_acquire) {
+                frontier_trace::Span acquire("cpu.acquire");
+                m_acquire();
+            }
+            m_span.begin(pass.getName(),context.commandBuffer);
 			m_profiler.begin(context, index);
 		}
 		void afterPass(const PassContext& context, const PassNode&, uint32_t index) const override
 		{
 			m_profiler.end(context, index);
+            m_span.end();
 		}
 	private:
 		const std::function<void()>& m_acquire;
 		const PassNode* m_present;
+        mutable frontier_trace::Span m_span;
 		PassProfiler& m_profiler;
 	};
 

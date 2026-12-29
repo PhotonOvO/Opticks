@@ -1,6 +1,6 @@
 # Frontier visibility and Bistro comparison
 
-For the macOS preview, see [Frontier on Metal 4](frontier-metal.md).
+See [Frontier on Metal 4](frontier-metal.md) for macOS. Use the [hardware validation procedure](frontier-validation.md) to collect both revisions on Windows and compare identical inputs across backends.
 
 The Windows D3D12 path follows the triangle filter, tile bins, visibility raster and surface resolve design in [The Forge Visibility Buffer 2](https://codeberg.org/The-Forge/The-Forge/src/commit/5abcdd969d0d883e9bf91f6926a8ea0935a0b3bc/Examples_3/Visibility_Buffer2/src/Visibility_Buffer.cpp). It uses the engine's own draw layout, materials and pass scheduler. Enable it with `pipeline=Frontier tvb2=1` in DiagnosticRaster or HybridRT. Leave it off for the hardware MDI comparison. PathTracing traces primary rays.
 
@@ -11,15 +11,15 @@ The Windows D3D12 path follows the triangle filter, tile bins, visibility raster
 * Clear per-slot reverse depth and triangle IDs. Reject backfaces, off-screen and empty tiles in homogeneous coordinates. Store up to 256 references per 16×16 tile. Excess references rasterize directly during filtering and compete with the binned pass using the same 64-bit atomic maximum.
 * Resolve the winning ID into perspective-correct attributes, explicit texture gradients, normal mapping, GBuffer and depth. Alpha testing happens before the depth competition. HybridRT uses DXR for shadows, separate sun sampling on multi-light scenes, ReSTIR for the remaining lights and NRD REBLUR. With `atlas=1 tvb2=1`, DiagnosticRaster computes the four 1024² directional shadow cascades in a 2048² visibility atlas. The depth resolve writes the atlas and the individual layers consumed by the existing CSM lighting shader. Dynamic casters or incompatible extents retain the hardware cascade path. Blended draws retain the existing renderer's transparency policy.
 * The dedicated compute queue clears the camera workspace and processes the shadow atlas, including two-sided caster coverage, normal bias and alpha tests. GPU queue waits order uploads, compute and graphics. Camera triangle filtering still follows current-frame culling on graphics. Frame slots own the scratch allocations and the producer command allocators. `MGIP_VB2_SERIAL=1` forces the same work onto graphics for a comparison run. Check `async_visibility` and `compute_atlas` separately. HybridRT uses ray-traced shadows, so its atlas flag is false. The visibility words require SM 6.6 buffer atomics. A draw layout that exceeds the 32-bit ID budget uses hardware MDI. Verify `tvb2_active` in the output manifest. `tvb2_triangles` counts CPU-submitted HMobile triangles.
-* `cycles_lights=1` removes the finite point/spot range window for a request, matching Blender's glTF import. The default retains authored ranges. Specular-glossiness materials use sRGB specular maps and linear gloss alpha. The D3D12 draw workflow tag carries three seven-bit square-root-encoded specular factors. HybridRT reads 5:5:4 square-root-encoded F0 in the negative half of the emission alpha channel. PathTracing evaluates the factor and texture at hits. The glTF transmission factor is stored in the unused fourth component of the draw and RT instance emission vectors. D3D12 stores it in the FP16 emission target. Both ray paths approximate a thin sheet with straight-through rays. Transmission textures, varying IOR, thick refraction, dispersion and transmissive shadow rays are outside this model. Rebuild old serialized assets and scene caches from source after this format change.
+* `cycles_lights=1` removes the finite point/spot range window for a request, matching Blender's glTF import. The default retains authored ranges. Specular-glossiness materials use sRGB specular maps and linear gloss alpha. The D3D12 draw workflow tag carries three seven-bit square-root-encoded specular factors. HybridRT reads 5:5:4 square-root-encoded F0 in the negative half of the emission alpha channel. PathTracing evaluates the factor and texture at hits. The shared material table carries transmission, IOR, thickness, attenuation and layer textures. Thin sheets transmit straight through. Solid transport uses refraction with a bounded stack of media (4 in HybridRT, 12 in reference PT), total internal reflection and distance-dependent absorption. Light visibility through transmitting surfaces uses a straight-line approximation. Dispersion and volume scattering are unsupported. Rebuild old serialized assets and scene caches from source after this format change.
 
 ## Reproduce on Windows
 
-Use a D3D12 build with Slang and the official NRD 4.18.0 SDK configured through `MGIP_NRD_ROOT`. Run in the repo root with Blender, Pillow, numpy and OpenEXR available. Use a separate empty output directory with the original Bistro ML PNG assets and binary geometry accessible.
+Use a D3D12 build with Slang and the official NRD 4.18.0 SDK configured through `MGIP_NRD_ROOT`. Run in the repo root with Blender, Pillow, numpy and OpenEXR available. Set `MGIP_BISTRO_GLTF` to the original Bistro ML glTF with its external binary geometry and PNG assets accessible. Use a fresh output directory.
 
 ```powershell
 cmake --build build/frontier --target MGIPViewer
-$src = "H:/GitHub/MGIPV2/resources/scene/GLTF_Bistro_ML/bistro.gltf"
+$src = $env:MGIP_BISTRO_GLTF
 $d = "build/west"
 python tools/blender/frontier_bistro.py $src $d
 blender -b --factory-startup --python-exit-code 1 --python tools/blender/frontier_bistro.py -- $src $d 256
@@ -54,7 +54,25 @@ Both engines read the generated West camera, full geometry and shared 1024-pixel
 
 The comparison uses scene-linear RGB and separately measures display values after per-channel Reinhard and sRGB encoding. There is no per-image exposure adjustment, clipping of linear highlights, registration warp or crop. The right column shows 4× absolute display differences. The reference has Monte Carlo noise. Reported GPU stage times exclude visibility rasterization, uploads and presentation. Viewer `frame_ms` covers the entire request including warm-up.
 
+## Metal 4 West quality check
+
+For the current candidate on M3 Ultra, each filter ran the same eight West views with the original 256 spp Cycles reference. The table shows scene-linear and display MAE. HybridRT uses the final output of 32 frames of history. The independent PT used 256 samples and four bounces without a filter.
+
+| Path | Linear MAE | Display MAE |
+| --- | ---: | ---: |
+| MetalFX, 4 samples per lobe, 3 bounces | 0.029531 | 0.043475 |
+| REBLUR, 4 samples per lobe, 3 bounces | 0.033035 | 0.047709 |
+| MetalFX, 1 sample per lobe, 1 bounce | 0.029438 | 0.043660 |
+| REBLUR, 1 sample per lobe, 1 bounce | 0.031813 | 0.046488 |
+| Independent PT | 0.033613 | 0.063182 |
+
+Both runs measured 0.000834 display MAE for the shadow comparison, 0.00000131 linear MAE for hardware versus VB2 normals and zero for serial versus asynchronous normals. The two unfiltered PT captures differed by 1.94 × 10⁻⁹ MAE. The filtered 4-sample outputs differed by 0.017080 linear MAE, with a maximum absolute difference of 66.492 in HDR. The aggregate values do not imply matched highlights.
+
+See `out/frontier-goal/X03/ce074a1-west-C10-{metalfx,reblur}-1/quality.json`, the input and capture hashes in `west-protocol.json`, and `out/frontier-goal/X03/west-C10-filters.json`. These measurements cover Mac quality only. Use [the separate X03 runs](frontier-validation.md#x03-长测与真实呈现) for timing and Windows acceptance.
+
 ## Recorded Bistro West acceptance
+
+These results predate the current lighting and streaming changes. The new candidate still needs the full Windows run.
 
 Windows D3D12, GeForce RTX 5060 Ti, NRD 4.18.0. All seven CTest cases passed. The full GPU suite exited successfully. The fixed-camera throughput run used one ray per lobe, one secondary bounce, ReSTIR, REBLUR, VB2, asynchronous clear and Cycles light falloff with 32 warm-up frames.
 

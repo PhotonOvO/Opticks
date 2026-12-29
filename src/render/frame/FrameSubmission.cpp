@@ -1,3 +1,4 @@
+#include "../diagnostics/FrontierTimeline.h"
 #include "FrameSubmission.h"
 #include "../gpu_scene/SceneAssetResources.h"
 #include <utility>
@@ -707,11 +708,12 @@ using namespace frame_detail;
 		// Scene offscreen targets are referenced by every graphics pass. Before destroying
 		// and recreating them, wait for every frame slot to retire so no in-flight command
 		// buffer can still reference the old attachments.
-		const uint32_t frameCount = m_runtime.frameScheduler.frameCount();
-		for (uint32_t i = 0; i < frameCount; ++i)
-		{
-			m_runtime.frameScheduler.waitForFrame(i);
-		}
+		auto start=std::chrono::steady_clock::now();
+		m_runtime.frameScheduler.waitForAllFrames(true);
+		if (renderScaleChanged && std::getenv("MGIP_FRONTIER_STATS"))
+			std::fprintf(stderr,"[FrontierResize] scale=%.5f wait_ms=%.4f\n",
+				m_peerTargets.m_sceneRenderScale,
+				std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 
 		m_runtime.uploadManager.execute([&](rhi::CommandBuffer& rhiCmd)
 		{
@@ -833,7 +835,8 @@ using namespace frame_detail;
 				     viewportExtent.width, viewportExtent.height);
 			}
 		}
-		cameraData.motionOptions = glm::vec4(params.debugOptions.frontierObjectMotion ? 1.f : 0.f,0,0,0);
+		cameraData.motionOptions = glm::vec4(params.debugOptions.frontierObjectMotion ? 1.f : 0.f,
+            glm::vec3(params.debugOptions.frontierInvalidTiles));
         std::memcpy(cameraAlloc.cpuPtr, &cameraData, sizeof(cameraData));
 		transientAllocator.flushAllocation(cameraAlloc, sizeof(cameraData));
 
@@ -867,12 +870,14 @@ using namespace frame_detail;
 
 		{
 			demo::profiling::ScopedCpuRange queueSubmitRange("QueueSubmit");
+            frontier_trace::Span submissionSpan("cpu.submit");
 			const uint32_t submittedSlot = frame.frameIndex;
 			frame.submission = m_presentation ? m_runtime.frameScheduler.submitFrame(
 				*frame.commandBuffer,
 				m_presentation->acquireWaitPoint,
 				m_presentation->renderCompleteSignal) : m_runtime.frameScheduler.submitFrame(*frame.commandBuffer);
 			const rhi::SubmissionToken submitted = frame.submission;
+            frontier_trace::submitted(*frame.queue,submitted,*frame.commandBuffer);
 			if (submittedSlot < m_frames.m_frameSlotSubmissions.size())
 			{
 				m_frames.m_frameSlotSubmissions[submittedSlot] = submitted;
@@ -901,7 +906,10 @@ using namespace frame_detail;
 			// out-of-date) must not invalidate it: the command buffer and its
 			// resources retire through the submission token. present() only reports
 			// that the swapchain needs a rebuild.
-			if (m_presentation) (void)m_presentation->present();
+			if (m_presentation) {
+                frontier_trace::Span presentSpan("present");
+                (void)m_presentation->present();
+            }
 		}
 	}
 	void FrameSubmission::waitForIdle()

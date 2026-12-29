@@ -4,12 +4,12 @@ typedef uint2 CoarseBounds;
 #else
 typedef uint16_t4 CoarseBounds;
 #endif
-#include "shader_io.h"
+#include "raster_light_storage.h"
 
 [[vk::binding(0, 0)]]
-StructuredBuffer<LightData> pointLightBuffer;
+StructuredBuffer<RasterLightStorage> pointLightBuffer;
 [[vk::binding(1, 0)]]
-StructuredBuffer<LightData> spotLightBuffer;
+StructuredBuffer<RasterLightStorage> spotLightBuffer;
 [[vk::binding(2, 0)]]
 StructuredBuffer<CoarseBounds> pointLightBounds;
 [[vk::binding(3, 0)]]
@@ -192,7 +192,7 @@ void kernelClusteredLightCulling(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     for(uint lightIndex = 0u; lightIndex < pointCount; ++lightIndex)
     {
-        const LightData light = pointLightBuffer[lightIndex];
+        const LightData light = decodeRasterLight(pointLightBuffer[lightIndex]);
         if(!localLightOverlapsCluster(light, minView, maxView))
         {
             continue;
@@ -211,7 +211,7 @@ void kernelClusteredLightCulling(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         for(uint lightIndex = 0u; lightIndex < spotCount; ++lightIndex)
         {
-            const LightData light = spotLightBuffer[lightIndex];
+            const LightData light = decodeRasterLight(spotLightBuffer[lightIndex]);
             if(!localLightOverlapsCluster(light, minView, maxView))
             {
                 continue;

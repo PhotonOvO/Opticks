@@ -4,7 +4,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <cstring>
-#include <d3d12.h>
+#include "D3D12Descriptors.h"
 #include <stdexcept>
 #include <wrl/client.h>
 
@@ -141,6 +141,11 @@ AccelerationStructureHandle D3D12Device::createAccelerationStructure(const Accel
         m_structures.erase(storage.index);
         throw;
     }
+    if (m_allocationObserver)
+        m_allocationObserver->allocated(resource.Get(),
+            desc.type == AccelerationStructureType::bottomLevel ? AllocationObserver::Kind::bottom : AllocationObserver::Kind::top,
+            desc.debugName, desc.sizeBytes,
+            descriptors::allocationSize(static_cast<ID3D12Device *>(m_d3d12Device), d));
     resource.Detach();
     return {storage.index, storage.generation};
 }
@@ -225,7 +230,7 @@ void D3D12ComputeEncoder::refitAccelerationStructure(AccelerationStructureHandle
     check(m_device->resolveBufferSize(target.storage) >= sizes.accelerationStructureSize && !(offset % alignment),
           "DXR result size or scratch alignment invalid");
     auto *temp = static_cast<ID3D12Resource *>(m_device->resolveBuffer(scratch));
-    check(temp && (temp->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), "DXR scratch must support UAV");
+    check(temp && (descriptors::resource(temp).Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), "DXR scratch must support UAV");
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
     build.Inputs = inputs.native;
     build.DestAccelerationStructureData = m_device->getAccelerationStructureGpuId(dst);

@@ -22,7 +22,7 @@ struct RTInstance
 };
 
 // Unified PBR material record indexed by CommittedInstanceID().
-// Must match demo::GPUMaterialData in render/scene/GPUGeometryMaterialDB.h (96 bytes).
+// Must match demo::GPUMaterialData in render/gpu_scene/GPUGeometryMaterialDB.h (144 bytes).
 struct RTMaterialData
 {
     float4 baseColorFactor;
@@ -30,7 +30,10 @@ struct RTMaterialData
     float4 pbrFactors;        // x=metallic, y=roughness, z=normalScale, w=occlusionStrength
     float4 alphaAndWorkflow;  // x=alphaCutoff, y=alphaMode, z=materialWorkflow, w=flags
     int4   textureIndices0;   // x=baseColor, y=normal, z=metallicRoughness, w=occlusion
-    int4   textureIndices1;   // x=emissive, yzw=reserved
+    int4   textureIndices1;   // x=emissive, y=coat normal, zw=reserved
+    float4 optical;           // coat strength, roughness, IOR, thickness
+    float4 sigma;             // inverse attenuation length, coat normal scale
+    int4   layerTextures;     // transmission, coat, coat roughness, thickness
 };
 
 // Interpolates triangle UV from the packed RT vertex/index arenas.

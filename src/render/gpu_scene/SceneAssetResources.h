@@ -32,6 +32,9 @@ namespace demo
 	public:
 		explicit SceneAssetResources(SceneTransfers& uploads, RasterDeviceState& state, RasterFrameResources& frames);
 		~SceneAssetResources();
+        rhi::TextureHandle physicalTexture(TextureHandle) const;
+        rhi::BufferHandle textureFeedback() const;
+        void bindTextureFeedback(rhi::BufferHandle);
 		rhi::SamplerHandle sampler() const;
 		void destroySampler();
 		void resetBindings();
@@ -94,6 +97,7 @@ namespace demo
 		[[nodiscard]] const std::string& environmentPath() const noexcept { return m_environmentPath; }
 
 	private:
+        rhi::BufferHandle m_emptyFeedback{};
 		IblEnvironmentSource m_environment{};
 		std::string m_environmentPath;
 		IblEnvironmentSource loadIblEnvironment(const std::filesystem::path& environmentPath) const;

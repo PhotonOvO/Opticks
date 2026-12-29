@@ -329,9 +329,13 @@ void writeMesh(std::ostream& stream, const GltfMeshData& mesh)
   }
   writeString(stream, mesh.extensionsJson);
   writeString(stream, mesh.extrasJson);
+  writeVector(stream, mesh.skin.joints);
+  writeVector(stream, mesh.skin.inverseBind);
+  writeVector(stream, mesh.skin.indices);
+  writeVector(stream, mesh.skin.weights);
 }
 
-bool readMesh(std::istream& stream, GltfMeshData& mesh)
+bool readMesh(std::istream& stream, GltfMeshData& mesh, uint32_t version)
 {
   uint64_t variantCount = 0;
   if(!(readVector(stream, mesh.positions)
@@ -359,8 +363,14 @@ bool readMesh(std::istream& stream, GltfMeshData& mesh)
       return false;
     }
   }
-  return readString(stream, mesh.extensionsJson)
-      && readString(stream, mesh.extrasJson);
+  if(!readString(stream, mesh.extensionsJson) || !readString(stream, mesh.extrasJson))return false;
+  if(version == 21)return true; // Still allow explicit loading of old static .fscene archives.
+  auto& skin = mesh.skin;
+  return readVector(stream, skin.joints) && readVector(stream, skin.inverseBind)
+      && skin.joints.size() == skin.inverseBind.size()
+      && readVector(stream, skin.indices) && readVector(stream, skin.weights)
+      && skin.indices.size() == skin.weights.size()
+      && skin.joints.empty() == skin.weights.empty();
 }
 
 void writeMaterial(std::ostream& stream, const GltfMaterialData& material)
@@ -378,6 +388,7 @@ void writeMaterial(std::ostream& stream, const GltfMaterialData& material)
   writePod(stream, material.emissiveTexture);
   writePod(stream, material.specularFactor);
   writePod(stream, material.transmissionFactor);
+  writePod(stream, material.layers);
   writePod(stream, material.emissiveFactor);
   writePod(stream, material.doubleSided);
   writeString(stream, material.name);
@@ -400,7 +411,8 @@ bool readMaterial(std::istream& stream, GltfMaterialData& material)
          && readPod(stream, material.occlusionTexture)
          && readPod(stream, material.occlusionStrength)
          && readPod(stream, material.emissiveTexture)
-         && readPod(stream, material.specularFactor) && readPod(stream, material.transmissionFactor) && readPod(stream, material.emissiveFactor)
+         && readPod(stream, material.specularFactor) && readPod(stream, material.transmissionFactor)
+      && readPod(stream, material.layers) && readPod(stream, material.emissiveFactor)
          && readPod(stream, material.doubleSided)
          && readString(stream, material.name)
          && readPod(stream, material.alphaMode)
@@ -582,6 +594,7 @@ void writeLight(std::ostream& stream, const SceneLight& light)
   writePod(stream, light.range);
   writePod(stream, light.innerConeAngle);
   writePod(stream, light.outerConeAngle);
+  writePod(stream, light.intensityInCandela);
 }
 
 void writeAnimation(std::ostream& stream, const GltfAnimationData& animation)
@@ -634,7 +647,7 @@ bool readAnimation(std::istream& stream, GltfAnimationData& animation)
   return true;
 }
 
-bool readLight(std::istream& stream, SceneLight& light)
+bool readLight(std::istream& stream, SceneLight& light, uint32_t version)
 {
   return readString(stream, light.name)
          && readPod(stream, light.nodeIndex)
@@ -644,7 +657,8 @@ bool readLight(std::istream& stream, SceneLight& light)
          && readPod(stream, light.intensity)
          && readPod(stream, light.range)
          && readPod(stream, light.innerConeAngle)
-         && readPod(stream, light.outerConeAngle);
+         && readPod(stream, light.outerConeAngle)
+      && (version < 23 || readPod(stream, light.intensityInCandela));
 }
 
 }  // namespace
@@ -784,7 +798,8 @@ bool SceneCacheSerializer::loadCache(const std::filesystem::path& cachePath, Glt
       return false;
     }
 
-    if(std::memcmp(header.magic, kCacheMagic, sizeof(kCacheMagic)) != 0 || header.version != kCacheVersion)
+    if(std::memcmp(header.magic, kCacheMagic, sizeof(kCacheMagic)) != 0
+       || (header.version != 21 && header.version != 22 && header.version != 23 && header.version != kCacheVersion))
     {
       m_lastError = "Unsupported cache format";
       return false;
@@ -822,7 +837,7 @@ bool SceneCacheSerializer::loadCache(const std::filesystem::path& cachePath, Glt
 
     for(auto& mesh : loadedModel.meshes)
     {
-      if(!readMesh(stream, mesh))
+      if(!readMesh(stream, mesh, header.version))
       {
         m_lastError = "Failed to read mesh payload";
         return false;
@@ -878,7 +893,7 @@ bool SceneCacheSerializer::loadCache(const std::filesystem::path& cachePath, Glt
     }
     for(SceneLight& light : loadedModel.lights)
     {
-      if(!readLight(stream, light))
+      if(!readLight(stream, light, header.version))
       {
         m_lastError = "Failed to read light payload";
         return false;

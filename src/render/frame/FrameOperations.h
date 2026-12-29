@@ -131,6 +131,8 @@ namespace demo
 		bool m_useHybridGraph{false};
 		PresentationFeature presentation;
 		rhi::SamplerHandle m_linearClampSamplerHandle{};
+        rhi::BufferHandle m_textureFeedback{};
+        bool m_virtualTextures{};
 		rhi::SamplerHandle m_linearRepeatSamplerHandle{};
 	};
 
@@ -223,7 +225,7 @@ namespace demo
 		[[nodiscard]] bool isMeshletRenderingActive() const
 		{
 			return m_geometryFeature.enableExperimentalMeshletPath && m_geometryFeature.meshletBuffer.getMeshletCount() > 0u
-				&& m_geometryFeature.meshletBuffer.getMeshletIndexBufferRHIHandle().isValid();
+				&& (m_geometryFeature.streamed || m_geometryFeature.meshletBuffer.getMeshletIndexBufferRHIHandle().isValid());
 		}
 
 		// Stable RHI handles for the scene's shadow packed vertex/index buffers (rebound
@@ -603,7 +605,7 @@ namespace demo
 		void shutdownLightingResources();
 		void initIBLResources();
 		void shutdownIBLResources();
-		void updateSceneLights(IndirectLighting& gi, PipelineLifecycle& life, const RenderParams& params, uint32_t frameIndex);
+		void updateSceneLights(IndirectLighting& gi, PipelineLifecycle& life, const RenderParams& params, uint32_t frameIndex, bool clusteredLighting);
 		void updateLightingArgumentTable(IndirectLighting& gi,
 			uint32_t frameIndex, const FlaxGIOutputSnapshot& flaxOutput);
 		[[nodiscard]] LightingPipelineLifecycle lightingPipelines()
@@ -758,6 +760,8 @@ namespace demo
 		void disarmFlaxSingleStep();
 		void rebuildSurfaceAtlasObjects();
 
+		bool frontierRays(struct FrontierRayInput&) const;
+		std::vector<rhi::TextureViewHandle> rtTextureViews() const;
 		void ensureRayTracingScene();
 		bool rebuildRayTracingScene(const SceneUploadResult& upload,
 		                            const char* logTag);

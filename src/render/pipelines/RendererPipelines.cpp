@@ -508,7 +508,12 @@ namespace demo
         gbufferGraphicsDesc.local={rhi::LocalPhase::geometry,inputs.depth,inputs.hdr,inputs.colorFormats[2]};
 #endif
         gbufferGraphicsDesc.rasterState.topology = rhi::PrimitiveTopology::triangleList;
-		gbufferGraphicsDesc.rasterState.cullMode = rhi::CullMode::back;
+#if (defined(DEMO_FRONTIER_VB2) || defined(DEMO_FRONTIER_METAL_HYBRID)) && !defined(MGIP_TILE_DEFERRED)
+        // A single MDI stream contains both windings and both sidedness policies.
+        gbufferGraphicsDesc.rasterState.cullMode = rhi::CullMode::none;
+#else
+        gbufferGraphicsDesc.rasterState.cullMode = rhi::CullMode::back;
+#endif
 		gbufferGraphicsDesc.rasterState.frontFace = rhi::FrontFace::counterClockwise;
 		gbufferGraphicsDesc.rasterState.sampleCount = rhi::SampleCount::count1;
 

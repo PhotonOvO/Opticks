@@ -80,7 +80,7 @@ namespace demo
 		}
 
 	}
-	void LightingSetup::updateSceneLights(IndirectLighting& gi, PipelineLifecycle& life, const RenderParams& params, uint32_t frameIndex)
+	void LightingSetup::updateSceneLights(IndirectLighting& gi, PipelineLifecycle& life, const RenderParams& params, uint32_t frameIndex, bool clusteredLighting)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.UpdateLights");
 		// A resolution-scale change rebuilds the RTGI targets (T1.2). Do it before the
@@ -346,7 +346,7 @@ const shaderio::LightCoarseCullingUniforms coarseUniforms{
 			.debugInfo = glm::vec4(params.debugOptions.showLightCoarseCullingHeatmap ? 1.0f : 0.0f,
 			                       params.debugOptions.showClusteredLightingHeatmap ? 1.0f : 0.0f,
 			                       params.debugOptions.showClusteredLightingOverflow ? 1.0f : 0.0f,
-			                       params.debugOptions.enableClusteredLighting ? 1.0f : 0.0f),
+			                       clusteredLighting ? 1.0f : 0.0f),
 		};
 		const shaderio::ClusteredLightUniforms clusteredUniforms{
 			.screenSizeAndClusterInfo = glm::vec4(extent.width, extent.height, shaderio::LClusterGridSizeX,
@@ -355,7 +355,7 @@ const shaderio::LightCoarseCullingUniforms coarseUniforms{
 			                                  static_cast<float>(m_lightingFeature.pointLights.size()),
 			                                  static_cast<float>(m_lightingFeature.spotLights.size())),
 			.clipInfo = glm::vec4(0.01f, 1000.0f, 1.0f, 0.0f),
-			.debugInfo = glm::vec4(params.debugOptions.enableClusteredLighting ? 1.0f : 0.0f,
+			.debugInfo = glm::vec4(clusteredLighting ? 1.0f : 0.0f,
 			                       params.debugOptions.showClusteredLightingHeatmap ? 1.0f : 0.0f,
 			                       params.debugOptions.showClusteredLightingOverflow ? 1.0f : 0.0f,
 			                       (m_reconstructionFeature.history.frame.temporalFrameCounter % shaderio::LClusterStatsPeriod) == 0u

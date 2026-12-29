@@ -62,7 +62,7 @@ def main():
         rows[name] = dict(**measure(log), hdr_vs_pt=difference(pt, frame))
         print(name, rows[name], flush=True)
     # The two dispatch orders must trace the same random paths. Exclude
-    # the cache (its first writer varies) and the temporal denoiser.
+    # the cache and the temporal denoiser to isolate scheduling.
     noisy = ['frontier_mode=HybridRT', 'rt_view=Noisy', 'tvb2=1', 'rt_adaptive=1',
              'rt_samples=3', 'rt_bounces=3', 'rt_frames=8']
     regular, _ = capture(args, 'noisy_regular', *noisy, 'rt_compact=0')

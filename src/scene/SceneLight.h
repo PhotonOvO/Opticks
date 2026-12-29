@@ -31,6 +31,9 @@ struct SceneLight
   // relationship while runtimeIdentity binds the full stable editor ID.
   uint32_t sourceLightIndex{std::numeric_limits<uint32_t>::max()};
   uint64_t runtimeIdentity{0u};
+  // Legacy glTF local lights keep candela until a radiometric consumer
+  // explicitly requests conversion. Already converted assets stay untouched.
+  bool intensityInCandela{false};
 };
 
 }  // namespace demo

@@ -1,0 +1,71 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frontier · Bistro 画质对照</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui;background:#10141b;color:#e5eaf1}
+body{max-width:960px;margin:auto;padding:20px}header,nav,footer{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+h1{font-size:21px;margin-right:auto} a,b{color:#8dd5ff} a{text-underline-offset:4px}
+nav,footer{padding:12px 0}select,button{font:inherit;border:1px solid #465569;border-radius:6px;padding:5px 10px;background:#202a37}
+#frame{aspect-ratio:16/9;position:relative;cursor:ew-resize;touch-action:pan-y}
+#frame>*{position:absolute;pointer-events:none}img{inset:0;width:100%}#bar{height:100%;width:1px;background:white}
+#zone{outline:2px solid #ffe976;box-shadow:0 0 0 1px #000 inset}input{flex:1}
+table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:7px;border-bottom:1px solid #333e4a;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+tr:hover,tr[aria-selected=true]{background:#222e3b}td button{font-size:14px;padding:2px 8px}
+.pass{color:#73e0bb}.fail{color:#ffa681}small{color:#abbacb}#summary{font-variant-numeric:tabular-nums}
+</style>
+<header><h1>Bistro · Frontier 画质对照</h1><a href="metrics.json">原始指标</a><a id="reference">Cycles EXR</a><a id="candidate">候选 EXR</a></header>
+<div id="summary"></div>
+<nav><select id="view" aria-label="机位"></select><select id="mode" aria-label="渲染路径"></select>
+<label><input type="checkbox" id="error"> 显示 RGB 绝对误差 ×4</label><button id="reset">全图</button></nav>
+<div id="frame"><img id="right" alt="候选"><img id="left" alt="Cycles"><div id="bar"></div><div id="zone" hidden></div></div>
+<footer>Cycles<input id="split" type="range" aria-label="Cycles 占比" value="50"><span id="label"></span></footer>
+<p id="values"></p>
+<div style="overflow-x:auto"><table><thead><tr><th>选择区域</th><th>Cycles Y</th><th>候选 Y</th><th>亮度偏差</th><th>上限</th><th>参考种子差</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p><small>显示误差逐 RGB 通道统计，亮度取线性 HDR 均值。区域仅用于分析。可拖动竖线或滑块，点击表中区域查看边界。</small></p>
+<script>
+const report=REPORT, get=id=>document.getElementById(id), fixed=x=>x.toFixed(6), pct=x=>(100*x).toFixed(2)+'%';
+const view=get('view'), mode=get('mode'), split=get('split'), frame=get('frame'), zone=get('zone');
+for(const name of Object.keys(report.views))view.add(new Option(name,name));
+for(const [id,name] of [['hybrid','HybridRT'],['pt','参考 PT']])
+ if(report.views[view.value][id])mode.add(new Option(name,id));
+get('summary').textContent='HybridRT 平均 MAE '+fixed(report.mean_mae)+' · '+Object.keys(report.views).length+' 个机位'+
+ (report.failures?' · '+report.failures.length+' 项未通过':' · 采集报告');
+function slide(){
+ get('left').style.clipPath='inset(0 '+(100-split.value)+'% 0 0)';
+ get('bar').style.left=split.value+'%';
+}
+function select(name){
+ zone.hidden=name==='full';
+ if(!zone.hidden){
+  const [l,t,r,b]=report.protocol.roi[view.value][name];
+  Object.assign(zone.style,{left:pct(l/960),top:pct(t/540),width:pct((r-l)/960),height:pct((b-t)/540)});
+ }
+ for(const row of get('rows').children)row.setAttribute('aria-selected',String(row.dataset.name===name));
+}
+function update(){
+ const v=view.value, m=mode.value, row=report.views[v], data=row[m], heat=get('error').checked;
+ get('right').src=v+'/'+m+(heat?'-error':'')+'.png';
+ get('left').src=v+'/cycles.png';
+ get('reference').href=v+'/cycles.exr';
+ get('candidate').href=v+'/'+m+'.exr';
+ get('label').textContent=heat?'误差 ×4':mode.options[mode.selectedIndex].text;
+ get('values').textContent='显示 MAE '+fixed(data.display_mae)+' · P95 '+fixed(data.display_p95)+
+ ' · 线性 RMSE '+fixed(data.linear_rmse)+' · 双种子 MAE '+fixed(row.noise.display_mae);
+ get('rows').replaceChildren();
+ for(const [name,d] of Object.entries(data.regions)){
+  const tr=get('rows').insertRow();tr.dataset.name=name;
+  const button=document.createElement('button');button.textContent=name;button.onclick=()=>select(name);
+  tr.insertCell().append(button);
+  for(const value of [fixed(d.reference),fixed(d.test),pct(d.bias),pct(d.limit),pct(row.noise.regions[name].bias)])
+   tr.insertCell().textContent=value;
+  tr.cells[3].className=Math.abs(d.bias)<=d.limit?'pass':'fail';
+ }
+ select('full');slide();
+}
+function drag(e){const r=frame.getBoundingClientRect();split.value=100*(e.clientX-r.left)/r.width;slide()}
+frame.onpointerdown=e=>{frame.setPointerCapture(e.pointerId);drag(e)};
+frame.onpointermove=e=>{if(frame.hasPointerCapture(e.pointerId))drag(e)};
+get('reset').onclick=()=>{split.value=50;select('full');slide()};
+get('error').onchange=view.onchange=mode.onchange=update;split.oninput=slide;update();
+</script></html>

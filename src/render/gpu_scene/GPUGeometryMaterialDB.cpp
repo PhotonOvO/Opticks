@@ -52,6 +52,11 @@ namespace demo
 
 	void GPUGeometryMaterialDB::destroyArenaBuffers(rhi::Device& device)
 	{
+		if (m_borrowedArena)
+		{
+			m_vertexArena = m_indexArena = {};
+			m_borrowedArena = false;
+		}
 		if (!m_vertexArena.isNull())
 		{
 			device.destroyBuffer(m_vertexArena);
@@ -96,6 +101,8 @@ namespace demo
 		m_bindlessTextureViews.clear();
 		m_cpuInstanceShading.clear();
 		m_cpuMaterials.clear();
+		m_hasTransmission = false;
+        m_simpleOpaque = m_residentOpaque = false;
 		m_instanceByDraw.clear();
 	}
 
@@ -221,10 +228,12 @@ namespace demo
 		const std::function<MaterialResolve(const SceneUploadResult::SceneDrawRecord&, const MeshRecord&)>& materialLookup,
 		rhi::BufferHandle sharedVertexArray,
 		rhi::BufferHandle sharedIndexArray,
-		std::span<const rhi::TextureViewHandle> bindlessTextureViews)
+		std::span<const rhi::TextureViewHandle> bindlessTextureViews, bool borrowSharedArena)
 	{
 		m_cpuInstanceShading.clear();
 		m_cpuMaterials.clear();
+		m_hasTransmission = false;
+        m_simpleOpaque = m_residentOpaque = false;
 		m_instanceByDraw.clear();
 		m_instanceCount = 0;
 		m_geometryValidCount = 0;
@@ -261,6 +270,7 @@ namespace demo
 		m_emitterByInstance.clear();
 		m_triangleCounts.clear();
         m_areaVectors.clear(); m_linearTransforms.clear(); m_areas.clear();
+        bool simpleOpaque = !drawRecords.empty(), residentOpaque = true;
 		for (const auto& rec : drawRecords)
 		{
 			const MeshRecord* mesh = meshLookup(rec.meshHandle);
@@ -286,13 +296,13 @@ namespace demo
 				slice.srcVertex = srcVb;
 				slice.srcVertexOffset = mesh->vertexBufferOffset;
 				slice.vertexBytes = static_cast<uint64_t>(mesh->vertexCount) * static_cast<uint64_t>(mesh->vertexStride);
-				slice.dstVertexOffset = alignUp(totalVertexBytes, 16u);
+				slice.dstVertexOffset = borrowSharedArena ? slice.srcVertexOffset : alignUp(totalVertexBytes, 16u);
 				totalVertexBytes = slice.dstVertexOffset + slice.vertexBytes;
 
 				slice.srcIndex = srcIb;
 				slice.srcIndexOffset = mesh->indexBufferOffset;
 				slice.indexBytes = static_cast<uint64_t>(mesh->indexCount) * sizeof(uint32_t);
-				slice.dstIndexOffset = alignUp(totalIndexBytes, 16u);
+				slice.dstIndexOffset = borrowSharedArena ? slice.srcIndexOffset : alignUp(totalIndexBytes, 16u);
 				totalIndexBytes = slice.dstIndexOffset + slice.indexBytes;
 				slice.vertexStride = mesh->vertexStride;
 				packedMeshes.push_back(slice);
@@ -365,13 +375,19 @@ namespace demo
 			                              mat.normalScale, mat.occlusionStrength);
 			gpuMat.alphaAndWorkflow = glm::vec4(mat.alphaCutoff,
 			                                    static_cast<float>(mat.alphaMode),
-			                                    static_cast<float>(mat.materialWorkflow),
+			                                    static_cast<float>(mat.materialWorkflow & 0x7fffff),
 			                                    rec.doubleSided ? 1.0f : 0.0f);
 			gpuMat.textureIndices0 = glm::ivec4(mat.baseColorTextureIndex,
 			                                    mat.normalTextureIndex,
 			                                    mat.metallicRoughnessTextureIndex,
 			                                    mat.occlusionTextureIndex);
-			gpuMat.textureIndices1 = glm::ivec4(mat.emissiveTextureIndex, 0, 0, 0);
+			gpuMat.textureIndices1 = glm::ivec4(mat.emissiveTextureIndex, mat.layers.coatNormal, -1, -1);
+            gpuMat.optical = mat.layers.optical;
+            gpuMat.sigma = mat.layers.sigma;
+            gpuMat.layerTextures = mat.layers.maps;
+            m_hasTransmission |= mat.emissiveFactor.w > 0;
+            simpleOpaque &= rec.alphaMode == 0u && mat.simpleOpaque();
+            residentOpaque = residentOpaque && simpleOpaque && mat.residentMaps();
 			cpuMaterials.push_back(gpuMat);
 		}
 
@@ -381,7 +397,15 @@ namespace demo
 			return false;
 		}
 
-		if (m_vertexArena.isNull() || m_vertexArenaCapacity < totalVertexBytes)
+		if (m_borrowedArena || borrowSharedArena) destroyArenaBuffers(device);
+		if (borrowSharedArena)
+		{
+			if (sharedVertexArray.isNull() || sharedIndexArray.isNull()) return false;
+			m_borrowedArena = true;
+			m_vertexArena = sharedVertexArray;
+			m_indexArena = sharedIndexArray;
+		}
+		else if (m_vertexArena.isNull() || m_vertexArenaCapacity < totalVertexBytes)
 		{
 			if (!m_vertexArena.isNull())
 			{
@@ -398,7 +422,7 @@ namespace demo
 			});
 			m_vertexArenaCapacity = capacity;
 		}
-		if (m_indexArena.isNull() || m_indexArenaCapacity < totalIndexBytes)
+		if (!borrowSharedArena && (m_indexArena.isNull() || m_indexArenaCapacity < totalIndexBytes))
 		{
 			if (!m_indexArena.isNull())
 			{
@@ -417,7 +441,7 @@ namespace demo
 		}
 
 		// GPU-pack all unique meshes' vertices and indices into contiguous RT arenas.
-		if (executeUpload)
+		if (!borrowSharedArena && executeUpload)
 		{
 			executeUpload([&](rhi::CommandBuffer& cmd)
 			{
@@ -524,6 +548,9 @@ namespace demo
 		     static_cast<double>(totalVertexBytes) / (1024.0 * 1024.0),
 		     static_cast<double>(totalIndexBytes) / (1024.0 * 1024.0),
 		     m_bindlessTextureViews.size());
+        m_simpleOpaque = simpleOpaque && m_instanceCount == drawRecords.size() &&
+                         m_geometryValidCount == m_instanceCount;
+        m_residentOpaque = m_simpleOpaque && residentOpaque;
 		return true;
 	}
 } // namespace demo

@@ -25,6 +25,7 @@ public:
   void shutdown();
 
   [[nodiscard]] rhi::CommandBuffer& beginFrame();
+  void setSceneProducer(rhi::SubmissionToken token) {m_sceneProducer=token;}
   [[nodiscard]] rhi::SubmissionToken submitFrame(
     rhi::CommandBuffer& commandBuffer,
     rhi::SubmitWaitPoint waitPoint = {},
@@ -35,7 +36,7 @@ public:
   [[nodiscard]] bool abandonFrame(rhi::CommandBuffer& commandBuffer) noexcept;
 
   void waitForFrame(uint32_t frameIndex);
-  void waitForAllFrames();
+  void waitForAllFrames(bool releaseResidency=false);
   [[nodiscard]] bool allFramesComplete() const;
 
   [[nodiscard]] uint32_t frameCount() const noexcept;
@@ -73,7 +74,7 @@ private:
   uint64_t m_frameCounter{0}; // diagnostic only (MGIP_FRAME_TRACE)
   uint32_t m_transientBufferSize{0};
   bool m_recording{false};
-  rhi::SubmissionToken m_recordingBaseline{};
+  rhi::SubmissionToken m_recordingBaseline{},m_sceneProducer{};
 };
 
 }  // namespace demo

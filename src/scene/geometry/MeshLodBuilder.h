@@ -24,6 +24,8 @@ namespace demo
 	{
 		bool normals{false};
 		bool uv{false};
+		// Optional per-source-vertex seam locks, 1 for an immutable vertex.
+		const uint8_t* locks{};
 	};
 
 	// Simplifications of one mesh, produced at load time with meshoptimizer.

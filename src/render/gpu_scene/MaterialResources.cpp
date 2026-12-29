@@ -59,7 +59,10 @@ namespace demo
 				.visibility = rhi::ShaderStage::allGraphics,
 				.arrayCount = 1,
 			});
-		return entries;
+        if(!feedback.isNull())
+            entries.push_back({.binding=2,.type=rhi::ArgumentType::storageBuffer,
+                .visibility=rhi::ShaderStage::allGraphics|rhi::ShaderStage::compute,.arrayCount=1});
+        return entries;
 	}
 
 	std::vector<rhi::ArgumentWrite> MaterialResources::buildWrites(
@@ -92,6 +95,9 @@ namespace demo
 				.sampler = materialSamplerHandle,
 			});
 		}
-		return writes;
+        if(!feedback.isNull())
+            writes.push_back({.binding=2,.type=rhi::ArgumentType::storageBuffer,
+                .buffer=feedback,.accessIntent=rhi::ArgumentAccessIntent::readWrite});
+        return writes;
 	}
 } // namespace demo

@@ -39,6 +39,7 @@ struct RuntimeDeformation {
   uint32_t node{};
   std::span<const float> positions, normals, previous;
   bool settle{};
+  uint32_t mesh{UINT32_MAX}; // Explicit primitive for multi-part skins in a page archive.
 };
 
 struct RuntimeSceneUpdate {
@@ -46,6 +47,8 @@ struct RuntimeSceneUpdate {
   std::span<const RuntimeMaterialUpdate> materials{};
   std::span<const RuntimeAnimationSample> samples{};
   std::span<const RuntimeDeformation> deformations{};
+  // Streamed instances are expanded by the geometry service at publication.
+  bool pageGeometry{};
 };
 
 struct RuntimeNodePose {

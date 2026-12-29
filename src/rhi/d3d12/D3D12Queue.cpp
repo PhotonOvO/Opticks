@@ -5,7 +5,7 @@
 
 #define NOMINMAX
 #include <Windows.h>
-#include <d3d12.h>
+#include "D3D12Descriptors.h"
 
 #include <limits>
 #include <sstream>
