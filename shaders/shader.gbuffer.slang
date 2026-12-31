@@ -112,6 +112,25 @@ VertexOutput vertexMain(VertexInput input)
     return output;
 }
 
+#ifdef MGIP_TILE_DEFERRED
+// Three signed 10-bit slots (-1 or 0..511) plus the two-bit workflow.
+// Shift into the sign bit before extending each index back to int.
+uint packMaterialSlots(DrawUniformsStorage material)
+{
+    static_assert(LMaterialTextureCapacity <= 512 && LGrassBedWorkflow < 4u,
+                  "Expand the GBuffer material slots before raising these limits");
+    return (uint(material.baseColorTextureIndex) & 0x3ffu)
+        | ((uint(material.normalTextureIndex) & 0x3ffu) << 10)
+        | ((uint(material.metallicRoughnessTextureIndex) & 0x3ffu) << 20)
+        | (uint(material.materialWorkflow) << 30);
+}
+
+int unpackMaterialSlot(uint slots, uint shift)
+{
+    return int(slots << (22u - shift)) >> 22;
+}
+#endif
+
 struct VertexOutputMdi
 {
     float4 position : SV_Position;
@@ -120,13 +139,12 @@ struct VertexOutputMdi
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
 #ifdef MGIP_TILE_DEFERRED
-    // One material per MDI instance. Flat exports remove dependent SSBO
-    // reads from the fragment path without changing the draw buffer ABI.
-    nointerpolation int4 textureIndices : TEXCOORD4;
+    // Keep base, normal and metal/roughness descriptors independent of
+    // fragment buffer reads. Only tagged draws need AO or emission data.
+    nointerpolation uint materialSlots : TEXCOORD4;
     nointerpolation float4 baseColor : TEXCOORD7;
-    nointerpolation float4 metalRoughNormalAO : TEXCOORD8;
-    nointerpolation float4 emissiveCutoff : TEXCOORD9;
-    nointerpolation int2 emissiveIndexWorkflow : TEXCOORD10;
+    nointerpolation float4 surface : TEXCOORD8;
+    nointerpolation uint extraDraw : TEXCOORD9;
     float3 previousClip : TEXCOORD5;
     float2 currentClip : TEXCOORD6;
 #else
@@ -180,13 +198,14 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
     output.tangentW = input.tangent.w;
 #ifdef MGIP_TILE_DEFERRED
-    output.textureIndices = int4(mdiDraw.baseColorTextureIndex, mdiDraw.normalTextureIndex,
-                                 mdiDraw.metallicRoughnessTextureIndex, mdiDraw.occlusionTextureIndex);
+    output.materialSlots = packMaterialSlots(mdiDraw);
     output.baseColor = mdiDraw.baseColorFactor;
-    output.metalRoughNormalAO = float4(mdiDraw.metallicFactor, mdiDraw.roughnessFactor,
-                                       mdiDraw.normalScale, mdiDraw.occlusionStrength);
-    output.emissiveCutoff = float4(mdiDraw.emissiveFactor.rgb, mdiDraw.alphaCutoff);
-    output.emissiveIndexWorkflow = int2(mdiDraw.emissiveTextureIndex, mdiDraw.materialWorkflow);
+    output.surface = float4(mdiDraw.metallicFactor, mdiDraw.roughnessFactor,
+                            mdiDraw.normalScale, mdiDraw.alphaCutoff);
+    // A zero tag means AO = 1 and emission = 0. A nonzero factor still needs the
+    // original RGB even when the material has no emissive texture.
+    const bool extra = mdiDraw.occlusionTextureIndex >= 0 || any(mdiDraw.emissiveFactor.rgb != 0.0);
+    output.extraDraw = extra ? drawIndex + 1u : 0u;
 #else
     output.drawIndex = drawIndex;
 #endif
@@ -351,19 +370,15 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 {
 #ifdef MGIP_TILE_DEFERRED
     DrawUniformsStorage draw = (DrawUniformsStorage)0;
-    draw.baseColorTextureIndex = input.textureIndices.x;
-    draw.normalTextureIndex = input.textureIndices.y;
-    draw.metallicRoughnessTextureIndex = input.textureIndices.z;
-    draw.occlusionTextureIndex = input.textureIndices.w;
+    draw.baseColorTextureIndex = unpackMaterialSlot(input.materialSlots, 0u);
+    draw.normalTextureIndex = unpackMaterialSlot(input.materialSlots, 10u);
+    draw.metallicRoughnessTextureIndex = unpackMaterialSlot(input.materialSlots, 20u);
+    draw.materialWorkflow = int(input.materialSlots >> 30);
     draw.baseColorFactor = input.baseColor;
-    draw.metallicFactor = input.metalRoughNormalAO.x;
-    draw.roughnessFactor = input.metalRoughNormalAO.y;
-    draw.normalScale = input.metalRoughNormalAO.z;
-    draw.occlusionStrength = input.metalRoughNormalAO.w;
-    draw.emissiveFactor = float4(input.emissiveCutoff.xyz, 0.0);
-    draw.alphaCutoff = input.emissiveCutoff.w;
-    draw.emissiveTextureIndex = input.emissiveIndexWorkflow.x;
-    draw.materialWorkflow = input.emissiveIndexWorkflow.y;
+    draw.metallicFactor = input.surface.x;
+    draw.roughnessFactor = input.surface.y;
+    draw.normalScale = input.surface.z;
+    draw.alphaCutoff = input.surface.w;
 #else
     const DrawUniformsStorage draw = drawData[input.drawIndex];
 #endif
@@ -385,41 +400,41 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     }
 
     float3 worldNormal = normalize(input.worldNormal);
-#ifdef MGIP_TILE_DEFERRED
-    // The grass bed uses the second slot for turf instead of a stone normal.
-    // Both layers share the authored stone UVs and a single opaque depth write.
-    if (workflow == LGrassBedWorkflow && draw.normalTextureIndex >= 0)
-    {
-        uint turf = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
-        float3 bed = sampleBindlessTexture(turf, input.uv).rgb;
-        color.rgb = lerp(bed, color.rgb, .18);
-        workflow = 0u;
-    }
-    else
-#endif
     if(draw.normalTextureIndex >= 0)
     {
         uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
-        float2 nXY = (sampleBindlessTexture(normalTextureIndex, input.uv).rg * 2.0 - 1.0) * draw.normalScale;
-        float xy2 = dot(nXY, nXY);
+        float3 layer = sampleBindlessTexture(normalTextureIndex, input.uv).rgb;
 #ifdef MGIP_TILE_DEFERRED
-        // Clamping XY also determines Z. The resulting vector is already
-        // unit length, so the final world-space normalize is sufficient.
-        nXY *= rsqrt(max(1.0, xy2 * (1.0 / 0.85)));
-        float3 tangentNormal = float3(nXY, sqrt(1.0 - min(xy2, 0.85)));
-#else
-        if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
-        float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
-        float3 tangentNormal = normalize(float3(nXY, nZ));
-#endif
-        float3 N = worldNormal;
-        float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
-        float tLen2 = dot(Traw, Traw);
-        if (tLen2 > 1.0e-6)
+        // The grass bed repurposes the normal slot for the turf color.
+        if (workflow == LGrassBedWorkflow)
         {
-            float3 T = Traw * rsqrt(tLen2);
-            float3 B = cross(N, T) * (input.tangentW < 0.0 ? -1.0 : 1.0);
-            worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
+            color.rgb = lerp(layer, color.rgb, .18);
+            workflow = 0u;
+        }
+        else
+#endif
+        {
+            float2 nXY = (layer.rg * 2.0 - 1.0) * draw.normalScale;
+            float xy2 = dot(nXY, nXY);
+#ifdef MGIP_TILE_DEFERRED
+            // Clamping XY also determines Z. The resulting vector is already
+            // unit length, so the final world-space normalize is sufficient.
+            nXY *= rsqrt(max(1.0, xy2 * (1.0 / 0.85)));
+            float3 tangentNormal = float3(nXY, sqrt(1.0 - min(xy2, 0.85)));
+#else
+            if (xy2 > 0.85) nXY *= rsqrt(xy2 / 0.85);
+            float nZ = sqrt(max(1.0 - dot(nXY, nXY), 1.0e-4));
+            float3 tangentNormal = normalize(float3(nXY, nZ));
+#endif
+            float3 N = worldNormal;
+            float3 Traw = input.worldTangent - N * dot(N, input.worldTangent);
+            float tLen2 = dot(Traw, Traw);
+            if (tLen2 > 1.0e-6)
+            {
+                float3 T = Traw * rsqrt(tLen2);
+                float3 B = cross(N, T) * (input.tangentW < 0.0 ? -1.0 : 1.0);
+                worldNormal = normalize(tangentNormal.x * T + tangentNormal.y * B + tangentNormal.z * N);
+            }
         }
     }
     if (!isFrontFace)
@@ -438,18 +453,29 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         float2(draw.metallicFactor, draw.roughnessFactor), mrSample);
     const float metallic = mr.x;
     const float roughness = mr.y;
-    if(draw.occlusionTextureIndex >= 0)
+    float3 emissive = 0.0;
+#ifdef MGIP_TILE_DEFERRED
+    if (input.extraDraw != 0u)
+#endif
     {
-        uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.occlusionTextureIndex));
-        float sampledAo = sampleBindlessTexture(occlusionTextureIndex, input.uv).r;
-        ao = lerp(1.0, sampledAo, draw.occlusionStrength);
-    }
+#ifdef MGIP_TILE_DEFERRED
+        const DrawUniformsStorage extra = drawData[input.extraDraw - 1u];
+#else
+        const DrawUniformsStorage extra = draw;
+#endif
+        if (extra.occlusionTextureIndex >= 0)
+        {
+            uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(extra.occlusionTextureIndex));
+            float sampledAo = sampleBindlessTexture(occlusionTextureIndex, input.uv).r;
+            ao = lerp(1.0, sampledAo, extra.occlusionStrength);
+        }
 
-    float3 emissive = draw.emissiveFactor.rgb;
-    if(draw.emissiveTextureIndex >= 0)
-    {
-        uint emissiveTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.emissiveTextureIndex));
-        emissive *= sampleBindlessTexture(emissiveTextureIndex, input.uv).rgb;
+        emissive = extra.emissiveFactor.rgb;
+        if (extra.emissiveTextureIndex >= 0)
+        {
+            uint emissiveTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(extra.emissiveTextureIndex));
+            emissive *= sampleBindlessTexture(emissiveTextureIndex, input.uv).rgb;
+        }
     }
 
     GBufferOutput output;
