@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 
 #if defined(DEMO_HAS_EMBEDDED_METAL_SHADERS)
@@ -39,14 +40,12 @@ inline rhi::ShaderLibraryHandle loadEmbeddedSpirvLibrary(
 	});
 }
 
-template <size_t WordCount>
 inline rhi::ShaderLibraryHandle loadEmbeddedSpirvLibrary(
 	rhi::Device& device,
-	const uint32_t (&words)[WordCount],
+	std::span<const uint32_t> words,
 	const char* debugName)
 {
-	return loadEmbeddedSpirvLibrary(
-		device, words, WordCount * sizeof(uint32_t), debugName);
+	return loadEmbeddedSpirvLibrary(device, words.data(), words.size_bytes(), debugName);
 }
 
 } // namespace demo

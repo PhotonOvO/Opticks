@@ -5,6 +5,9 @@
 #include "../../resources/EmbeddedShaderLibrary.h"
 #include "_autogen/ao_denoise.slang.h"
 #include "_autogen/gtao.slang.h"
+#ifdef MGIP_TILE_DEFERRED
+#include "_autogen/gtao.slang.fp16.h"
+#endif
 #include "_autogen/ssr_denoise.slang.h"
 #include "_autogen/ssr_trace.slang.h"
 
@@ -71,8 +74,7 @@ namespace demo
 	void ScreenSpaceFeature::buildPipelines(rhi::Device& device)
 	{
 #ifdef USE_SLANG
-		const auto createComputePipeline = [&](const void* shaderData,
-		                                       size_t shaderSize,
+		const auto createComputePipeline = [&](std::span<const uint32_t> shaderData,
 		                                       const char* entryPoint,
 		                                       rhi::ArgumentLayoutHandle layout,
 		                                       uint32_t pushSize,
@@ -93,9 +95,7 @@ namespace demo
 				.shaderStage =
 				rhi::ShaderEntry{
 					.stage = rhi::ShaderStage::compute,
-					.library = loadEmbeddedSpirvLibrary(
-						device, static_cast<const uint32_t*>(shaderData),
-						shaderSize * sizeof(uint32_t), entryPoint),
+					.library = loadEmbeddedSpirvLibrary(device, shaderData, entryPoint),
 					.entryPoint = entryPoint,
 					},
 					.bindingSchema = bindingSchema.view(),
@@ -107,20 +107,22 @@ namespace demo
 
 		if (targets.selected.gtao)
 		{
-			gtaoPipelineHandle = createComputePipeline(gtao_slang, std::size(gtao_slang), "kernelGTAO",
-			                                             aoArgumentLayout, sizeof(shaderio::AOPushConstants),
-			                                             0x6301u);
-			aoDenoisePipelineHandle = createComputePipeline(ao_denoise_slang, std::size(ao_denoise_slang),
-			                                                  "kernelAODenoise",
-			                                                  aoArgumentLayout,
-			                                                  sizeof(shaderio::AOPushConstants), 0x6302u);
+			std::span<const uint32_t> gtao = gtao_slang;
+#ifdef MGIP_TILE_DEFERRED
+			if (device.queryCapabilities().shaderFloat16)
+				gtao = gtao_slang_fp16;
+#endif
+			gtaoPipelineHandle = createComputePipeline(gtao, "kernelGTAO", aoArgumentLayout,
+			                                           sizeof(shaderio::AOPushConstants), 0x6301u);
+			aoDenoisePipelineHandle = createComputePipeline(ao_denoise_slang, "kernelAODenoise", aoArgumentLayout,
+			                                                sizeof(shaderio::AOPushConstants), 0x6302u);
 		}
 		if (targets.selected.ssr)
 		{
-			ssrTracePipelineHandle = createComputePipeline(ssr_trace_slang, std::size(ssr_trace_slang), "kernelSSRTrace",
+			ssrTracePipelineHandle = createComputePipeline(ssr_trace_slang, "kernelSSRTrace",
 			                                                 ssrLayoutHandle, sizeof(shaderio::SSRPushConstants),
 			                                                 0x6303u);
-			ssrDenoisePipelineHandle = createComputePipeline(ssr_denoise_slang, std::size(ssr_denoise_slang),
+			ssrDenoisePipelineHandle = createComputePipeline(ssr_denoise_slang,
 			                                                   "kernelSSRDenoise",
 			                                                   aoArgumentLayout,
 			                                                   sizeof(shaderio::SSRPushConstants), 0x6304u);

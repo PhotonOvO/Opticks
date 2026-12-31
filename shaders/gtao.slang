@@ -63,11 +63,20 @@ void kernelGTAO(uint3 dispatchThreadId : SV_DispatchThreadID)
     [unroll] for(int slice=0; slice<2; ++slice)
     {
         float slope = clamp(dot(float2(dx,dy),axis)*0.5*height/max(centerDepth,1e-5), -1.0, 1.0);
+#ifdef MGIP_MOBILE_FP16
+        // For n = atan(slope), sin(n) = slope * cos(n).
+        float cosN = rsqrt(1.0 + slope*slope);
+#else
         float n = atan(slope);
+#endif
         [unroll] for(int signIndex=0; signIndex<2; ++signIndex)
         {
             float side = signIndex == 0 ? -1.0 : 1.0;
+#ifdef MGIP_MOBILE_FP16
+            half horizon = half(0);
+#else
             float horizon = 0.0;
+#endif
             [unroll] for(int step=1; step<=3; ++step)
             {
                 float r = max(1.0,aoPush.params0.z*float(step*step)/9.0);
@@ -76,12 +85,29 @@ void kernelGTAO(uint3 dispatchThreadId : SV_DispatchThreadID)
                 float dz = 1.0 - centerDepth/max(z,1e-5);
                 float lateral = r / float(height);
                 float h = dz*rsqrt(dz*dz+lateral*lateral);
+#ifdef MGIP_MOBILE_FP16
+                // Compute the depth ratio, small squared lengths and
+                // normalization in FP32 before reducing bounded weights.
+                half attenuation = half(saturate(1.0 - abs(dz)*4.0));
+                horizon = max(horizon, half(h) * attenuation);
+#else
                 horizon = max(horizon, h*saturate(1.0-abs(dz)*4.0));
+#endif
             }
+#ifdef MGIP_MOBILE_FP16
+            // cos(min(acos(h), pi/2 + n)) = max(h, -sin(n)).
+            // Expand cos(2*limit - n) to avoid three trig calls per side.
+            float sinN = slope * cosN * side;
+            float cosLimit = max(saturate(float(horizon)), -sinN);
+            float sinLimit = sqrt(saturate(1.0 - cosLimit*cosLimit));
+            visible += .5 * (sinLimit * (sinLimit*cosN - cosLimit*sinN)
+                           + acos(cosLimit)*sinN);
+#else
             float normalAngle = n*side;
-            float limit = min(acos(saturate(horizon)), 1.5707963+normalAngle);
+            float limit = min(acos(saturate(float(horizon))), 1.5707963+normalAngle);
             visible += (cos(normalAngle) + 2.0*limit*sin(normalAngle)
                       - cos(2.0*limit-normalAngle))*0.25;
+#endif
         }
         axis = float2(-axis.y,axis.x);
     }

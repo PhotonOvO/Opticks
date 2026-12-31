@@ -391,6 +391,26 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
     float4 g10 = shadowMap.GatherRed(float3(origin + float2( texelSize, -texelSize), cascadeIdx));
     float4 g01 = shadowMap.GatherRed(float3(origin + float2(-texelSize,  texelSize), cascadeIdx));
     float4 g11 = shadowMap.GatherRed(float3(origin + float2( texelSize,  texelSize), cascadeIdx));
+#ifdef MGIP_MOBILE_FP16
+    // Depth samples, receiver bias, comparisons and UVs remain FP32.
+    half4 v00 = half4(receiverDepth >= g00);
+    half4 v10 = half4(receiverDepth >= g10);
+    half4 v01 = half4(receiverDepth >= g01);
+    half4 v11 = half4(receiverDepth >= g11);
+    if (lighting.light.iblDebugInfo.z > .5)
+    {
+        half x = half(fracUv.x), y = half(fracUv.y);
+        // A 3x3 box translates across 4x4 taps. Its four center taps
+        // have unit weight. Interpolate the opposite sides and corners.
+        half center = (v00.y + v10.x) + (v01.z + v11.w);
+        half hx = lerp(v00.x + v01.w, v10.y + v11.z, x);
+        half hy = lerp(v00.z + v10.w, v01.y + v11.x, y);
+        half corner = lerp(lerp(v00.w, v10.z, x), lerp(v01.x, v11.y, x), y);
+        half sum = center + ((hx + hy) + corner);
+        return saturate(float(sum) * (1.0 / 9.0));
+    }
+    return float(dot(v00 + v10 + v01 + v11, half4(1.0))) * (1.0 / 16.0);
+#else
     float4 v00 = float4(receiverDepth >= g00);
     float4 v10 = float4(receiverDepth >= g10);
     float4 v01 = float4(receiverDepth >= g01);
@@ -407,6 +427,7 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
     }
     return (dot(v00, float4(1.0)) + dot(v10, float4(1.0))
           + dot(v01, float4(1.0)) + dot(v11, float4(1.0))) * (1.0 / 16.0);
+#endif
 #else
     // Bilinear-weighted 4x4 PCF over the 3x3 neighborhood (smooth edges, no 6-bit depth banding).
     float visibility = 0.0;
@@ -1796,7 +1817,11 @@ float3 sampleColorGradingLut(float3 color)
     float2 uv1 = (float2(coord.r + slice1 * lutSize, coord.g) + 0.5) / float2(lutWidth, lutSize);
     float3 grade0 = max(getBindlessTexture(kColorGradingLutIndex).SampleLevel(uv0, 0.0).rgb, 0.0);
     float3 grade1 = max(getBindlessTexture(kColorGradingLutIndex).SampleLevel(uv1, 0.0).rgb, 0.0);
+#ifdef MGIP_MOBILE_FP16
+    return float3(lerp(half3(grade0), half3(grade1), half(blend)));
+#else
     return lerp(grade0, grade1, blend);
+#endif
 }
 
 // Single-pass HDR Log2-shaper 3D LUT matching Blender OCIO AllocationTransform lg2 [-10.0, 4.5].
@@ -1824,7 +1849,11 @@ float3 applyColorGrade(float3 color, float2 uv)
 
     float2 centeredUv = uv * 2.0 - 1.0;
     float vignette = saturate(1.0 - dot(centeredUv, centeredUv) * postProcess.params3.w);
+#ifdef MGIP_MOBILE_FP16
+    return float3(half3(color) * half(vignette));
+#else
     return color * vignette;
+#endif
 }
 
 float proceduralLensDirt(float2 uv)
@@ -2093,6 +2122,12 @@ float mobileMeter()
 
 float4 resolveTemporalColor(VSOutput input)
 {
+#ifdef MGIP_TILE_POST
+    // The SGSR path already reads the center tap and decodes its grass tag.
+    // Only fetch the separate current color for TAAU or invalid history.
+    if (postProcess.params5.x > .5 && postProcess.params5.y > .5 && postProcess.params5.w > .5)
+        return sgsrResolve(input.uv);
+#endif
     const float4 currentSceneColor =
         getBindlessTexture(kSceneColorHdrIndex).SampleLevel(input.uv, 0.0);
     float3 currentColor = currentSceneColor.rgb;
@@ -2108,10 +2143,6 @@ float4 resolveTemporalColor(VSOutput input)
     {
         return float4(max(currentColor, 0.0), currentShadowSignal);
     }
-#ifdef MGIP_TILE_POST
-    if (postProcess.params5.w > 0.5)
-        return sgsrResolve(input.uv);
-#endif
 
     // 调试开关（params4 = filterInput / varianceBox / lottes / catmullRom）与当前帧 jitter（params2.xy，像素单位）
     const bool useFilterInput = postProcess.params4.x > 0.5;
@@ -2218,12 +2249,19 @@ float4 resolveTemporalColor(VSOutput input)
     {
         s[i] = rgbToYCoCg(taaTonemapRgb(max(rgbS[i], 0.0)));
     }
-    float3 crossMin = min(s[4], min(min(s[1], s[3]), min(s[5], s[7])));
-    float3 crossMax = max(s[4], max(max(s[1], s[3]), max(s[5], s[7])));
-    float3 box9Min  = min(crossMin, min(min(s[0], s[2]), min(s[6], s[8])));
-    float3 box9Max  = max(crossMax, max(max(s[0], s[2]), max(s[6], s[8])));
-    float3 boxMin   = (crossMin + box9Min) * 0.5;
-    float3 boxMax   = (crossMax + box9Max) * 0.5;
+    // Only round the bounded YCoCg extrema. Salvi moments, HDR history
+    // and the final clip remain in full precision.
+#ifdef MGIP_MOBILE_FP16
+    typedef half3 Limit;
+#else
+    typedef float3 Limit;
+#endif
+    Limit crossMin = min(Limit(s[4]), min(min(Limit(s[1]), Limit(s[3])), min(Limit(s[5]), Limit(s[7]))));
+    Limit crossMax = max(Limit(s[4]), max(max(Limit(s[1]), Limit(s[3])), max(Limit(s[5]), Limit(s[7]))));
+    Limit box9Min = min(crossMin, min(min(Limit(s[0]), Limit(s[2])), min(Limit(s[6]), Limit(s[8]))));
+    Limit box9Max = max(crossMax, max(max(Limit(s[0]), Limit(s[2])), max(Limit(s[6]), Limit(s[8]))));
+    float3 boxMin = (float3(crossMin) + float3(box9Min)) * 0.5;
+    float3 boxMax = (float3(crossMax) + float3(box9Max)) * 0.5;
     if(useVarianceBox)
     {
         float3 m0 = s[4];

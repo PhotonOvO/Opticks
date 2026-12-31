@@ -7,6 +7,7 @@
 #include "EmbeddedShaderLibrary.h"
 #include "GrassDensity.h"
 #include "_autogen/grass_raster.slang.h"
+#include "_autogen/grass_raster.slang.fp16.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -86,7 +87,9 @@ public:
             ArgumentWrite{.binding=1,.type=ArgumentType::storageBuffer,.buffer=roots},
             ArgumentWrite{.binding=2,.type=ArgumentType::storageBuffer,.buffer=hits,.accessIntent=ArgumentAccessIntent::readWrite}};
         device.updateArgumentTable(table,writes);
-        library = loadEmbeddedSpirvLibrary(device,grass_raster_slang,"Grass.Raster");
+        library = device.queryCapabilities().shaderFloat16
+            ? loadEmbeddedSpirvLibrary(device, grass_raster_slang_fp16, "Grass.Raster")
+            : loadEmbeddedSpirvLibrary(device, grass_raster_slang, "Grass.Raster");
         const std::array layouts{layout};
         const PipelineBindingSchemaStorage schema{layouts};
         clear = device.createComputePipeline({.shaderStage={Stage::compute,library,"grassClear"},

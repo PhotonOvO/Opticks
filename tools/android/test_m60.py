@@ -4,10 +4,25 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
-from check_m60_spirv import check_tile_varyings
+from check_m60_spirv import check_precision, check_tile_varyings
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
+
+
+class PrecisionTests(unittest.TestCase):
+    def test_arithmetic_only(self):
+        mixed = "OpCapability Float16\n%v = OpFMul %v3half %a %b"
+        check_precision("mixed", mixed, mixed=True)
+        check_precision("fallback", "OpCapability Shader", mixed=False)
+        with self.assertRaisesRegex(ValueError, "Float16"):
+            check_precision("fallback", mixed, mixed=False)
+        with self.assertRaisesRegex(ValueError, "missing half"):
+            check_precision("mixed", "OpCapability Float16", mixed=True)
+        for capability in ("Int16", "StorageInputOutput16", "StoragePushConstant16",
+                           "StorageBuffer16BitAccess", "UniformAndStorageBuffer16BitAccess"):
+            with self.subTest(capability=capability), self.assertRaisesRegex(ValueError, capability):
+                check_precision("mixed", mixed + "\nOpCapability " + capability, mixed=True)
 
 
 class GBufferTests(unittest.TestCase):

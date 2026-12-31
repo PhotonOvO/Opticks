@@ -8,6 +8,25 @@ import struct
 import subprocess
 
 
+MIXED_MODULES = {
+    "shader.gbuffer", "shader.light", "shader.light_gpu_driven",
+    "gtao", "grass_raster",
+}
+
+
+def check_precision(variant, asm, *, mixed):
+    """An arithmetic-only variant must not widen the device requirements for storage or stage IO."""
+    capabilities = set(re.findall(r"OpCapability (\w+)", asm))
+    if ("Float16" in capabilities) != mixed:
+        raise ValueError(f"{variant}: unexpected Float16 requirement")
+    if mixed and not re.search(r"OpF(?:Mul|Add|Sub) %(?:v[234])?half\b", asm):
+        raise ValueError(f"{variant}: missing half arithmetic")
+    forbidden = capabilities & {"Int16", "StorageInputOutput16", "StoragePushConstant16",
+                                "StorageBuffer16BitAccess", "UniformAndStorageBuffer16BitAccess"}
+    if forbidden:
+        raise ValueError(f"{variant}: unexpected storage or integer capability {sorted(forbidden)}")
+
+
 def check_tile_varyings(asm, *, mixed=False):
     """Budget the MDI user outputs in 32-bit components, excluding SV_Position."""
     outputs = re.findall(r"(%entryPointParam_vertexMdiMain_\w+)\s*=\s*OpVariable %(\w+) Output\b", asm)
@@ -47,7 +66,8 @@ def check(build, sdk, tile, hiz=False):
         modules.append("grass_raster")
     variants = [m + ".slang" for m in modules]
     if tile:
-        variants.extend(("shader.gbuffer.slang.fp16", "shader.light.slang.fp16"))
+        variants.extend(m + ".slang.fp16" for m in modules if m in MIXED_MODULES)
+    entry_points = {}
     for variant in variants:
         mixed = variant.endswith(".fp16")
         module = variant.removesuffix(".fp16").removesuffix(".slang")
@@ -61,15 +81,11 @@ def check(build, sdk, tile, hiz=False):
         asm = subprocess.check_output([sdk / "Bin/spirv-dis.exe", path], encoding="utf-8")
         if re.search(r"OpCapability (Int64|UniformAndStorageBuffer16BitAccess)\b|OpConvertUToPtr", asm):
             raise ValueError(f"{module}: unsupported mobile capability")
-        if tile and module in ("shader.gbuffer", "shader.light"):
-            if ("OpCapability Float16" in asm) != mixed:
-                raise ValueError(f"{variant}: unexpected Float16 requirement")
-            if mixed and not re.search(r"OpFMul %(?:v[234])?half\b", asm):
-                raise ValueError(f"{variant}: missing half arithmetic")
-            if mixed and "OpCapability Int16" in asm:
-                raise ValueError(f"{variant}: packing must not require shaderInt16")
-            if "OpCapability StorageInputOutput16" in asm:
-                raise ValueError(f"{variant}: stage IO must keep its 32-bit ABI")
+        if tile and module in MIXED_MODULES:
+            check_precision(variant, asm, mixed=mixed)
+            entries = set(re.findall(r'OpEntryPoint (\w+) %\S+ "([^"]+)"', asm))
+            if not entries or entries != entry_points.setdefault(module, entries):
+                raise ValueError(f"{variant}: mixed and fallback entry points differ")
         if module == "grass_raster":
             required = ("grassClear", "grassBlades", "grassScreen", "grassSurface")
             if any(f'"{name}"' not in asm for name in required) or "OpAtomicUMax" not in asm:

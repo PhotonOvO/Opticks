@@ -13,6 +13,7 @@
 #ifdef MGIP_TILE_DEFERRED
 #include "_autogen/shader.light.slang.h"
 #include "_autogen/shader.light.slang.fp16.h"
+#include "_autogen/shader.light_gpu_driven.slang.fp16.h"
 #endif
 #ifdef DEMO_HAS_DXC_FINAL_SPIRV
 #include "_autogen/shader.light.final.dxc.spv.h"
@@ -30,8 +31,13 @@ namespace demo
 		}
 
 #ifdef USE_SLANG
+		std::span<const uint32_t> lightingCode = shader_light_gpu_driven_slang;
+#ifdef MGIP_TILE_DEFERRED
+		if (m_submission.getRHIDevice().queryCapabilities().shaderFloat16)
+			lightingCode = shader_light_gpu_driven_slang_fp16;
+#endif
 		const rhi::ShaderLibraryHandle lightingLibrary = loadEmbeddedSpirvLibrary(
-			m_submission.getRHIDevice(), shader_light_gpu_driven_slang, "gpu-driven-lighting");
+			m_submission.getRHIDevice(), lightingCode, "gpu-driven-lighting");
 		rhi::ShaderLibraryHandle finalColorFragmentLibrary{};
 		bool useDxcFinalColorShader = false;
 		bool useDxcFinalColorLayout = false;

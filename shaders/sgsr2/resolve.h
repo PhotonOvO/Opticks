@@ -56,7 +56,15 @@ float4 sgsrResolve(float2 uv)
     float4 sum = 0;
     float4 canopy = 0;
     float grassCenter = 0;
-    float3 mean = 0, second = 0, lo = 65504.0, hi = 0;
+    // RGB taps come from RGBA16F. Reduce bounds in their storage
+    // precision. Keep HDR samples, weights and moments in float.
+#ifdef MGIP_MOBILE_FP16
+    typedef half3 Bound;
+#else
+    typedef float3 Bound;
+#endif
+    float3 mean = 0, second = 0;
+    Bound lower = Bound(65504.0), upper = Bound(0);
     float boxWeight = 0, shadow = 1;
     [unroll] for(int i=0; i<5; ++i)
     {
@@ -76,12 +84,13 @@ float4 sgsrResolve(float2 uv)
         float w = sgsrFastLanczos(saturate(r2*kernel*kernel));
         sum += float4(tap.rgb,1.0)*w;
         float bw = exp(r2*curve);
-        lo = min(lo,tap.rgb);
-        hi = max(hi,tap.rgb);
+        lower = min(lower,Bound(tap.rgb));
+        upper = max(upper,Bound(tap.rgb));
         mean += tap.rgb*bw;
         second += tap.rgb*tap.rgb*bw;
         boxWeight += bw;
     }
+    float3 lo = float3(lower), hi = float3(upper);
     mean /= boxWeight;
     float3 sigma = sqrt(abs(second/boxWeight - mean*mean));
     float3 current = clamp(sum.rgb/max(sum.a,1e-6), max(0.0,lo-0.075), hi+0.075);

@@ -480,7 +480,12 @@ if(USE_SLANG)
     # The extension alone does not guarantee Float16 arithmetic.
     set(MOBILE_FP16_SHADERS
       "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.gbuffer.slang"
-      "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.light.slang")
+      "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.light.slang"
+      "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.light_gpu_driven.slang"
+      "${CMAKE_CURRENT_LIST_DIR}/shaders/gtao.slang")
+    if(MGIP_RASTER_LOD)
+      list(APPEND MOBILE_FP16_SHADERS "${CMAKE_CURRENT_LIST_DIR}/shaders/grass_raster.slang")
+    endif()
     compile_slang(
       "${MOBILE_FP16_SHADERS}" "${SHADER_OUTPUT_DIR}"
       HEADERS_VAR MOBILE_FP16_HEADERS

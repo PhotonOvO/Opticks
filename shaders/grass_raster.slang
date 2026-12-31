@@ -88,20 +88,26 @@ void grassBlades(uint3 id : SV_DispatchThreadID)
     // Scan-convert the quadratic centreline along its major screen axis.
     float2 v = p1-p0;
     bool sideways = abs(v.x)>abs(v.y);
+    float2 major = sideways ? float2(p0.x, p1.x) : float2(p0.y, p1.y);
+    if (abs(major.y - major.x) < .7) return;
+    int lo = max(sideways ? 0 : int(g.wind.w), int(ceil(min(major.x, major.y) - .5)));
+    int hi = min(int(sideways ? g.size.x : g.size.y), int(ceil(max(major.x, major.y) - .5)));
+    if (lo >= hi) return;
     // Reuse both endpoints and the projection of world up for the bend.
     float4 c = lerp(a,b,.18) + (.44*height)*mul(g.vp,float4(0,1,0,0));
     float2 bend = (c.xy/c.w*.5+.5)*g.size.xy - .5*(p0+p1);
     if (sideways) { p0=p0.yx; p1=p1.yx; v=v.yx; bend=bend.yx; }
-    if (abs(v.y)<.7) return;
     float slope = v.x/v.y;
     float curve = clamp(bend.x - slope*bend.y,-12.,12.);
     float invMajor = rcp(v.y);
-    int lo = max(0,int(ceil(min(p0.y,p1.y)-.5)));
-    int hi = min(int(sideways ? g.size.x : g.size.y),int(ceil(max(p0.y,p1.y)-.5)));
     float minWidth = .64 + .18*smoothstep(7.,13.,distanceToEye);
     float width = clamp((.0036+.003*s.x)*g.size.y/a.w, minWidth, 3.5);
     float patch = sin(dot(base.xz,float2(.74,1.91)) + .78*sin(base.z*3.5-base.x*1.6));
+#ifdef MGIP_MOBILE_FP16
+    half tone = (half(.84)+half(.25)*half(r.x)) * (half(.94)+half(.12/255.)*half(seed&255u));
+#else
     float tone = (.84+.25*r.x) * (.94+.12*float(seed&255u)/255.);
+#endif
     uint tint = uint(clamp(3.5+2.*patch+(s.x-.5)*5.9,0.,7.));
     uint variation = tint | (((bits >> 27) & 3u) << 3) | (tier << 5);
     for (int j=lo; j<hi; ++j)
@@ -118,8 +124,13 @@ void grassBlades(uint3 id : SV_DispatchThreadID)
         // Retain four exponent bits and twelve mantissa bits using 32-bit ops.
         uint depth = (asuint(lerp(start.z,end.z,t)) - 0x38000000u + 1024u) >> 11;
         uint packed = (depth << 16) | (variation << 4) | uint(round(t*t*fade*15.));
+#ifdef MGIP_MOBILE_FP16
+        half tipCoverage = half(saturate((1.-t)*abs(v.y)+.5));
+        half brightness = (half(.35)+half(.81)*half(t))*tone;
+#else
         float tipCoverage = saturate((1.-t)*abs(v.y)+.5);
         float brightness = (.35+.81*t)*tone;
+#endif
         for (int i=first; i<=last; ++i)
         {
             uint2 pixel = sideways ? uint2(j,i) : uint2(i,j);
@@ -127,8 +138,14 @@ void grassBlades(uint3 id : SV_DispatchThreadID)
             {
                 float coverage = saturate(min(2.*halfWidth,halfWidth+.5-abs(float(i)+.5-centre)));
                 // Approximate the shaded canopy behind a fractional blade.
+#ifdef MGIP_MOBILE_FP16
+                // Edge tests, coverage, depth and visibility stay in FP32.
+                half filtered = lerp(half(.75), brightness, half(coverage)*tipCoverage);
+                uint shade = uint(clamp(filtered*half(25.5)+half(.25), half(1), half(31)));
+#else
                 float filtered = lerp(.75, brightness, coverage*tipCoverage);
                 uint shade = uint(clamp(filtered*25.5+.25,1.,31.));
+#endif
                 InterlockedMax(hits[pixel.y*uint(g.size.x)+pixel.x],packed | (shade<<11));
             }
         }
@@ -150,25 +167,44 @@ struct Surface
     float depth : SV_Depth;
 };
 
+float2 grassOct(float tilt)
+{
+    float3 n = float3(tilt*.68, 1., .076 - tilt*.53);
+    return 1.0 - n.yx / dot(abs(n), float3(1.0));
+}
+
 [shader("fragment")]
 Surface grassSurface(float4 position : SV_Position)
 {
     uint2 pixel = uint2(position.xy);
     uint h = hits[pixel.y*uint(g.size.x)+pixel.x];
     if (h == 0u) discard;
+    uint tier = (h >> 9) & 3u;
+#ifdef MGIP_MOBILE_FP16
+    // Only the packed blade color uses half. Keep the normal and
+    // subsequent world-space reconstruction in float.
+    half light = half((h >> 11) & 31u) * half(1.0 / 25.5);
+    half dry = half((h >> 4) & 7u) * half(1.0 / 7.0);
+    half3 leaf = lerp(half3(float3(.047,.111,.025)), half3(float3(.19,.196,.059)), dry*dry);
+#else
     float light = float((h>>11)&31u)/25.5;
     float dry = float((h>>4)&7u)/7.;
-    float tilt = float((h>>7)&3u)/3. - .5;
-    uint tier = (h>>9)&3u;
     float3 leaf = lerp(float3(.047,.111,.025),float3(.19,.196,.059),dry*dry);
-    float3 n = float3(tilt*.68,1.,.076 - abs(tilt)*.53);
-    n /= dot(abs(n),float3(1.));
-    float2 oct = n.z>=0 ? n.xy : (1.-abs(n.yx))*sign(n.xy);
+#endif
+    // Two tilt bits select four normals. Only the sign of x differs
+    // within a symmetric pair. Both z values use the lower oct hemisphere.
+    uint code = (h >> 7) & 3u;
+    float2 oct = (code == 0u || code == 3u) ? grassOct(.5) : grassOct(1.0/6.0);
+    if (code < 2u) oct.x = -oct.x;
     Surface o;
     // Reserved roughness code. Tile lighting restores .86 and forwards the
     // coverage tag only for blades that survived the scene depth test.
     o.albedo = float4(leaf*light*light,0.);
+#ifdef MGIP_MOBILE_FP16
+    o.normal = float4(oct*.5+.5,0.,saturate(half(.58)+half(.54)*light));
+#else
     o.normal = float4(oct*.5+.5,0.,saturate(.58+.54*light));
+#endif
     o.emission = float4(0.);
     o.depth = asfloat(((h >> 16) << 11) + 0x38000000u);
     float4 p = mul(g.invVP,float4(position.xy*g.size.zw*2.-1.,o.depth,1.));
