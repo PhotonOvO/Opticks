@@ -119,10 +119,18 @@ struct VertexOutputMdi
     float3 worldNormal : TEXCOORD1;
     float3 worldTangent : TEXCOORD2;
     float tangentW : TEXCOORD3;
-    nointerpolation uint drawIndex : TEXCOORD4;
 #ifdef MGIP_TILE_DEFERRED
+    // One material per MDI instance. Flat exports remove dependent SSBO
+    // reads from the fragment path without changing the draw buffer ABI.
+    nointerpolation int4 textureIndices : TEXCOORD4;
+    nointerpolation float4 baseColor : TEXCOORD7;
+    nointerpolation float4 metalRoughNormalAO : TEXCOORD8;
+    nointerpolation float4 emissiveCutoff : TEXCOORD9;
+    nointerpolation int2 emissiveIndexWorkflow : TEXCOORD10;
     float3 previousClip : TEXCOORD5;
     float2 currentClip : TEXCOORD6;
+#else
+    nointerpolation uint drawIndex : TEXCOORD4;
 #endif
 };
 
@@ -171,7 +179,17 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
     output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
     output.tangentW = input.tangent.w;
+#ifdef MGIP_TILE_DEFERRED
+    output.textureIndices = int4(mdiDraw.baseColorTextureIndex, mdiDraw.normalTextureIndex,
+                                 mdiDraw.metallicRoughnessTextureIndex, mdiDraw.occlusionTextureIndex);
+    output.baseColor = mdiDraw.baseColorFactor;
+    output.metalRoughNormalAO = float4(mdiDraw.metallicFactor, mdiDraw.roughnessFactor,
+                                       mdiDraw.normalScale, mdiDraw.occlusionStrength);
+    output.emissiveCutoff = float4(mdiDraw.emissiveFactor.rgb, mdiDraw.alphaCutoff);
+    output.emissiveIndexWorkflow = int2(mdiDraw.emissiveTextureIndex, mdiDraw.materialWorkflow);
+#else
     output.drawIndex = drawIndex;
+#endif
     return output;
 }
 
@@ -331,7 +349,24 @@ GBufferOutput fragmentMain(
 
 GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha)
 {
+#ifdef MGIP_TILE_DEFERRED
+    DrawUniformsStorage draw = (DrawUniformsStorage)0;
+    draw.baseColorTextureIndex = input.textureIndices.x;
+    draw.normalTextureIndex = input.textureIndices.y;
+    draw.metallicRoughnessTextureIndex = input.textureIndices.z;
+    draw.occlusionTextureIndex = input.textureIndices.w;
+    draw.baseColorFactor = input.baseColor;
+    draw.metallicFactor = input.metalRoughNormalAO.x;
+    draw.roughnessFactor = input.metalRoughNormalAO.y;
+    draw.normalScale = input.metalRoughNormalAO.z;
+    draw.occlusionStrength = input.metalRoughNormalAO.w;
+    draw.emissiveFactor = float4(input.emissiveCutoff.xyz, 0.0);
+    draw.alphaCutoff = input.emissiveCutoff.w;
+    draw.emissiveTextureIndex = input.emissiveIndexWorkflow.x;
+    draw.materialWorkflow = input.emissiveIndexWorkflow.y;
+#else
     const DrawUniformsStorage draw = drawData[input.drawIndex];
+#endif
     uint workflow = uint(draw.materialWorkflow);
     float4 color = draw.baseColorFactor;
     if(draw.baseColorTextureIndex >= 0)

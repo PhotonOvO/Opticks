@@ -711,12 +711,58 @@ vec3 evaluatePointLightsClustered(float2 uv, float viewDepth, vec3 N, vec3 V, ve
 
 vec3 evaluatePointLights(float2 uv, float viewDepth, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
 {
+#ifdef MGIP_TILE_DEFERRED
+    // Keep one copy of the local BRDF in the tile shader. Overflow and
+    // unclustered draws iterate every point, then every spot, in the original order.
+    bool clustered = lightCoarseCulling.debugInfo.w > 0.5;
+    uint first = 0;
+    uint pointCount = uint(clusteredLight.clusterZAndLightInfo.z);
+    uint count = pointCount + uint(clusteredLight.clusterZAndLightInfo.w);
+    if (clustered)
+    {
+        uint cluster = computeClusterId(uv, viewDepth);
+        uint packed = clusterLightCounts[cluster];
+        clustered = (packed & LClusterOverflowBit) == 0u;
+        if (clustered)
+        {
+            first = cluster * LMaxLightsPerCluster;
+            count = min(packed & LClusterCountMask, LMaxLightsPerCluster);
+        }
+    }
+
+    vec3 accumulated = vec3(0.0);
+    for (uint i = 0; i < count; ++i)
+    {
+        uint index;
+        bool spot;
+        if (clustered)
+        {
+            uint entry = clusterLightIndices[first + i];
+            index = entry & LClusterLightIndexMask;
+            spot = (entry & LClusterLightTypeSpotBit) != 0u;
+        }
+        else
+        {
+            spot = i >= pointCount;
+            index = spot ? i - pointCount : i;
+        }
+
+        LightData light;
+        if (spot)
+            light = spotLightBuffer[index];
+        else
+            light = pointLightBuffer[index];
+        accumulated += evaluateLocalLight(light, N, V, worldPos, baseColor, metallic, roughness);
+    }
+    return accumulated;
+#else
     if(lightCoarseCulling.debugInfo.w > 0.5)
     {
         return evaluatePointLightsClustered(uv, viewDepth, N, V, worldPos, baseColor, metallic, roughness);
     }
 
     return evaluatePointLightsCoarse(uv, N, V, worldPos, baseColor, metallic, roughness);
+#endif
 }
 
 vec3 evaluatePointLights(float2 uv, vec3 N, vec3 V, vec3 worldPos, vec3 baseColor, float metallic, float roughness)
