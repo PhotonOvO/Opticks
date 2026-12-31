@@ -476,6 +476,21 @@ if(USE_SLANG)
     SPVS_VAR GENERATED_SHADER_SPV_BINARIES
     EXTRA_FLAGS "-I${CMAKE_CURRENT_LIST_DIR}" ${MGIP_SHADER_FLAGS}
   )
+  if(ANDROID AND MGIP_TILE_DEFERRED)
+    # The extension alone does not guarantee Float16 arithmetic.
+    set(MOBILE_FP16_SHADERS
+      "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.gbuffer.slang"
+      "${CMAKE_CURRENT_LIST_DIR}/shaders/shader.light.slang")
+    compile_slang(
+      "${MOBILE_FP16_SHADERS}" "${SHADER_OUTPUT_DIR}"
+      HEADERS_VAR MOBILE_FP16_HEADERS
+      SPVS_VAR MOBILE_FP16_BINARIES
+      NAME_SUFFIX ".fp16"
+      EXTRA_FLAGS "-I${CMAKE_CURRENT_LIST_DIR}" ${MGIP_SHADER_FLAGS} -DMGIP_MOBILE_FP16=1
+    )
+    list(APPEND GENERATED_SHADER_SLANG_HEADERS ${MOBILE_FP16_HEADERS})
+    list(APPEND GENERATED_SHADER_SPV_BINARIES ${MOBILE_FP16_BINARIES})
+  endif()
   if(APPLE AND DEMO_ENABLE_METAL4)
     execute_process(
       COMMAND xcodebuild -showComponent MetalToolchain -json

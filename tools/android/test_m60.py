@@ -22,6 +22,10 @@ class GBufferTests(unittest.TestCase):
         material = "".join(varying(f"flat{i}", kind, True) for i, kind in enumerate(flat))
         surface = "".join(varying(f"smooth{i}", kind) for i, kind in enumerate(smooth))
         check_tile_varyings(material + surface + "%gl_Position = OpVariable %_ptr_Output_v4float Output\n")
+        packed = material.replace("_ptr_Output_v4float", "_ptr_Output_v2uint", 1)
+        check_tile_varyings(packed + surface, mixed=True)
+        with self.assertRaisesRegex(ValueError, "24/22"):
+            check_tile_varyings(material + surface, mixed=True)
         with self.assertRaisesRegex(ValueError, "25/24"):
             check_tile_varyings(material + surface + varying("extra", "float"))
         with self.assertRaisesRegex(ValueError, "11/10 flat"):

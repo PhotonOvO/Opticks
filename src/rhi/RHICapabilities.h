@@ -71,6 +71,8 @@ struct CapabilityReport
   // A sampled texture fallback or a shared encoder alone does not qualify.
   bool tileLocalRead{false};
   IndirectExecution indirect{};
+  // Arithmetic only. Does not imply 16-bit buffer or stage IO.
+  bool shaderFloat16{false};
 };
 
 // Requirements requested at device creation.

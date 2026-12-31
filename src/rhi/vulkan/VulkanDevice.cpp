@@ -1233,6 +1233,7 @@ namespace demo::rhi::vulkan
 		#ifdef __ANDROID__
         ensure(timeline.timelineSemaphore && sync.synchronization2 && address.bufferDeviceAddress &&
                scalar.scalarBlockLayout && draw.shaderDrawParameters, "Android Vulkan missing frame features");
+        m_features12.shaderFloat16 = half.shaderFloat16;
         m_features12.timelineSemaphore=timeline.timelineSemaphore;
         m_features13.synchronization2=sync.synchronization2;
         m_features12.descriptorIndexing=VK_TRUE;
@@ -1467,6 +1468,8 @@ namespace demo::rhi::vulkan
 		m_capabilities.coreGraphics = m_graphicsQueue.familyIndex != ~0u;
 #ifdef __ANDROID__
         m_capabilities.tileLocalRead=m_vkProperties2.properties.limits.maxPerStageDescriptorInputAttachments>=3;
+        m_capabilities.shaderFloat16 = m_features12.shaderFloat16 == VK_TRUE;
+        LOGI("[FrameTrace] shaderFloat16=%u", m_features12.shaderFloat16);
 #endif
 		if (m_capabilities.coreGraphics && m_deviceFeatures.features.multiDrawIndirect &&
 		    m_deviceFeatures.features.drawIndirectFirstInstance)

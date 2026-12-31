@@ -8,7 +8,7 @@ import struct
 import subprocess
 
 
-def check_tile_varyings(asm):
+def check_tile_varyings(asm, *, mixed=False):
     """Budget the MDI user outputs in 32-bit components, excluding SV_Position."""
     outputs = re.findall(r"(%entryPointParam_vertexMdiMain_\w+)\s*=\s*OpVariable %(\w+) Output\b", asm)
     flat = set(re.findall(r"OpDecorate (%\w+) Flat\b", asm))
@@ -23,8 +23,11 @@ def check_tile_varyings(asm):
         total += components
         if name in flat:
             material += components
-    if total > 24 or material > 10:
-        raise ValueError(f"Tile MDI varying budget exceeded: {total}/24 components, {material}/10 flat")
+    flat_budget = 8 if mixed else 10
+    total_budget = 14 + flat_budget  # UV, normal, tangent, handedness and motion
+    if total > total_budget or material > flat_budget:
+        raise ValueError(f"Tile MDI varying budget exceeded: {total}/{total_budget} components, "
+                         f"{material}/{flat_budget} flat")
 
 
 def check(build, sdk, tile, hiz=False):
@@ -42,8 +45,13 @@ def check(build, sdk, tile, hiz=False):
         modules.extend(("shader.depth_prepass", "shader.depth_pyramid"))
     if tile and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache):
         modules.append("grass_raster")
-    for module in modules:
-        path = root / (module + ".slang.spv")
+    variants = [m + ".slang" for m in modules]
+    if tile:
+        variants.extend(("shader.gbuffer.slang.fp16", "shader.light.slang.fp16"))
+    for variant in variants:
+        mixed = variant.endswith(".fp16")
+        module = variant.removesuffix(".fp16").removesuffix(".slang")
+        path = root / (variant + ".spv")
         header = path.with_suffix(".h").read_text(encoding="utf-8")
         payload = b"".join(struct.pack("<I", int(x, 16)) for x in re.findall(r"0x[0-9a-fA-F]{8}", header))
         if payload != path.read_bytes():
@@ -53,6 +61,15 @@ def check(build, sdk, tile, hiz=False):
         asm = subprocess.check_output([sdk / "Bin/spirv-dis.exe", path], encoding="utf-8")
         if re.search(r"OpCapability (Int64|UniformAndStorageBuffer16BitAccess)\b|OpConvertUToPtr", asm):
             raise ValueError(f"{module}: unsupported mobile capability")
+        if tile and module in ("shader.gbuffer", "shader.light"):
+            if ("OpCapability Float16" in asm) != mixed:
+                raise ValueError(f"{variant}: unexpected Float16 requirement")
+            if mixed and not re.search(r"OpFMul %(?:v[234])?half\b", asm):
+                raise ValueError(f"{variant}: missing half arithmetic")
+            if mixed and "OpCapability Int16" in asm:
+                raise ValueError(f"{variant}: packing must not require shaderInt16")
+            if "OpCapability StorageInputOutput16" in asm:
+                raise ValueError(f"{variant}: stage IO must keep its 32-bit ABI")
         if module == "grass_raster":
             required = ("grassClear", "grassBlades", "grassScreen", "grassSurface")
             if any(f'"{name}"' not in asm for name in required) or "OpAtomicUMax" not in asm:
@@ -81,7 +98,7 @@ def check(build, sdk, tile, hiz=False):
             raise ValueError(f"{module}: local input leaked into standalone module")
         if module == "shader.gbuffer":
             if tile:
-                check_tile_varyings(asm)
+                check_tile_varyings(asm, mixed=mixed)
                 early = re.findall(r"OpExecutionMode %(\w+) EarlyFragmentTests", asm)
                 if early != ["fragmentOpaqueMain"]:
                     raise ValueError(f"Expected early depth only on opaque geometry: {early}")
@@ -106,7 +123,7 @@ def check(build, sdk, tile, hiz=False):
                 name = re.search(rf'OpMemberName (%\w+) (\d+) "{field}"', asm)
                 if not name or f"OpMemberDecorate {name[1]} {name[2]} Offset {offset}" not in asm:
                     raise ValueError(f"{module}: invalid {field} ABI")
-        result[module] = hashlib.sha256(payload).hexdigest()
+        result[module + (".fp16" if mixed else "")] = hashlib.sha256(payload).hexdigest()
     return result
 
 

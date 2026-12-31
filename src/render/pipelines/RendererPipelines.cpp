@@ -11,6 +11,9 @@
 #include "_autogen/shader.depth_prepass.slang.h"
 #include "_autogen/shader.forward.slang.h"
 #include "_autogen/shader.gbuffer.slang.h"
+#ifdef MGIP_TILE_DEFERRED
+#include "_autogen/shader.gbuffer.slang.fp16.h"
+#endif
 #include "_autogen/shader.gpu_culling.slang.h"
 #include "_autogen/shader.rast.slang.h"
 #include "_autogen/shader.shadow.slang.h"
@@ -391,10 +394,13 @@ namespace demo
 		constexpr uint32_t kGBufferColorTargetCount = 3u;
 #endif
 		const auto mdiDrawIndexRootBindings = mdiRootBindings(inputs.backend);
-		const uint32_t* gbufferSpirvCode = shader_gbuffer_slang;
-		const size_t gbufferSpirvSize = std::size(shader_gbuffer_slang) * sizeof(uint32_t);
+		std::span<const uint32_t> gbufferSpirv = shader_gbuffer_slang;
+#ifdef MGIP_TILE_DEFERRED
+		if (device.queryCapabilities().shaderFloat16)
+			gbufferSpirv = shader_gbuffer_slang_fp16;
+#endif
 		const rhi::ShaderLibraryHandle gbufferLibrary = loadEmbeddedSpirvLibrary(
-			device, gbufferSpirvCode, gbufferSpirvSize, "gbuffer");
+			device, gbufferSpirv.data(), gbufferSpirv.size_bytes(), "gbuffer");
 
 		// GBuffer vertex input: Position(12) + Normal(12) + TexCoord(8) + Tangent(16) = 48 bytes
 		const std::array<rhi::VertexBindingDesc, 1> gbufferBindings{

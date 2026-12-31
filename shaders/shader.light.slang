@@ -495,9 +495,23 @@ vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 baseColor, f
     float NdotH = max(dot(N, H), 0.0);
     float VdotH = max(dot(V, H), 0.0);
 
+#ifdef MGIP_MOBILE_FP16
+    // Keep the GGX peak and inverse denominators in FP32. Reflectance
+    // and diffuse weights are bounded, including at grazing angles.
+    half3 albedo = half3(baseColor);
+    half metal = half(metallic);
+    half3 F0 = lerp(half3(0.04), albedo, metal);
+    half t = half(saturate(1.0 - VdotH));
+    half t2 = t * t;
+    half3 F = F0 + (half(1.0) - F0) * (t2 * t2 * t);
+    float D = NDF_GGX(NdotH, roughness);
+    half3 kD = (half(1.0) - F) * (half(1.0) - metal);
+    float3 diffuse = float3(kD * albedo * half(1.0 / PI));
+#else
     vec3 F0 = lerp(vec3(0.04, 0.04, 0.04), baseColor, metallic);
     float D = NDF_GGX(NdotH, roughness);
     vec3 F = Fresnel_Schlick(VdotH, F0);
+#endif
 #ifdef MGIP_TILE_DEFERRED
     // Combine Schlick-Smith with the BRDF denominator. Retain the
     // original clamp at grazing angles and use one reciprocal.
@@ -505,19 +519,19 @@ vec3 evaluateDirectBRDF(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 baseColor, f
     float k = (r * r) * 0.125;
     float cosProduct = NdotV * NdotL;
     float smithDenom = lerp(NdotV, 1.0, k) * lerp(NdotL, 1.0, k);
-    vec3 specular = F * (D * cosProduct / (smithDenom * max(4.0 * cosProduct, 0.001)));
+    vec3 specular = float3(F) * (D * cosProduct / (smithDenom * max(4.0 * cosProduct, 0.001)));
 #else
     float G = Geometry_Smith(NdotV, NdotL, roughness);
-
     vec3 numerator = D * G * F;
     float denominator = max(4.0 * NdotV * NdotL, 0.001);
     vec3 specular = numerator / denominator;
 #endif
 
+#ifndef MGIP_MOBILE_FP16
     vec3 kS = F;
     vec3 kD = (1.0 - kS) * (1.0 - metallic);
     vec3 diffuse = kD * baseColor / PI;
-
+#endif
     return (diffuse + specular) * radiance * NdotL;
 }
 
@@ -1390,7 +1404,11 @@ float3 mobileBistroLight(float3 world, float3 normal)
     float3 b = getBindlessTexture(kDDGIIrradianceAtlasIndex).SampleLevel(uv + float2(0,1.0/16.0), 0).rgb;
     float2 edge = min(xz, 1.0-xz);
     float weight = saturate(min(edge.x, edge.y)*16.0) * saturate(16.25-p.y);
+#ifdef MGIP_MOBILE_FP16
+    return float3(lerp(half3(1.0), lerp(half3(a), half3(b), half(y-layer)), half(weight)));
+#else
     return lerp(float3(1), lerp(a, b, y-layer), weight);
+#endif
 }
 
 float footOcclusion(float3 world, float4 center)
@@ -1455,10 +1473,21 @@ float3 mobileIndirect(float3 world, float3 N, float3 V, float3 base, float metal
         spec *= lerp(.52, 1.15, saturate(field.g));
     }
 #endif
+#ifdef MGIP_MOBILE_FP16
+    half3 albedo = half3(base);
+    half3 f0 = lerp(half3(0.04), albedo, half(metal));
+    half2 brdf = half2(approximateEnvironmentBRDF(saturate(dot(N,V)),rough));
+    half3 diffuseWeight = albedo * (half(1.0) - half(metal)) * (half(1.0) - f0);
+    half3 specWeight = f0 * brdf.x + brdf.y;
+    // Radiance, intensity and accumulation are HDR.
+    return max(0.0, diffuse * float3(diffuseWeight) + spec * float3(specWeight))
+         * lighting.light.iblParams.y * ao;
+#else
     float3 f0 = lerp(float3(0.04),base,metal);
     float2 brdf = approximateEnvironmentBRDF(saturate(dot(N,V)),rough);
     return max(0.0, (diffuse*base*(1.0-metal)*(1.0-f0) + spec*(f0*brdf.x+brdf.y)))
          * lighting.light.iblParams.y * ao;
+#endif
 }
 #endif
 

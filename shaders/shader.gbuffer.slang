@@ -142,7 +142,11 @@ struct VertexOutputMdi
     // Keep base, normal and metal/roughness descriptors independent of
     // fragment buffer reads. Only tagged draws need AO or emission data.
     nointerpolation uint materialSlots : TEXCOORD4;
+#ifdef MGIP_MOBILE_FP16
+    nointerpolation uint2 colorMetal : TEXCOORD7;
+#else
     nointerpolation float4 baseColor : TEXCOORD7;
+#endif
     nointerpolation float4 surface : TEXCOORD8;
     nointerpolation uint extraDraw : TEXCOORD9;
     float3 previousClip : TEXCOORD5;
@@ -199,9 +203,18 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     output.tangentW = input.tangent.w;
 #ifdef MGIP_TILE_DEFERRED
     output.materialSlots = packMaterialSlots(mdiDraw);
+#ifdef MGIP_MOBILE_FP16
+    // Two 32-bit flat words carry bounded RGB and metallic. Neither
+    // coverage nor the gloss-to-roughness conversion is quantized.
+    output.colorMetal = uint2(packHalf2x16(mdiDraw.baseColorFactor.rg),
+                              packHalf2x16(float2(mdiDraw.baseColorFactor.b, mdiDraw.metallicFactor)));
+    output.surface = float4(mdiDraw.baseColorFactor.a, mdiDraw.roughnessFactor,
+                            mdiDraw.normalScale, mdiDraw.alphaCutoff);
+#else
     output.baseColor = mdiDraw.baseColorFactor;
     output.surface = float4(mdiDraw.metallicFactor, mdiDraw.roughnessFactor,
                             mdiDraw.normalScale, mdiDraw.alphaCutoff);
+#endif
     // A zero tag means AO = 1 and emission = 0. A nonzero factor still needs the
     // original RGB even when the material has no emissive texture.
     const bool extra = mdiDraw.occlusionTextureIndex >= 0 || any(mdiDraw.emissiveFactor.rgb != 0.0);
@@ -366,6 +379,14 @@ GBufferOutput fragmentMain(
     return output;
 }
 
+#ifdef MGIP_MOBILE_FP16
+typedef half3 SurfaceRGB;
+typedef half SurfaceScalar;
+#else
+typedef float3 SurfaceRGB;
+typedef float SurfaceScalar;
+#endif
+
 GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha)
 {
 #ifdef MGIP_TILE_DEFERRED
@@ -374,8 +395,15 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     draw.normalTextureIndex = unpackMaterialSlot(input.materialSlots, 10u);
     draw.metallicRoughnessTextureIndex = unpackMaterialSlot(input.materialSlots, 20u);
     draw.materialWorkflow = int(input.materialSlots >> 30);
+#ifdef MGIP_MOBILE_FP16
+    float2 rg = unpackHalf2x16ToFloat(input.colorMetal.x);
+    float2 bm = unpackHalf2x16ToFloat(input.colorMetal.y);
+    draw.baseColorFactor = float4(rg, bm.x, input.surface.x);
+    draw.metallicFactor = bm.y;
+#else
     draw.baseColorFactor = input.baseColor;
     draw.metallicFactor = input.surface.x;
+#endif
     draw.roughnessFactor = input.surface.y;
     draw.normalScale = input.surface.z;
     draw.alphaCutoff = input.surface.w;
@@ -383,17 +411,21 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     const DrawUniformsStorage draw = drawData[input.drawIndex];
 #endif
     uint workflow = uint(draw.materialWorkflow);
-    float4 color = draw.baseColorFactor;
+    // LDR RGB can be evaluated at half precision. Keep the alpha test
+    // in full precision so a cutout never changes coverage.
+    SurfaceRGB color = SurfaceRGB(draw.baseColorFactor.rgb);
+    float alpha = draw.baseColorFactor.a;
     if(draw.baseColorTextureIndex >= 0)
     {
         uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.baseColorTextureIndex));
         float4 texColor = sampleBindlessTexture(baseColorTextureIndex, input.uv);
-        color = float4(texColor.rgb * draw.baseColorFactor.rgb, texColor.a * draw.baseColorFactor.a);
+        color *= SurfaceRGB(texColor.rgb);
+        alpha *= texColor.a;
     }
 
     if (maskAlpha)
     {
-        if (!materialAlphaPass(color.a, draw.alphaCutoff))
+        if (!materialAlphaPass(alpha, draw.alphaCutoff))
         {
             DEMO_DISCARD_FRAGMENT();
         }
@@ -408,7 +440,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         // The grass bed repurposes the normal slot for the turf color.
         if (workflow == LGrassBedWorkflow)
         {
-            color.rgb = lerp(layer, color.rgb, .18);
+            color = lerp(SurfaceRGB(layer), color, SurfaceScalar(.18));
             workflow = 0u;
         }
         else
@@ -442,7 +474,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         worldNormal = -worldNormal;
     }
 
-    float ao = 1.0;
+    SurfaceScalar ao = SurfaceScalar(1.0);
     float4 mrSample = 1.0f;
     if(draw.metallicRoughnessTextureIndex >= 0)
     {
@@ -466,8 +498,8 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         if (extra.occlusionTextureIndex >= 0)
         {
             uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(extra.occlusionTextureIndex));
-            float sampledAo = sampleBindlessTexture(occlusionTextureIndex, input.uv).r;
-            ao = lerp(1.0, sampledAo, extra.occlusionStrength);
+            SurfaceScalar sampledAo = SurfaceScalar(sampleBindlessTexture(occlusionTextureIndex, input.uv).r);
+            ao = lerp(SurfaceScalar(1.0), sampledAo, SurfaceScalar(extra.occlusionStrength));
         }
 
         emissive = extra.emissiveFactor.rgb;
@@ -479,8 +511,8 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     }
 
     GBufferOutput output;
-    output.gbuffer0 = float4(color.rgb, filterRoughness(roughness, worldNormal));
-    output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, ao);
+    output.gbuffer0 = float4(float3(color), filterRoughness(roughness, worldNormal));
+    output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, float(ao));
     output.gbuffer2 = float4(emissive, 0.0);
 #ifdef MGIP_TILE_DEFERRED
     // Perspective-correct interpolation, then divide. SV_Position.w is

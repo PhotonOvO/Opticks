@@ -12,6 +12,7 @@
 #include "_autogen/shader.light_gpu_driven.slang.h"
 #ifdef MGIP_TILE_DEFERRED
 #include "_autogen/shader.light.slang.h"
+#include "_autogen/shader.light.slang.fp16.h"
 #endif
 #ifdef DEMO_HAS_DXC_FINAL_SPIRV
 #include "_autogen/shader.light.final.dxc.spv.h"
@@ -59,8 +60,12 @@ namespace demo
 #ifdef MGIP_TILE_DEFERRED
             const bool tileLighting = std::strcmp(fragmentEntry, "fragmentHdrMain") == 0;
             if (tileLighting)
-                fragmentLibrary = loadEmbeddedSpirvLibrary(
-                    m_submission.getRHIDevice(), shader_light_slang, "mobile-tile-lighting");
+            {
+                auto& device = m_submission.getRHIDevice();
+                fragmentLibrary = device.queryCapabilities().shaderFloat16
+                    ? loadEmbeddedSpirvLibrary(device, shader_light_slang_fp16, "mobile-tile-lighting")
+                    : loadEmbeddedSpirvLibrary(device, shader_light_slang, "mobile-tile-lighting");
+            }
 #endif
 			const std::array<rhi::ShaderEntry, 2> stages{
 				{
