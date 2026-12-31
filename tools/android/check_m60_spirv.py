@@ -8,6 +8,25 @@ import struct
 import subprocess
 
 
+def check_tile_varyings(asm):
+    """Budget the MDI user outputs in 32-bit components, excluding SV_Position."""
+    outputs = re.findall(r"(%entryPointParam_vertexMdiMain_\w+)\s*=\s*OpVariable %(\w+) Output\b", asm)
+    flat = set(re.findall(r"OpDecorate (%\w+) Flat\b", asm))
+    if not outputs:
+        raise ValueError("Missing tile MDI vertex outputs")
+    total = material = 0
+    for name, pointer in outputs:
+        width = re.fullmatch(r"_ptr_Output_(?:v([234]))?(?:float|uint|int)", pointer)
+        if not width:
+            raise ValueError(f"Unaccounted tile MDI varying type: {pointer}")
+        components = int(width[1] or 1)
+        total += components
+        if name in flat:
+            material += components
+    if total > 24 or material > 10:
+        raise ValueError(f"Tile MDI varying budget exceeded: {total}/24 components, {material}/10 flat")
+
+
 def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
     cache = (build / "CMakeCache.txt").read_text()
@@ -62,6 +81,7 @@ def check(build, sdk, tile, hiz=False):
             raise ValueError(f"{module}: local input leaked into standalone module")
         if module == "shader.gbuffer":
             if tile:
+                check_tile_varyings(asm)
                 early = re.findall(r"OpExecutionMode %(\w+) EarlyFragmentTests", asm)
                 if early != ["fragmentOpaqueMain"]:
                     raise ValueError(f"Expected early depth only on opaque geometry: {early}")

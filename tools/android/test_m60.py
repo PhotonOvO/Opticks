@@ -4,9 +4,30 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
+from check_m60_spirv import check_tile_varyings
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
+
+
+class GBufferTests(unittest.TestCase):
+    def test_tile_varying_budget(self):
+        def varying(name, kind, flat=False):
+            key = "%entryPointParam_vertexMdiMain_" + name
+            decoration = f"OpDecorate {key} Flat\n" if flat else ""
+            return f"{decoration}{key} = OpVariable %_ptr_Output_{kind} Output\n"
+
+        flat = ("uint", "v4float", "v4float", "uint")
+        smooth = ("v2float", "v3float", "v3float", "float", "v3float", "v2float")
+        material = "".join(varying(f"flat{i}", kind, True) for i, kind in enumerate(flat))
+        surface = "".join(varying(f"smooth{i}", kind) for i, kind in enumerate(smooth))
+        check_tile_varyings(material + surface + "%gl_Position = OpVariable %_ptr_Output_v4float Output\n")
+        with self.assertRaisesRegex(ValueError, "25/24"):
+            check_tile_varyings(material + surface + varying("extra", "float"))
+        with self.assertRaisesRegex(ValueError, "11/10 flat"):
+            check_tile_varyings(material + varying("extra", "int", True))
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            check_tile_varyings("")
 
 
 class CaptureTests(unittest.TestCase):
