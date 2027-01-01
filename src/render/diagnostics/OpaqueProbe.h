@@ -9,6 +9,8 @@
 
 namespace demo::opaque_probe
 {
+    inline constexpr uint32_t splitSweep = 36;
+
     // Both the indirect stream and the graphics pipeline must see the same
     // selection for the lifetime of the process, even on an activity restart.
     inline uint32_t selection()
@@ -18,7 +20,7 @@ namespace demo::opaque_probe
             const auto size = __system_property_get("debug.mgip.p0", value);
             uint32_t parsed = 0;
             const auto result = std::from_chars(value, value + size, parsed);
-            return result.ec == std::errc{} && result.ptr == value + size && parsed <= 35 ? parsed : 0u;
+            return result.ec == std::errc{} && result.ptr == value + size && parsed <= splitSweep ? parsed : 0u;
         }();
         return mode;
     }
@@ -32,9 +34,20 @@ namespace demo::opaque_probe
         return (frame / count) % 2 ? count - 1 - phase : phase;
     }
 
+    // Four modes twice per block, mirrored around the midpoint. Rotate the
+    // permutation to avoid permanently associating a mode with one jitter phase.
+    inline constexpr uint32_t splitMode(uint64_t frame)
+    {
+        const auto phase = uint32_t((frame + 7u) % 8u);
+        const auto block = uint32_t((frame + 7u) / 8u);
+        return (phase < 4u ? phase : 7u - phase) ^ ((block * 2654435769u) >> 30u);
+    }
+
     inline float frontEndControl(uint64_t frame)
     {
         auto mode = selection();
+        if (mode == splitSweep)
+            return float(splitSweep + splitMode(frame));
         if (mode == 33)
             mode = frontEndOrder[slot(frame, frontEndOrder.size())];
         return mode >= 26 && mode <= 32 ? float(mode) : 0.0f;

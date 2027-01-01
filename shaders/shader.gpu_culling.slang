@@ -840,6 +840,15 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
 {
     const uint count = drawCounts[0].opaqueCount;
     const uint base = uint(gpuCullingUniforms.cullingInfo.x);
+#ifdef MGIP_OPAQUE_PROBE
+    // Modes 36..39 keep the same geometry. Only GBuffer reads the extra count.
+    const uint control = uint(gpuCullingUniforms.cameraUp.w);
+    const bool fits = count >= 2u && count <= kOpaqueCapacity && base <= 65535u &&
+                      count <= base / 2u && gpuCullingUniforms.cullingControls.z <= 0.5;
+    const uint split = fits && control >= 36u && control <= 39u ? control - 36u : 0u;
+    if (lane == 0u && control >= 36u)
+        drawCounts[1].opaqueCount = split == 0u ? count : count * 2u;
+#endif
     // Retain the complete original stream for large scenes and meshlet draws.
     if(count < 2u || count > kOpaqueCapacity || base > 65535u || gpuCullingUniforms.cullingControls.z > 0.5)
         return;
@@ -882,6 +891,26 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
         const uint key = opaqueKeys[i];
         const uint bin = (key >> 11u) & (kOpaqueBins - 1u);
         const uint rank = key & (kOpaqueCapacity - 1u);
+#ifdef MGIP_OPAQUE_PROBE
+        if (split != 0u)
+        {
+            // Append an empty draw, bisect the list, or isolate one triangle.
+            // Keep instance identity and never straddle a primitive boundary.
+            GPUCullIndirectCommand first = indirectCommands[key >> 16u];
+            GPUCullIndirectCommand second = first;
+            if (split == 2u)
+                first.indexCount = (first.indexCount / 6u) * 3u;
+            else if (split == 3u)
+                first.indexCount = min(first.indexCount, 3u);
+            second.indexCount -= first.indexCount;
+            if (second.indexCount != 0u)
+                second.firstIndex += first.indexCount;
+            const uint slot = base + 2u * (binOffsets[bin] + rank);
+            indirectCommands[slot] = first;
+            indirectCommands[slot + 1u] = second;
+            continue;
+        }
+#endif
         indirectCommands[base + binOffsets[bin] + rank] = indirectCommands[key >> 16u];
     }
 }

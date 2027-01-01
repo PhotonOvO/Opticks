@@ -239,6 +239,16 @@ namespace demo
 						.maxDrawCount = currentIndirectObjectCount,
 						.stride = indirectCommandStride,
 					};
+#ifdef MGIP_OPAQUE_PROBE
+					if (opaque_probe::selection() == opaque_probe::splitSweep && !visibility.opaqueOrder.isNull())
+					{
+						opaqueDraw.countBufferOffset += sizeof(shaderio::GPUCullDrawCounts);
+						if (frame_trace::trace)
+							std::fprintf(frame_trace::trace, "split_mode %llu %u\n",
+							             static_cast<unsigned long long>(context.frameNumber),
+							             opaque_probe::splitMode(context.frameNumber));
+					}
+#endif
 					alphaDraw = rhi::DrawIndirectCountDesc{
 						.argsBuffer = indirectBuffer,
 						.argsOffset = alphaCommandOffset,

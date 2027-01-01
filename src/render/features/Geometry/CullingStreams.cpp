@@ -34,6 +34,12 @@ namespace demo
 using namespace frame_detail;
 	namespace
 	{
+#ifdef MGIP_OPAQUE_PROBE
+		// The depth bootstrap always uses the original count, even during split sweeps.
+		constexpr size_t drawCountBytes = 2 * sizeof(shaderio::GPUCullDrawCounts);
+#else
+		constexpr size_t drawCountBytes = sizeof(shaderio::GPUCullDrawCounts);
+#endif
 #ifdef MGIP_PACK_GBUFFER_DRAWS
 		using GBufferRecord = shaderio::GBufferDraw;
 #else
@@ -147,7 +153,7 @@ using namespace frame_detail;
 			.debugName = "gpuCullingIndirectBuffer",
 		});
 		frameUserData.visibility.drawCountBuffer = m_runtime.device().createBuffer(rhi::BufferDesc{
-			.size = sizeof(shaderio::GPUCullDrawCounts),
+			.size = drawCountBytes,
 			.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::indirect
 			       | rhi::BufferUsageFlags::transferDst | rhi::BufferUsageFlags::transferSrc
 			       | rhi::BufferUsageFlags::shaderDeviceAddress,
@@ -1008,7 +1014,7 @@ using namespace frame_detail;
 		});
 		writes.push_back(rhi::ArgumentWrite{
 			.binding = 4, .type = rhi::ArgumentType::storageBuffer,
-			.buffer = frameUserData.visibility.drawCountBufferRHI, .size = sizeof(shaderio::GPUCullDrawCounts),
+			.buffer = frameUserData.visibility.drawCountBufferRHI, .size = drawCountBytes,
 			.accessIntent = rhi::ArgumentAccessIntent::readWrite
 		});
 		for (uint32_t i = 0; i < static_cast<uint32_t>(shaderio::LDepthPyramidMaxMips); ++i)

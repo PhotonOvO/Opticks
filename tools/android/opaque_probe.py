@@ -1,6 +1,7 @@
 """Short, off-by-default Opaque MDI experiments for Opticks GPU Test on Turnip.
 
-Use an MGIP_OPAQUE_PROBE build only. Nonzero modes deliberately change the image.
+Use an MGIP_OPAQUE_PROBE build only. Most nonzero modes deliberately change the image.
+Mode 36 needs tilehizlod and preserves triangles while varying MDI command boundaries.
 Only timing runs count towards frame P95. A switch trace additionally requires
 the timestamp-instrumented Turnip driver, not a stock or counter-only capture.
 """
@@ -29,7 +30,10 @@ MODES = (
     "quarter prefixes", "half prefixes", "three-quarter prefixes", "alternating front end",
     "alternating geometry, depth and material",
     "uniform material controls with one linked shader pair",
+    "alternating opaque draw splits",
 )
+SPLIT_SWEEP = 36
+SPLIT_NAMES = ("original", "empty", "halves", "first_triangle")
 
 GEOMETRY_MODES = (8, 11, 12, 13, 14, 15, 16, 17, 18)
 SWEEPS = {19: GEOMETRY_MODES, 25: (15, 14, 8, 20, 21, 0, 22, 23, 24),
@@ -79,7 +83,12 @@ class Probe(Device):
         l2, l4 = gpu_layers.frame_stats(dest / "frame.log", 120, frames)
         report = dict(mode=mode, label=MODES[mode], kind=kind, pose=pose,
                       freeze_jitter=freeze_jitter, L2=l2, L4=l4)
-        if kind == "diagnostic":
+        if mode == SPLIT_SWEEP:
+            if kind == "workload" and (not l2["enabled"] or l2["period"] != 1 or l2["read_errors"]):
+                raise RuntimeError("Expected valid statistics on every frame")
+            report["split"] = split_stats(dest / "frame.log", 120, frames, kind == "workload")
+            report["route_start"] = self.route_start
+        elif kind == "diagnostic":
             isa = gpu_layers.compile_stats(dest / "raw/index.tsv")
             trace = gpu_layers.trace_stats(dest / "trace.txt", isa["executables"], 120, frames)
             if isa["errors"] or trace["missing"] or l2["read_errors"] or not l2["scopes"]:
@@ -166,6 +175,43 @@ def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None, 
             elif scene is not None and name == "end_draw":
                 scene.append(stamp)
     return passes, sorted(pairs), clocks
+
+
+def split_stats(frame_path, warmup, frames, workload=False):
+    """Group requested splits by frame. Large or unsorted streams retain the original commands."""
+    if warmup % 8 or frames <= 0 or frames % 8:
+        raise ValueError("Draw splits require complete eight-frame blocks")
+    text = frame_path.read_text(encoding="utf8")
+    fields = {}
+
+    def put(frame, name, value):
+        if warmup < frame <= warmup + frames:
+            row = fields.setdefault(frame, {})
+            if name in row:
+                raise ValueError(f"Duplicate {name} at frame {frame}")
+            row[name] = value
+
+    for frame, mode in re.findall(r"^split_mode (\d+) (\d+)$", text, re.M):
+        put(int(frame), "mode", int(mode))
+    for frame, ms in re.findall(r"frame_id=(\d+) gpu_span_ms=([\d.]+)", text):
+        put(int(frame), "gpu_ms", float(ms))
+    for frame, ms in re.findall(r"^pass_gpu\t(\d+)\tTileDeferred\t([\d.]+)$", text, re.M):
+        put(int(frame), "tile_ms", float(ms))
+    if workload:
+        for frame, scope, counts in gpu_layers.workload_rows(text):
+            if scope == "OpaqueMDI":
+                for name in ("ia_primitives", "vs", "clip_out", "fs"):
+                    put(frame, name, counts[name])
+    groups = {name: [] for name in SPLIT_NAMES}
+    for frame in range(warmup + 1, warmup + frames + 1):
+        block, phase = divmod(frame + 7, 8)
+        expected = min(phase, 7 - phase) ^ ((block * 2654435769 & 0xffffffff) >> 30)
+        row = fields.get(frame, {})
+        if row.get("mode") != expected or len(row) != (7 if workload else 3):
+            raise ValueError(f"Missing or inconsistent draw split at frame {frame}")
+        groups[SPLIT_NAMES[expected]].append(row)
+    return {name: {k: gpu_layers.distribution(row[k] for row in rows) for k in rows[0] if k != "mode"}
+            for name, rows in groups.items()}
 
 
 def sweep_slots(frame_path, modes):
@@ -475,7 +521,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
+    camera.add_argument("--route-start", type=int, choices=range(120), metavar="SECOND",
+                        help="Move along the route from this second in draw split mode")
     parser.add_argument("--frames", type=int, default=480)
     parser.add_argument("--freeze-jitter", action="store_true",
                         help="Remove projection jitter only for fixed-pose sweep controls")
@@ -484,18 +533,23 @@ def main():
     args = parser.parse_args()
     if not 180 <= args.frames <= 3600:
         parser.error("Use 180 to 3600 measured frames")
-    if args.freeze_jitter and any(m not in SWEEPS for m in args.modes):
+    if args.route_start is not None and (args.modes != [SPLIT_SWEEP] or args.freeze_jitter):
+        parser.error("A moving camera requires --modes 36 without --freeze-jitter")
+    if SPLIT_SWEEP in args.modes and (args.kind not in ("timing", "workload") or args.frames % 8):
+        parser.error("Draw splits need timing or workload with a multiple of eight frames")
+    if args.freeze_jitter and any(m not in SWEEPS and m != SPLIT_SWEEP for m in args.modes):
         parser.error("Freezing jitter is only supported for sweep controls")
-    if args.kind == "workload" and any(m not in SWEEPS for m in args.modes):
+    if args.kind == "workload" and any(m not in SWEEPS and m != SPLIT_SWEEP for m in args.modes):
         parser.error("Per-frame workload requires a sweep")
     if any(m in SWEEPS for m in args.modes) and (args.kind not in ("switch", "workload") or args.frames % 18):
         parser.error("Sweeps need --kind switch or workload and a frame count divisible by 18")
     if args.kind == "switch" and (len(args.modes) != 1 or args.modes[0] not in (0, *SWEEPS)):
         parser.error("Record switches with reference shading or a geometry sweep")
     args.out.mkdir(parents=True)
-    device = Probe(args.serial)
+    device = Probe(args.serial, route_start=args.route_start)
+    pose = -1 if args.route_start is not None else args.pose
     for i, mode in enumerate(args.modes):
-        device.capture(args.out / f"{i:02d}_{mode}", mode, args.kind, args.pose, args.frames,
+        device.capture(args.out / f"{i:02d}_{mode}", mode, args.kind, pose, args.frames,
                        freeze_jitter=args.freeze_jitter)
 
 

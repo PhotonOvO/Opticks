@@ -3,7 +3,39 @@ import unittest
 from pathlib import Path
 
 from opaque_probe import (DEPTH_DELTAS, FRONT_DELTAS, SWEEPS, analyze_switches,
-                          extract, geometry_stats, paired_deltas, sweep_workload)
+                          extract, geometry_stats, paired_deltas, split_stats, sweep_workload)
+
+
+class DrawSplitTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "frames.log"
+        self.log = "".join(
+            f"split_mode {frame} {mode}\n[FrameTrace] frame_id={frame} gpu_span_ms={frame}.0\n"
+            f"pass_gpu\t{frame}\tTileDeferred\t4.125\n"
+            f"[FrameTrace] workload={frame} scope=OpaqueMDI ia_vertices=30 ia_primitives=10 "
+            f"vs={frame} clip_in=10 clip_out=5 fs=50 cs=0\n"
+            for frame, mode in enumerate((2, 3, 0, 1, 1, 0, 3, 2), 1))
+        self.path.write_text(self.log)
+
+    def test_reports_per_variant_timing_and_counts(self):
+        timing = split_stats(self.path, 0, 8)
+        self.assertEqual(timing["original"]["gpu_ms"]["p95"], 6.0)
+        self.assertNotIn("vs", timing["empty"])
+        counts = split_stats(self.path, 0, 8, workload=True)
+        self.assertEqual(counts["first_triangle"]["vs"]["p95"], 7)
+        self.assertEqual(counts["halves"]["ia_primitives"]["n"], 2)
+
+    def test_rejects_partial_or_misaligned_windows(self):
+        with self.assertRaises(ValueError):
+            split_stats(self.path, 0, 7)
+        for text in (self.log.replace("split_mode 1 2", "split_mode 1 3"),
+                     self.log.replace("scope=OpaqueMDI", "scope=AlphaMDI", 1),
+                     self.log + "split_mode 1 2\n"):
+            self.path.write_text(text)
+            with self.assertRaises(ValueError):
+                split_stats(self.path, 0, 8, workload=True)
 
 
 def sample(end, off=0, on=0, draw=1_000_000, ib=1_001_000):

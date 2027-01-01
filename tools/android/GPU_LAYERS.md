@@ -229,6 +229,19 @@ python tools/android/opaque_probe.py --serial $serial --out $out/front-time --po
 
 模式 26 至 32 沿用模式 15 的最小 VS 和光栅丢弃，只修改主绘制流，保持 Hi-Z 深度输入。先核对工作量轮中 26、27 的 IA 和 VS 为零、各档 FS 为零，以及各档实际图元数。28 的图元数对应至少有一个完整三角形的绘制数。计时轮检查着色器哈希与帧号，用 `switch.front_delta_ms` 观察同轮差值。26 与 27 都会让 GPU 读取间接命令。索引前缀会改变顶点复用率，不能把档位差直接归为某个硬件单元的独立耗时。
 
+### 保持三角形不变的 Opaque 子绘制对照
+
+在 `tilehizlod` 诊断包中开启 `MGIP_OPAQUE_PROBE`。模式 36 使用正常的 Opaque 材质和深度状态，保持主绘制的三角形顺序、实例编号和深度引导列表。它给 GBuffer 单独分配一个计数，避免改变下一帧 Hi-Z 的输入。
+
+```powershell
+python tools/android/opaque_probe.py --serial $serial --out $out/split-counts --pose 111 --freeze-jitter --frames 480 --kind workload --modes 36
+python tools/android/opaque_probe.py --serial $serial --out $out/split-time --route-start 102 --frames 960 --kind timing --modes 36
+```
+
+每八帧轮换四种方式，后四帧镜像前四帧。查看 `data.json` 中的 `split`，其中 `original` 保留原列表，`empty` 在每个子绘制后追加零索引命令，`halves` 沿三角形边界平分，`first_triangle` 单独画第一个三角形。整轮的 `L4` 混合了四种模式。只用计时轮的分组 `gpu_ms` 比较 P95，在工作量轮核对 IA、VS、裁剪输出和 FS。移动镜头的相邻帧会有可见性差异。
+
+标签记录请求的方式。排序阶段只拆分 2 到 2,048 个 Opaque 子绘制，要求物体总数不超过 65,535，且至少是子绘制数的两倍。超限或启用 meshlet 时保留原列表。先用模式 28 的工作量和场景对象总数确认容量。单三角形绘制拆分后仍只有一次有效绘制。测得的差值包含顶点复用边界变化、前导程序和流水线等待。
+
 ### 完整材质的光栅与深度对照
 
 ```powershell
