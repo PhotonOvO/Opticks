@@ -634,7 +634,9 @@ const uint opaqueProbe = 0;
 GBufferOutput fragmentOpaqueMain(VertexOutputMdi input, bool isFrontFace : SV_IsFrontFace)
 {
 #ifdef MGIP_OPAQUE_PROBE
-    GBufferOutput result = shadeMdiSurface(input, isFrontFace, false, opaqueProbe);
+    // Keep one linked VS/FS pair while changing material work at runtime.
+    const uint probe = opaqueProbe == 35u ? uint(camera.shadowDirectionAndSlopeBias.z) : opaqueProbe;
+    GBufferOutput result = shadeMdiSurface(input, isFrontFace, false, probe);
     if (opaqueProbe == 10u) result.velocity = 0.0;
     return result;
 #else

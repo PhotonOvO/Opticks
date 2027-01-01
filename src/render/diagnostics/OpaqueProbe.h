@@ -18,12 +18,13 @@ namespace demo::opaque_probe
             const auto size = __system_property_get("debug.mgip.p0", value);
             uint32_t parsed = 0;
             const auto result = std::from_chars(value, value + size, parsed);
-            return result.ec == std::errc{} && result.ptr == value + size && parsed <= 33 ? parsed : 0u;
+            return result.ec == std::errc{} && result.ptr == value + size && parsed <= 35 ? parsed : 0u;
         }();
         return mode;
     }
 
     inline constexpr std::array<uint32_t, 9> frontEndOrder{26, 27, 28, 29, 30, 31, 32, 15, 14};
+    inline constexpr std::array<uint32_t, 9> uniformOrder{0, 1, 2, 3, 4, 5, 6, 7, 9};
 
     inline constexpr size_t slot(uint64_t frame, size_t count)
     {

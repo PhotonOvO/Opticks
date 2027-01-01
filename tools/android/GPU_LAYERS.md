@@ -120,6 +120,20 @@ python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 
 
 交替测量需要上面的时间戳驱动。脚本用帧号核对 `geometry_probe` 日志，在 `switch.geometry` 中输出每档 Opaque MDI 的原始时间和扣除已观测切出区间的估计值。检查两者及跨镜头重复性。模式 15 仍有间接命令、索引读取、顶点复用、图元前端与最小 VS 的开销。比较 14 和 15 能估计取数及顶点处理的增量，比较 8 和 14 能估计恢复光栅和深度后的增量。并行执行、深度压缩和动态调频可能导致很小甚至负的差值。不可将它们当作独立单元的绝对占用时间。
 
+### 同一条管线测材质成本
+
+Android tile 的 `MGIP_OPAQUE_PROBE=ON` 新增两组固定镜头诊断，都会故意改变画面。正常构建默认关闭探针。
+
+* 模式 34 依次执行 15、14、8、20、21、7、6、0、22。可以检查最小 VS、位置变换、深度、片元和过绘的差异。材质特化可能导致 VS 输出被编译器裁掉。仅 20、21、0、22 要求保持原版 VS 和 FS 哈希。
+* 模式 35 只创建一个 Opaque 管线，通过主相机 `shadowDirectionAndSlopeBias.z` 切换 0、1、2、3、4、5、6、7、9。每帧检查槽位，要求所有帧的 VS 与 FS 哈希分别一致。主相机的 xy 继续传递草地距离，阴影通道使用独立相机。动态分支可能改变原版 FS 的寄存器、调度和代码大小。比较本组内部差值，不要将它的绝对耗时作为发布版成绩。
+
+两组均采用正反交替的 18 帧周期。用 `--kind workload` 分别导出 ISA 和每帧工作量，用 `--kind switch` 分析带切出快照的绘制。比较各档时检查 VS、FS 调用和图元数量，裁剪与遮挡随抖动变化。不要把关闭多种效果的差值相加。
+
+```powershell
+python tools/android/opaque_probe.py --serial $serial --out $out/work --pose 0 --frames 270 --kind workload --modes 35
+python tools/android/opaque_probe.py --serial $serial --out $out/switch --pose 0 --frames 1080 --kind switch --modes 35
+```
+
 ### 间接绘制与几何量对照
 
 Android Tile Deferred 构建提供两个独立的实验开关，均默认关闭。先测默认包，再分别只开一个，最后测组合。切换后重新配置、构建并运行 `check_m60_spirv.py`。正式计时保持 `MGIP_OPAQUE_PROBE=OFF`。

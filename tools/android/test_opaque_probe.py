@@ -190,6 +190,31 @@ class ProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "two complete"):
             paired_deltas(120, values[:36], SWEEPS[25], DEPTH_DELTAS)
 
+    def test_material_sweep_reuses_full_depth_programs_only(self):
+        modes = SWEEPS[34]
+        self.assertEqual(modes, (15, 14, 8, 20, 21, 7, 6, 0, 22))
+        self.path.write_text("".join(f"geometry_probe {frame} {8 - frame % 9}\n" for frame in range(9, 18)))
+        times = list(range(9, 18))
+        pairs = [None] * 8 + [("vs", "fs") if m in (20, 21, 22, 0) else ("vs", str(m))
+                              for m in reversed(modes)]
+        result = geometry_stats(self.path, 8, times, times, modes, pairs)
+        self.assertEqual(result[6]["fs_hash"], "6")
+        pairs[8] = ("vs", "other")
+        with self.assertRaisesRegex(ValueError, "reference"):
+            geometry_stats(self.path, 8, times, times, modes, pairs)
+
+    def test_uniform_material_sweep_rejects_relinked_program(self):
+        modes = SWEEPS[35]
+        self.assertEqual(modes, (0, 1, 2, 3, 4, 5, 6, 7, 9))
+        self.path.write_text("".join(f"geometry_probe {i} {8 - i % 9}\n" for i in range(9, 18)))
+        times = list(range(9, 18))
+        programs = [("vs", "fs")] * 17
+        self.assertEqual(len(geometry_stats(self.path, 8, times, times, modes, programs)), 9)
+        for pair in [("smaller", "fs"), ("vs", "constant")]:
+            programs[-1] = pair
+            with self.assertRaisesRegex(ValueError, "same VS and FS"):
+                geometry_stats(self.path, 8, times, times, modes, programs)
+
     def test_front_end_sweep(self):
         modes = SWEEPS[33]
         cycle = modes + modes[::-1]

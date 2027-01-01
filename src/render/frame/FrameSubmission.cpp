@@ -1,4 +1,8 @@
 #include "FrameSubmission.h"
+#ifdef MGIP_OPAQUE_PROBE
+#include "../diagnostics/OpaqueProbe.h"
+#include "../../core/FrameTrace.h"
+#endif
 #include "../gpu_scene/SceneAssetResources.h"
 #include <utility>
 
@@ -838,6 +842,18 @@ using namespace frame_detail;
 				     viewportExtent.width, viewportExtent.height);
 			}
 		}
+#ifdef MGIP_OPAQUE_PROBE
+		if (opaque_probe::selection() == 35)
+		{
+			// The tile camera uses xy for grass. Shadow passes upload separate cameras.
+			const auto number = getFrameNumber();
+			const auto slot = opaque_probe::slot(number, opaque_probe::uniformOrder.size());
+			cameraData.shadowDirectionAndSlopeBias.z = static_cast<float>(opaque_probe::uniformOrder[slot]);
+			if (frame_trace::trace)
+				std::fprintf(frame_trace::trace, "geometry_probe %llu %zu\n",
+				             static_cast<unsigned long long>(number), slot);
+		}
+#endif
 		std::memcpy(cameraAlloc.cpuPtr, &cameraData, sizeof(cameraData));
 		transientAllocator.flushAllocation(cameraAlloc, sizeof(cameraData));
 

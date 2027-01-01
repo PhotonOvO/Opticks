@@ -27,11 +27,17 @@ MODES = (
     "full shaders, depth always with writes", "alternating full-depth controls",
     "zero instances", "zero indices", "first triangle", "up to eight triangles",
     "quarter prefixes", "half prefixes", "three-quarter prefixes", "alternating front end",
+    "alternating geometry, depth and material",
+    "uniform material controls with one linked shader pair",
 )
 
 GEOMETRY_MODES = (8, 11, 12, 13, 14, 15, 16, 17, 18)
 SWEEPS = {19: GEOMETRY_MODES, 25: (15, 14, 8, 20, 21, 0, 22, 23, 24),
-          33: (26, 27, 28, 29, 30, 31, 32, 15, 14)}
+          33: (26, 27, 28, 29, 30, 31, 32, 15, 14),
+          34: (15, 14, 8, 20, 21, 7, 6, 0, 22),
+          35: (0, 1, 2, 3, 4, 5, 6, 7, 9)}
+MATERIAL_DELTAS = ((14, 15), (8, 14), (20, 14), (21, 20), (7, 8),
+                   (6, 7), (0, 6), (0, 7), (22, 0))
 FRONT_DELTAS = ((27, 26), (28, 27), (29, 28), (30, 29), (31, 30),
                 (32, 31), (15, 32), (15, 28), (14, 15))
 DEPTH_DELTAS = ((14, 15), (8, 14), (20, 14), (21, 20), (0, 21),
@@ -60,6 +66,9 @@ class Probe(Device):
         self.mode, self.kind = mode, kind
         self.trace = f"/data/user/0/{PACKAGE}/files/tu-p0-{uuid.uuid4().hex}.txt"
         run_kind = {"switch": "detail", "diagnostic": "isa", "timing": "timing", "workload": "timing"}[kind]
+        if kind == "workload" and mode in (34, 35):
+            # Export the linked binaries for matching the separate QProfiler trace.
+            run_kind = "isa"
         self.run(dest, run_kind, pose, frames + 120, 10)
         if kind == "diagnostic":
             self.pull_private(["cat", self.trace], dest / "trace.txt")
@@ -80,6 +89,10 @@ class Probe(Device):
             if not l2["enabled"] or l2["period"] != 1 or l2["read_errors"]:
                 raise RuntimeError("Expected valid statistics on every frame")
             report["opaque_workload"] = sweep_workload(dest / "frame.log", 120, frames, SWEEPS[mode])
+            if run_kind == "isa":
+                report["L1"] = gpu_layers.compile_stats(dest / "raw/index.tsv")
+                if report["L1"]["errors"]:
+                    raise RuntimeError("Incomplete linked program export")
         elif kind == "switch":
             report["switch"] = analyze_switches(dest / "trace.txt", 120, frames,
                                                  dest / "frame.log" if mode in SWEEPS else None,
@@ -213,12 +226,14 @@ def geometry_stats(frame_path, warmup, gross, unmatched, modes=GEOMETRY_MODES, s
         net_group.append(net)
     if any(not raw for raw, _ in groups.values()):
         raise ValueError("Not enough frames for one geometry sweep")
-    if modes == SWEEPS[25] and shaders is not None:
-        if any(programs[m] != programs[0] for m in (20, 21, 22, 23, 24)):
+    if modes in (SWEEPS[25], SWEEPS[34]) and shaders is not None:
+        if any(programs[m] != programs[0] for m in (20, 21, 22, 23, 24) if m in modes):
             raise ValueError("Full-depth controls do not share the reference VS and FS")
     if modes == SWEEPS[33] and shaders is not None:
         if any(programs[m] != programs[15] for m in range(26, 33)):
             raise ValueError("Front-end controls do not share the minimal VS and FS")
+    if modes == SWEEPS[35] and shaders is not None and len(set(programs.values())) != 1:
+        raise ValueError("Uniform material controls must share the same VS and FS")
     result = {}
     for mode, (raw, net) in groups.items():
         switched = [a - b for a, b in zip(raw, net, strict=True)]
@@ -384,7 +399,7 @@ def switch_overlap(pairs):
 
 def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES, *, frame_log=None):
     # Prefix and full-depth sweeps require matched live programs.
-    shaders = [] if modes in (SWEEPS[25], SWEEPS[33]) else None
+    shaders = [] if modes in (SWEEPS[25], SWEEPS[33], SWEEPS[34], SWEEPS[35]) else None
     windows = [] if frame_log is not None else None
     commands = [] if frame_log is not None else None
     passes, pairs, clocks = extract(path, shaders, windows, commands)
@@ -448,6 +463,11 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
             result["depth_delta_ms"] = paired_deltas(warmup, opaque_net, modes, DEPTH_DELTAS)
         if modes == SWEEPS[33]:
             result["front_delta_ms"] = paired_deltas(warmup, opaque_net, modes, FRONT_DELTAS)
+        if modes == SWEEPS[34]:
+            result["material_delta_ms"] = paired_deltas(warmup, opaque_net, modes, MATERIAL_DELTAS)
+        if modes == SWEEPS[35]:
+            result["uniform_delta_ms"] = paired_deltas(warmup, opaque_net, modes,
+                                                       [(0, m) for m in modes if m] + [(6, 7)])
     return result
 
 

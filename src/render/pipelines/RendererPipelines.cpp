@@ -538,7 +538,7 @@ namespace demo
                 const bool geometry = probe >= 11 && probe <= 18;
                 // Modes 20-24 keep the reference shader pair and all four MRTs.
                 // A masked FS lets Turnip eliminate most VS outputs as well.
-                const uint32_t fragmentMode = geometry ? 8u : (probe >= 20 ? 0u : probe);
+                const uint32_t fragmentMode = geometry ? 8u : (probe >= 20 && probe != 35 ? 0u : probe);
                 const rhi::SpecializationConstant probeId(9, 0, sizeof(fragmentMode),
                     rhi::SpecializationConstantType::unsignedInteger);
                 stages[1].specializationConstants = std::span{&probeId, 1};
@@ -581,13 +581,16 @@ namespace demo
                     desc.depthState = {true, true, rhi::CompareOp::always};
                 return device.createGraphicsPipeline(desc);
             };
-            const bool sweep = probe == 19 || probe == 25 || probe == 33;
+            const bool sweep = probe == 19 || probe == 25 || probe == 33 || probe == 34;
             if (sweep)
             {
                 // One pipeline per frame. Keep assembly, jitter and thermal conditions comparable.
                 constexpr std::array<uint32_t, 9> geometryOrder{8, 11, 12, 13, 14, 15, 16, 17, 18};
                 constexpr std::array<uint32_t, 9> depthOrder{15, 14, 8, 20, 21, 0, 22, 23, 24};
+                // A single counter capture spans front-end, VS, depth and material controls.
+                constexpr std::array<uint32_t, 9> materialOrder{15, 14, 8, 20, 21, 7, 6, 0, 22};
                 const auto& order = probe == 19 ? geometryOrder :
+                                    probe == 34 ? materialOrder :
                                     probe == 25 ? depthOrder : opaque_probe::frontEndOrder;
                 for (size_t i = 0; i < order.size(); ++i)
                     outPipelines.geometryProbes[i] = makeProbe(order[i]);
