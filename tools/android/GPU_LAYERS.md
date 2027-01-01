@@ -63,6 +63,26 @@ python tools/android/route_pressure.py $out/hardware --isa "$out/isa/raw/index.t
 
 一次硬件采集默认要求一个连续的时钟区间。若时钟不连续，检查原始提交和采样记录，排除异常点和邻近读数。可以重复传入 `--reads 起始索引 结束索引` 指定分开的有效区间，索引从 0 开始且两端都包括。各区间独立校验，第一个读数仅作为基准。记录各区间的范围及排除原因，禁止跨区间推断缺失帧。
 
+### 对照两次独立运行的频率和等待
+
+给两个硬件目录分别生成路线数据。标准 M60 后处理布局可以带 `--post`，按跟踪中的 16 个事件校验 AO 到交换链复制的顺序，并记录通道内观察到的切出。其他布局去掉此参数。两次使用相同设备、场景、分辨率、相机路线和采样指标，分别提供匹配实际执行程序的 ISA 索引。
+
+```powershell
+python tools/android/route_pressure.py $baseline --isa $baselineIndex --post
+python tools/android/route_pressure.py $candidate --isa $candidateIndex --post
+python tools/android/compare_route_pressure.py $baseline $candidate --window 109 120 --out $out/compare
+```
+
+`pairs.csv` 记录原始帧号、相机时间、频率与候选版减去基线的差值。`comparison.json` 中的三个集合按以下条件逐步筛选。
+
+1. `matched` 在同一圈内取左闭右开的场景时间段，双方互为最近帧，时间差不超过 `--lag-ms`，默认 8.333 毫秒。每帧最多配对一次。先配对再看计数器，防止用不同时刻的镜头补足同频样本。
+2. `same_frequency` 要求每个命令缓冲区至少有两次有效采样。两帧合并的最低和最高观测频率均为正且相差不超过 `--spread-mhz`，默认 3 MHz。`command_spread_mhz` 覆盖命令内所有合格读数，`spread_mhz` 仅覆盖 Opaque 内的读数。采样间隙仍可能有频率变化。
+3. `opaque_counters` 还要求两侧都有完整落在 Opaque 内的读数且均未观察到该阶段切出。每个指标单独报告样本量，缺测不补零。`decreases` 统计候选值更小的次数，吞吐量等指标需按单位解读。
+
+另将频率不同的样本分类。如果两帧各自都稳定且两个频率区间相隔超过容差，按候选版高低归入 `higher_frequency` 或 `lower_frequency`。缺测、区间不稳定或无法判定的帧归入 `unclassified`。两次运行可能受温度、时序或调频策略影响，不能只凭分组证明因果关系。
+
+`gpu_residual_ms` 为整帧时间减去已知切出下界，仍包括其他等待。`other_residual_ms` 再减去 Opaque 净时长。`tail_ms` 是最后一次光照绘制结束到主通道结束的间隔，`tail_switch_ms` 和 `tail_net_ms` 分别为该间隔与已知切出的交集和剩余部分。比较前检查各集合的镜头覆盖，不能把同频子集当成整圈，也不能用跟踪轮的分位数替代普通版验收。
+
 ## 采集 Adreno 硬件指标
 
 将 `$cli` 指向已解压的 Snapdragon Profiler CLI **Android** 目录，其中包含 `sdpcli` 和配套的 `libsysmon*.so`。这些文件由使用者从高通获得，不随代码分发。已在 2026.8 版验证。采集器通过 ADB 临时部署到独立目录，退出时清理，不安装分析 Layer。省略 `--sdpcli` 可保持三轮流程。

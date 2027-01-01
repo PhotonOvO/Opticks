@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from capture_gpu_layers import Device
-from route_pressure import independent, scene_rows
+from route_pressure import annotate_command, annotate_tile, independent, scene_rows
 
 
 class RoutePressureTest(unittest.TestCase):
@@ -51,3 +51,39 @@ class RoutePressureTest(unittest.TestCase):
             scene_rows(self.base, [42, 43])
         with self.assertRaises(ValueError):
             scene_rows(self.base + "route_clock 42 110.26\n", [42])
+
+    def test_whole_command_frequency_does_not_replace_opaque_samples(self):
+        row = dict(frame=31, command_mhz=730, opaque_mhz=765, spread_mhz=0)
+        samples = [{"GPU Average Frequency": value} for value in (645., 730., 765.)]
+        annotate_command(row, samples)
+        self.assertEqual(row["command_min_mhz"], 645.)
+        self.assertEqual(row["command_max_mhz"], 765.)
+        self.assertEqual(row["command_spread_mhz"], 120.)
+        self.assertEqual(row["spread_mhz"], 0)
+        self.assertEqual(row["opaque_mhz"], 765)
+        empty = {"command_mhz": None}
+        annotate_command(empty, [])
+        self.assertNotIn("command_spread_mhz", empty)
+        annotate_command(empty, [{"GPU Average Frequency": 0.}])
+        self.assertEqual(empty["command_min_mhz"], 0.)
+        with self.assertRaises(ValueError):
+            annotate_command(row, [{"GPU Average Frequency": float("nan")}])
+
+    def test_render_pass_tail_overlap_stays_in_the_main_pass(self):
+        # Thirteen adjacent intervals. Only the final one contains a switch.
+        edges = tuple(i * 1_000_000 for i in range(14))
+
+        def off(start, stop):
+            return max(0, min(stop, 12_950_000) - max(start, 12_050_000))
+
+        row = dict(opaque_ms=1., opaque_net_ms=1., opaque_switch_ms=0.)
+        annotate_tile(row, edges, off)
+        self.assertEqual(row["tail_switch_ms"], .9)
+        self.assertAlmostEqual(row["tail_net_ms"], .1)
+        self.assertEqual(row["tail_ms"], 1.)
+        self.assertAlmostEqual(row["tile_net_ms"], 12.1)
+        self.assertEqual(row["tile_switch_ms"], .9)
+        self.assertEqual(row["lighting_switch_ms"], 0.)
+        row["opaque_net_ms"] = .7
+        with self.assertRaisesRegex(ValueError, "Opaque"):
+            annotate_tile(row, edges, off)

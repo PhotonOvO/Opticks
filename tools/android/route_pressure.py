@@ -77,7 +77,35 @@ def independent(folder, frames, warmup):
     return list(rows.values()), dict(kind="workload" if period else "timing", L2=l2, L4=l4)
 
 
-def counters(folder, entries, ranges):
+def annotate_command(row, samples):
+    """Track observed frequency spread over the command, separately from Opaque."""
+    if not samples:
+        return
+    values = [s[qp_timeline.FREQ] for s in samples]
+    if not all(math.isfinite(v) and v >= 0 for v in values):
+        raise ValueError("Invalid command frequency")
+    lo, hi = min(values), max(values)
+    row.update(command_min_mhz=lo, command_max_mhz=hi, command_spread_mhz=hi - lo)
+
+
+def annotate_tile(row, bounds_ns, overlap):
+    """Raw, observed switch and residual durations share the same event boundaries."""
+    parts = tile_route.segments(bounds_ns, overlap)
+    if abs(parts["opaque_ms"] - row["opaque_net_ms"]) > 1e-6:
+        raise ValueError("Opaque timestamp mismatch")
+    for key in tile_route.LATE:
+        if key == "opaque":
+            continue
+        net = parts[key + "_ms"]
+        off = parts[key + "_switch_ms"]
+        row[key + "_net_ms"] = net
+        row[key + "_switch_ms"] = off
+        row[key + "_ms"] = net + off
+    row["tile_switch_ms"] = overlap(bounds_ns[0], bounds_ns[-1]) / 1e6
+    row["tile_net_ms"] = (bounds_ns[-1] - bounds_ns[0]) / 1e6 - row["tile_switch_ms"]
+
+
+def counters(folder, entries, ranges, *, post=False):
     """Frame-weighted Opaque samples plus tile splits in the same clock epoch."""
     tiles = tile_route.TileMarkers(entries)
     gaps = tile_route.CommandGaps(tiles)
@@ -90,6 +118,7 @@ def counters(folder, entries, ranges):
 
     draws, commands = [], []
     scenes, _, _ = extract(folder / "trace.txt", draw_windows=draws, command_windows=commands, on_event=observe)
+    text = (folder / "frame.log").read_text(encoding="utf8")
     frames, epochs, last = [], [], -1
     for bounds in ranges or [None]:
         section, samples, info = qp_timeline.align(folder, entries, read_range=bounds)
@@ -101,8 +130,7 @@ def counters(folder, entries, ranges):
         overlap, _ = snapshots.overlap(first, stop)
         by_frame = defaultdict(list)
         for sample in samples:
-            if sample["opaque"]:
-                by_frame[sample["frame"]].append(sample)
+            by_frame[sample["frame"]].append(sample)
         if not section:
             raise ValueError("No matched frames")
         indices = [r["frame"] - 1 for r in section]
@@ -115,18 +143,13 @@ def counters(folder, entries, ranges):
                 raise ValueError(f"Expected a matching Opaque-first tile at frame {i + 1}")
             prefix = tiles.frames[i][0]
             bounds_ns = (*prefix, *(stamp for pair in draws[i] for stamp in pair), scenes[i][-1])
-            parts = tile_route.segments(bounds_ns, overlap)
-            if abs(parts["opaque_ms"] - row["opaque_net_ms"]) > 1e-6:
-                raise ValueError("Opaque timestamp mismatch")
-            for key in tile_route.LATE:
-                if key != "opaque":
-                    row[key + "_net_ms"] = parts[key + "_ms"]
-            row["tile_switch_ms"] = overlap(bounds_ns[0], bounds_ns[-1]) / 1e6
-            row["tile_net_ms"] = (bounds_ns[-1] - bounds_ns[0]) / 1e6 - row["tile_switch_ms"]
+            annotate_tile(row, bounds_ns, overlap)
             extended.append((prefix[0], *scenes[i][1:]))
             timers.append(dict(frame=i + 1, gpu_ms=row["gpu_ms"], switch_ms=row["tile_switch_ms"],
                                slow=int(i + 1 in slow)))
-            local = by_frame[i + 1]
+            command = by_frame[i + 1]
+            annotate_command(row, command)
+            local = [s for s in command if s["opaque"]]
             if local and row["opaque_switch_ms"] == 0:
                 freq = [s[qp_timeline.FREQ] for s in local]
                 row["spread_mhz"] = max(freq) - min(freq)
@@ -134,16 +157,18 @@ def counters(folder, entries, ranges):
                     if key not in {"sample", "frame", "mode", "opaque", "earliest_ns", "latest_ns"}:
                         row[key] = statistics.median(s[key] for s in local)
             frames.append(row)
-        gaps.summarize_spans(timers, selected, [gaps.frames[i] for i in indices], overlap)
+        spans = [gaps.frames[i] for i in indices]
+        gaps.summarize_spans(timers, selected, spans, overlap)
+        if post:
+            tile_route.post_timings(section, spans, text, overlap)
         observed = command_breakdown(selected, extended, timers, overlap)["rows"]
         for row, timer, switches in zip(section, timers, observed, strict=True):
             row.update(cmd_gap_ms=timer["cmd_gap_ms"], cmd_gap_switch_ms=timer["cmd_gap_switch_ms"],
                        switch_min_ms=switches["lower_ms"], switch_max_ms=switches["upper_ms"])
-    text = (folder / "frame.log").read_text(encoding="utf8")
     route = scene_rows(text, (r["frame"] for r in frames))
     for row in frames:
         row.update(route[row["frame"]])
-    return frames, dict(kind="counters", epochs=epochs)
+    return frames, dict(kind="counters", epochs=epochs, post=post)
 
 
 def main():
@@ -153,6 +178,8 @@ def main():
     source.add_argument("--isa", type=Path, help="QProfiler run with matching raw/index.tsv")
     source.add_argument("--frames", type=int, help="Independent timing or workload run")
     parser.add_argument("--warmup", default=120, type=int)
+    parser.add_argument("--post", action="store_true",
+                        help="Include observed switch times for the standard M60 post-processing sequence")
     parser.add_argument("--reads", type=int, nargs=2, action="append", metavar=("BASELINE", "END"),
                         help="Inclusive read indices in one continuous epoch. Repeat for disjoint intervals.")
     args = parser.parse_args()
@@ -160,10 +187,12 @@ def main():
         isa = gpu_layers.compile_stats(args.isa)
         if isa["errors"]:
             parser.error("Incomplete shader export")
-        rows, report = counters(args.folder, isa["executables"], args.reads)
+        rows, report = counters(args.folder, isa["executables"], args.reads, post=args.post)
     else:
         if args.reads:
             parser.error("--reads requires --isa")
+        if args.post:
+            parser.error("--post requires --isa")
         rows, report = independent(args.folder, args.frames, args.warmup)
     keys = list(dict.fromkeys(key for row in rows for key in row))
     with (args.folder / "route_frames.csv").open("w", encoding="utf8", newline="") as stream:
