@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from opaque_probe import SWEEPS, analyze_switches, depth_deltas, extract, geometry_stats, sweep_workload
+from opaque_probe import (DEPTH_DELTAS, FRONT_DELTAS, SWEEPS, analyze_switches,
+                          extract, geometry_stats, paired_deltas, sweep_workload)
 
 
 def sample(end, off=0, on=0, draw=1_000_000, ib=1_001_000):
@@ -101,11 +102,27 @@ class ProbeTest(unittest.TestCase):
         cycle = SWEEPS[25] + SWEEPS[25][::-1]
         values = [cycle[i % 18] + 2 * i for i in range(121, 175)]
         values[0] = values[-1] = 9999
-        result = depth_deltas(120, values)
+        result = paired_deltas(120, values, SWEEPS[25], DEPTH_DELTAS)
         self.assertEqual(result["22-0"], dict(cycles=2, p25=22, p50=22, p75=22))
         self.assertEqual(result["14-15"]["p50"], -1)
         with self.assertRaisesRegex(ValueError, "two complete"):
-            depth_deltas(120, values[:36])
+            paired_deltas(120, values[:36], SWEEPS[25], DEPTH_DELTAS)
+
+    def test_front_end_sweep(self):
+        modes = SWEEPS[33]
+        cycle = modes + modes[::-1]
+        tags = [i % 18 for i in range(121, 175)]
+        self.path.write_text("".join(f"geometry_probe {f} {min(t, 17 - t)}\n"
+                                     for f, t in enumerate(tags, 121)))
+        values = [cycle[t] for t in tags]
+        shaders = [None] * 120 + [(str(14 if m == 14 else 15), "fs") for m in values]
+        groups = geometry_stats(self.path, 120, values, values, modes, shaders)
+        self.assertEqual(groups[28]["gross_ms"]["p50"], 28)
+        result = paired_deltas(120, values, modes, FRONT_DELTAS)
+        self.assertEqual(result["15-28"]["p50"], -13)
+        changed = [("other", "fs") if m == 27 else pair for m, pair in zip(values, shaders[120:])]
+        with self.assertRaisesRegex(ValueError, "minimal VS"):
+            geometry_stats(self.path, 120, values, values, modes, [None] * 120 + changed)
 
     def test_sweep_workload(self):
         slots = list(range(9)) + list(reversed(range(9)))
@@ -123,6 +140,22 @@ class ProbeTest(unittest.TestCase):
         self.path.write_text("".join(lines) + lines[0].splitlines()[1])
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             sweep_workload(self.path, 17, 18, SWEEPS[25])
+
+    def test_front_workload_checks_empty_and_discard_controls(self):
+        slots = list(range(9)) + list(reversed(range(9)))
+        lines = [f"geometry_probe {i} {slot}\n"
+                 f"workload={i} scope=OpaqueMDI ia_vertices={3 * n} ia_primitives={n} "
+                 f"vs={3 * n} clip_in=0 clip_out=0 fs=0 cs=0\n"
+                 for i, slot in enumerate(slots, 18) for n in [max(0, slot - 1)]]
+        self.path.write_text("".join(lines))
+        groups = sweep_workload(self.path, 17, 18, SWEEPS[33])
+        self.assertEqual(groups[28]["ia_primitives"]["p50"], 1)
+        for before, after, error in (("vs=0", "vs=1", "Empty draw"),
+                                     ("fs=0", "fs=1", "rasterization"),
+                                     ("ia_vertices=3 ", "ia_vertices=4 ", "partial triangle")):
+            self.path.write_text("".join(lines).replace(before, after, 1))
+            with self.assertRaisesRegex(ValueError, error):
+                sweep_workload(self.path, 17, 18, SWEEPS[33])
 
     def test_invalid_input(self):
         self.path.write_text(sample(2_000_000).replace("p0Now=38400", "p0Now=0"))

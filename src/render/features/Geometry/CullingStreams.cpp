@@ -1,4 +1,5 @@
 #include "../../frame/FrameSubmission.h"
+#include "../../diagnostics/OpaqueProbe.h"
 #include "../../gpu_scene/SceneAssetResources.h"
 #include <utility>
 
@@ -294,7 +295,10 @@ using namespace frame_detail;
 
 
 
-		const shaderio::GPUCullingUniforms uniforms = buildGPUCullingUniforms(params, objectCount);
+		auto uniforms = buildGPUCullingUniforms(params, objectCount);
+#ifdef MGIP_OPAQUE_PROBE
+		uniforms.cameraUp.w = opaque_probe::frontEndControl(m_frames.m_perFrame.frameCounter);
+#endif
 		writeHostVisibleBuffer(m_runtime.device(), frameUserData.gpuCullingUniformBuffer, &uniforms, sizeof(uniforms));
 	}
 

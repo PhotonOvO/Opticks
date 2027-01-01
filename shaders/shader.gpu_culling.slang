@@ -685,6 +685,19 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 #endif
         indirectCommands[4u * objectCount + compactIndex] = occluder;
 #endif
+#ifdef MGIP_OPAQUE_PROBE
+        // Apply only to opaque commands after preserving the real Hi-Z bootstrap.
+        // Prefixes end on triangle boundaries and never read past the chosen LOD.
+        const uint control = uint(gpuCullingUniforms.cameraUp.w);
+        if (control == 26u)
+            command.instanceCount = 0u;
+        else if (control == 27u)
+            command.indexCount = 0u;
+        else if (control == 28u || control == 29u)
+            command.indexCount = min(command.indexCount, control == 28u ? 3u : 24u);
+        else if (control >= 30u && control <= 32u)
+            command.indexCount = ((command.indexCount / 3u) * (control - 29u) / 4u) * 3u;
+#endif
         compactIndex += objectCount;
     }
     InterlockedAdd(drawCounts[0].totalCount, 1u);

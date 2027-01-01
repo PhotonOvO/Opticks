@@ -1,4 +1,5 @@
 #include "GBufferPass.h"
+#include "../../diagnostics/OpaqueProbe.h"
 #ifdef MGIP_OPAQUE_PROBE
 #include "../../../core/FrameTrace.h"
 #endif
@@ -312,8 +313,7 @@ namespace demo
                 {
                     // Reverse adjacent blocks to balance order and sample all jitter phases.
                     const auto count = view.geometryProbes.size();
-                    const auto phase = context.frameNumber % count;
-                    const auto slot = (context.frameNumber / count) % 2 ? count - 1 - phase : phase;
+                    const auto slot = opaque_probe::slot(context.frameNumber, count);
                     pipeline = view.geometryProbes[slot];
                     if (frame_trace::trace)
                         std::fprintf(frame_trace::trace, "geometry_probe %llu %zu\n",

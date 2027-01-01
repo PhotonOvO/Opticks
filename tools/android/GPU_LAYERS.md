@@ -84,6 +84,10 @@ python tools/android/opaque_probe.py --serial $serial --out $out/shaders --pose 
 | 20 / 21 | 保留常规 VS、FS 和 MRT，分别剔除正反面、使用 NEVER 且不写深度 |
 | 22 / 23 / 24 | 保留常规 VS、FS 和 MRT，分别只读深度、关闭深度、ALWAYS 且写深度 |
 | 25 | 15、14、8、20、21、0、22、23、24 正反交替，18 帧一轮 |
+| 26 / 27 | 保留可见命令列表，分别将实例数、索引数置零 |
+| 28 / 29 | 每个可见绘制最多保留 1 或 8 个完整三角形 |
+| 30 / 31 / 32 | 每个绘制保留前 25%、50%、75% 的三角形，向下取整 |
+| 33 | 26、27、28、29、30、31、32、15、14 正反交替，18 帧一轮 |
 
 只用 `timing` 的整帧分布评估 P95。`diagnostic` 在同一次启动关联 ISA、工作量和 Turnip 绘制事件。各模式可能改变编译器消除的顶点输出、附件压缩率和后续光照成本，耗时差不能相加。
 
@@ -99,6 +103,15 @@ python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 
 ```
 
 交替测量需要上面的时间戳驱动。脚本用帧号核对 `geometry_probe` 日志，在 `switch.geometry` 中输出每档 Opaque MDI 的原始时间和扣除已观测切出区间的估计值。检查两者及跨镜头重复性。模式 15 仍有间接命令、索引读取、顶点复用、图元前端与最小 VS 的开销。比较 14 和 15 能估计取数及顶点处理的增量，比较 8 和 14 能估计恢复光栅和深度后的增量。并行执行、深度压缩和动态调频可能导致很小甚至负的差值。不可将它们当作独立单元的绝对占用时间。
+
+### 间接绘制与几何量对照
+
+```powershell
+python tools/android/opaque_probe.py --serial $serial --out $out/front-counts --pose 0 --frames 180 --kind workload --modes 33 --freeze-jitter
+python tools/android/opaque_probe.py --serial $serial --out $out/front-time --pose 0 --frames 900 --kind switch --modes 33 --freeze-jitter
+```
+
+模式 26 至 32 沿用模式 15 的最小 VS 和光栅丢弃，只修改主绘制流，保持 Hi-Z 深度输入。先核对工作量轮中 26、27 的 IA 和 VS 为零、各档 FS 为零，以及各档实际图元数。28 的图元数对应至少有一个完整三角形的绘制数。计时轮检查着色器哈希与帧号，用 `switch.front_delta_ms` 观察同轮差值。26 与 27 都会让 GPU 读取间接命令。索引前缀会改变顶点复用率，不能把档位差直接归为某个硬件单元的独立耗时。
 
 ### 完整材质的光栅与深度对照
 

@@ -24,10 +24,15 @@ MODES = (
     "full shaders, cull both faces", "full shaders, depth never without writes",
     "full shaders, read-only depth", "full shaders, depth disabled",
     "full shaders, depth always with writes", "alternating full-depth controls",
+    "zero instances", "zero indices", "first triangle", "up to eight triangles",
+    "quarter prefixes", "half prefixes", "three-quarter prefixes", "alternating front end",
 )
 
 GEOMETRY_MODES = (8, 11, 12, 13, 14, 15, 16, 17, 18)
-SWEEPS = {19: GEOMETRY_MODES, 25: (15, 14, 8, 20, 21, 0, 22, 23, 24)}
+SWEEPS = {19: GEOMETRY_MODES, 25: (15, 14, 8, 20, 21, 0, 22, 23, 24),
+          33: (26, 27, 28, 29, 30, 31, 32, 15, 14)}
+FRONT_DELTAS = ((27, 26), (28, 27), (29, 28), (30, 29), (31, 30),
+                (32, 31), (15, 32), (15, 28), (14, 15))
 DEPTH_DELTAS = ((14, 15), (8, 14), (20, 14), (21, 20), (0, 21),
                 (22, 23), (24, 23), (22, 0))
 
@@ -155,7 +160,13 @@ def sweep_workload(frame_path, warmup, frames, modes):
         if fid in seen or fid not in slots:
             raise ValueError(f"Duplicate or untagged OpaqueMDI sample at frame {fid}")
         seen.add(fid)
-        groups[modes[slots[fid]]].append(counts)
+        mode = modes[slots[fid]]
+        if modes == SWEEPS[33]:
+            if counts["fs"] or counts["ia_vertices"] != 3 * counts["ia_primitives"]:
+                raise ValueError(f"Unexpected rasterization or partial triangle at frame {fid}")
+            if mode in (26, 27) and (counts["ia_vertices"] or counts["vs"]):
+                raise ValueError(f"Empty draw control still processed geometry at frame {fid}")
+        groups[mode].append(counts)
     if len(seen) != frames:
         raise ValueError("Missing OpaqueMDI statistics")
     return {m: {k: gpu_layers.distribution(row[k] for row in rows) for k in gpu_layers.WORKLOAD_FIELDS}
@@ -183,6 +194,9 @@ def geometry_stats(frame_path, warmup, gross, unmatched, modes=GEOMETRY_MODES, s
     if modes == SWEEPS[25] and shaders is not None:
         if any(programs[m] != programs[0] for m in (20, 21, 22, 23, 24)):
             raise ValueError("Full-depth controls do not share the reference VS and FS")
+    if modes == SWEEPS[33] and shaders is not None:
+        if any(programs[m] != programs[15] for m in range(26, 33)):
+            raise ValueError("Front-end controls do not share the minimal VS and FS")
     result = {}
     for mode, (raw, net) in groups.items():
         switched = [a - b for a, b in zip(raw, net, strict=True)]
@@ -195,11 +209,10 @@ def geometry_stats(frame_path, warmup, gross, unmatched, modes=GEOMETRY_MODES, s
     return result
 
 
-def depth_deltas(warmup, unmatched):
+def paired_deltas(warmup, unmatched, modes, comparisons):
     """Pair forward and reverse sweeps so each mode has the same mean frame index."""
-    modes = SWEEPS[25]
     period = 2 * len(modes)
-    samples = {pair: [] for pair in DEPTH_DELTAS}
+    samples = {pair: [] for pair in comparisons}
     # Slot zero starts on a multiple of 18. Exclude partial cycles at both edges.
     for start in range(-(warmup + 1) % period, len(unmatched) - period + 1, period):
         cycle = unmatched[start:start + period]
@@ -209,15 +222,15 @@ def depth_deltas(warmup, unmatched):
     result = {}
     for (a, b), values in samples.items():
         if len(values) < 2:
-            raise ValueError("Need two complete mirrored depth sweeps")
+            raise ValueError("Need two complete mirrored sweeps")
         q1, median, q3 = statistics.quantiles(values, n=4, method="inclusive")
         result[f"{a}-{b}"] = dict(cycles=len(values), p25=q1, p50=median, p75=q3)
     return result
 
 
 def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES):
-    # The full-depth sweep is only comparable when the live programs match.
-    shaders = [] if modes == SWEEPS[25] else None
+    # Prefix and full-depth sweeps require matched live programs.
+    shaders = [] if modes in (SWEEPS[25], SWEEPS[33]) else None
     passes, pairs, clocks = extract(path, shaders)
     selected = passes[warmup:warmup + frames]
     if len(selected) != frames or any(p is None for p in selected):
@@ -272,7 +285,9 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
     if geometry_log is not None:
         result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net, modes, shaders)
         if modes == SWEEPS[25]:
-            result["depth_delta_ms"] = depth_deltas(warmup, opaque_net)
+            result["depth_delta_ms"] = paired_deltas(warmup, opaque_net, modes, DEPTH_DELTAS)
+        if modes == SWEEPS[33]:
+            result["front_delta_ms"] = paired_deltas(warmup, opaque_net, modes, FRONT_DELTAS)
     return result
 
 

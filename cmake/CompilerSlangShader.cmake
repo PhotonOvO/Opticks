@@ -280,7 +280,7 @@ function(compile_slang SHADER_FILES OUTPUT_DIR)
     string(REPLACE "." "_" _EMBED_NAME ${SHADER_NAME})
 
     set(_shader_flags ${_SLANG_FLAGS})
-    if(MGIP_OPAQUE_PROBE AND _shader_source_name STREQUAL "shader.gbuffer.slang")
+    if(MGIP_OPAQUE_PROBE AND _shader_source_name MATCHES "^shader[.](gbuffer|gpu_culling)[.]slang$")
       list(APPEND _shader_flags -DMGIP_OPAQUE_PROBE=1)
     endif()
     if(ANDROID AND MGIP_RASTER_LOD AND _shader_source_name MATCHES "^shader[.](gbuffer|forward)[.]slang$")

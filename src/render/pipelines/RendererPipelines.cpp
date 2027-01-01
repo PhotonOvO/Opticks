@@ -7,9 +7,8 @@
 #include "../../rhi/RHIPipeline.h"
 
 #ifdef MGIP_OPAQUE_PROBE
+#include "../diagnostics/OpaqueProbe.h"
 #include <android/log.h>
-#include <charconv>
-#include <sys/system_properties.h>
 #endif
 
 #ifdef USE_SLANG
@@ -524,14 +523,12 @@ namespace demo
             gbufferMdiShaderStages[1].entryPoint = "fragmentOpaqueMain";
 #endif
 #ifdef MGIP_OPAQUE_PROBE
-            char value[PROP_VALUE_MAX]{};
-            const auto length = __system_property_get("debug.mgip.p0", value);
-            uint32_t probe = 0;
-            const auto parsed = std::from_chars(value, value + length, probe);
-            if (parsed.ec != std::errc{} || parsed.ptr != value + length || probe > 25)
-                probe = 0;
+            const auto probe = opaque_probe::selection();
             __android_log_print(ANDROID_LOG_INFO, "MGIP", "OpaqueProbe mode=%u", probe);
             const auto makeProbe = [&](uint32_t probe) {
+                // Prefix sweeps change only the commands, never the minimal VS.
+                if (probe >= 26 && probe <= 32)
+                    probe = 15;
                 auto desc = gbufferMdiGraphicsDesc;
                 auto stages = gbufferMdiShaderStages;
                 desc.shaderStages = stages;
@@ -584,13 +581,14 @@ namespace demo
                     desc.depthState = {true, true, rhi::CompareOp::always};
                 return device.createGraphicsPipeline(desc);
             };
-            const bool sweep = probe == 19 || probe == 25;
+            const bool sweep = probe == 19 || probe == 25 || probe == 33;
             if (sweep)
             {
                 // One pipeline per frame. Keep assembly, jitter and thermal conditions comparable.
                 constexpr std::array<uint32_t, 9> geometryOrder{8, 11, 12, 13, 14, 15, 16, 17, 18};
                 constexpr std::array<uint32_t, 9> depthOrder{15, 14, 8, 20, 21, 0, 22, 23, 24};
-                const auto& order = probe == 19 ? geometryOrder : depthOrder;
+                const auto& order = probe == 19 ? geometryOrder :
+                                    probe == 25 ? depthOrder : opaque_probe::frontEndOrder;
                 for (size_t i = 0; i < order.size(); ++i)
                     outPipelines.geometryProbes[i] = makeProbe(order[i]);
             }
