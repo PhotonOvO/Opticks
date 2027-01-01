@@ -27,6 +27,25 @@ def check_precision(variant, asm, *, mixed):
         raise ValueError(f"{variant}: unexpected storage or integer capability {sorted(forbidden)}")
 
 
+def check_tile_lighting(asm, *, early, compare):
+    """Check both attachment order and the shadow sampler instruction family."""
+    entry = re.search(r'OpEntryPoint Fragment (%\S+) "fragmentHdrMain"', asm)
+    if not entry:
+        raise ValueError("Missing tile lighting entry")
+    body = re.search(rf"^\s*{re.escape(entry[1])}\s*=\s*OpFunction\b(.*?)OpFunctionEnd",
+                     asm, re.MULTILINE | re.DOTALL)
+    if not body or asm.count("OpImageRead ") != 4:
+        raise ValueError("Expected four current-pixel loads")
+    before, branch, _ = body[1].partition("OpBranchConditional ")
+    if not branch or before.count("OpImageRead ") != (4 if early else 1):
+        raise ValueError("Unexpected tile input order before background branch")
+    manual = asm.count("OpImageGather ")
+    hardware = asm.count("OpImageDrefGather ")
+    expected, unexpected = (hardware, manual) if compare else (manual, hardware)
+    if unexpected or not expected or expected % 4:
+        raise ValueError("Expected four matching gathers per CSM filter")
+
+
 def check_tile_varyings(asm, *, mixed=False, framebuffer_uv=False):
     """Budget the MDI user outputs in 32-bit components, excluding SV_Position."""
     outputs = re.findall(r"(%entryPointParam_vertexMdiMain_\w+)\s*=\s*OpVariable %(\w+) Output\b", asm)
@@ -128,6 +147,8 @@ def check(build, sdk, tile, hiz=False):
     packed_draws = bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
     uniform = bool(re.search(r"(?mi)^MGIP_DRAW_UNIFORM_TEXTURES:\w+=(?:on|true|1|yes|y)$", cache))
     alpha_base = bool(re.search(r"(?mi)^MGIP_ALPHA_UNIFORM_BASE:\w+=(?:on|true|1|yes|y)$", cache))
+    early_tile_inputs = bool(re.search(r"(?mi)^MGIP_EARLY_TILE_INPUTS:\w+=(?:on|true|1|yes|y)$", cache))
+    shadow_compare = bool(re.search(r"(?mi)^MGIP_SHADOW_GATHER_COMPARE:\w+=(?:on|true|1|yes|y)$", cache))
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
@@ -185,8 +206,7 @@ def check(build, sdk, tile, hiz=False):
             for field in ("reflectionProbeCenter", "reflectionProbeExtent", "footCenters"):
                 if f'"{field}"' not in asm:
                     raise ValueError(f"Missing tile lighting field {field}")
-            if asm.count("OpImageRead ") != 4:
-                raise ValueError("Expected four current-pixel loads")
+            check_tile_lighting(asm, early=early_tile_inputs, compare=shadow_compare)
         elif "OpCapability InputAttachment" in asm:
             raise ValueError(f"{module}: local input leaked into standalone module")
         if module == "shader.gbuffer":

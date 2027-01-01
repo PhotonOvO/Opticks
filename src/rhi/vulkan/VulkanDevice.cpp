@@ -1185,6 +1185,18 @@ namespace demo::rhi::vulkan
                 throw std::runtime_error(std::string("Android Vulkan missing ")+name);
             pushUnique(m_enabledDeviceExtensions,name);
         }
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+        // Android uses a Vulkan 1.1 instance. Ask for the 64-bit format
+        // features explicitly before using DrefGather on the D32 CSM array.
+        ensure(extensionAvailable(VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, m_availableDeviceExtensions),
+               "ShadowGatherCompare requires VK_KHR_format_feature_flags2");
+        pushUnique(m_enabledDeviceExtensions, VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME);
+        VkFormatProperties3 shadowFeatures{.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
+        VkFormatProperties2 shadowProps{.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &shadowFeatures};
+        vkGetPhysicalDeviceFormatProperties2(m_physicalDevice, VK_FORMAT_D32_SFLOAT, &shadowProps);
+        ensure((shadowFeatures.optimalTilingFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT) != 0,
+               "ShadowGatherCompare requires D32 comparison sampling");
+#endif
         const bool drawCount=extensionAvailable(VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME,m_availableDeviceExtensions);
         if(drawCount) pushUnique(m_enabledDeviceExtensions,VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME);
 #ifdef MGIP_ROTATED_PRESENT

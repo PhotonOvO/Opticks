@@ -5,13 +5,33 @@ import unittest
 from pathlib import Path
 
 from check_m60_spirv import (check_gbuffer_draws, check_index_ranges, check_mdi_textures,
-                             check_precision, check_tile_varyings)
+                             check_precision, check_tile_lighting, check_tile_varyings)
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_lighting_gather_type_and_attachment_order(self):
+        load = "OpImageRead %type %image %coord\n"
+        branch = "OpBranchConditional %sky %yes %no\n"
+        prefix = ('OpEntryPoint Fragment %hdr "fragmentHdrMain"\n'
+                  '%hdr = OpFunction %void None %type\n')
+        for early in (True, False):
+            inputs = load * 4 + branch if early else load + branch + load * 3
+            for compare in (True, False):
+                op = "OpImageDrefGather " if compare else "OpImageGather "
+                asm = prefix + inputs + (op + "%type\n") * 8 + "OpFunctionEnd\n"
+                check_tile_lighting(asm, early=early, compare=compare)
+                for bad in (asm.replace(load, "", 1), asm.replace(op, "", 1),
+                            asm.replace(branch, ""), asm.replace(op, "OpNop ")):
+                    with self.assertRaises(ValueError):
+                        check_tile_lighting(bad, early=early, compare=compare)
+                with self.assertRaisesRegex(ValueError, "order"):
+                    check_tile_lighting(asm, early=not early, compare=compare)
+                with self.assertRaisesRegex(ValueError, "gathers"):
+                    check_tile_lighting(asm, early=early, compare=not compare)
+
     def test_draw_uniform_textures(self):
         asm = ("OpDecorate %base BuiltIn BaseInstance\nOpDecorate %p0 NonUniform\n"
                "%vertexMdiMain = OpFunction %void None %type\n"

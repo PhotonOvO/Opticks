@@ -125,7 +125,7 @@ namespace demo
 		});
 		// Manual PCF must compare individual depth texels. Filtering depth first and then
 		// comparing is not PCF and makes the result depend on sub-texel sampling phase.
-		m_shadowFeature.shadowPointClampSamplerHandle = m_submission.getRHIDevice().createSampler(rhi::SamplerDesc{
+		rhi::SamplerDesc shadowSampler{
 			.magFilter = rhi::Filter::nearest,
 			.minFilter = rhi::Filter::nearest,
 			.mipmapMode = rhi::MipmapMode::nearest,
@@ -135,7 +135,15 @@ namespace demo
 			.minLod = 0.0f,
 			.maxLod = 0.0f,
 			.debugName = "Renderer.shadowPointClampSampler",
-		});
+		};
+		m_shadowFeature.shadowPointClampSamplerHandle = m_submission.getRHIDevice().createSampler(shadowSampler);
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+		// Depth history, velocity and the shared tables still need ordinary reads.
+		shadowSampler.compareEnable = true;
+		shadowSampler.compareOp = rhi::CompareOp::greaterOrEqual;
+		shadowSampler.debugName = "Renderer.shadowComparisonSampler";
+		m_shadowFeature.shadowComparisonSampler = m_submission.getRHIDevice().createSampler(shadowSampler);
+#endif
 		// IBL samplers are created later in initIBLResources(); their handles are registered
 		// lazily on first use in updateLightingArgumentTable.
 
@@ -487,6 +495,11 @@ namespace demo
 		{
 			m_submission.getRHIDevice().destroySampler(m_shadowFeature.shadowPointClampSamplerHandle);
 		}
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+		if (!m_shadowFeature.shadowComparisonSampler.isNull())
+			m_submission.getRHIDevice().destroySampler(m_shadowFeature.shadowComparisonSampler);
+		m_shadowFeature.shadowComparisonSampler = {};
+#endif
 		m_lightingFeature.lightingInputBufferHandles.clear();
 		m_lightingFeature.lightingSceneArgumentTables.clear();
 		m_lightingFeature.lightingInputArgumentTables.clear();
@@ -786,6 +799,10 @@ namespace demo
 			std::vector<rhi::ArgumentWrite> lightWrites = writes;
 			for (rhi::ArgumentWrite& write : lightWrites)
 			{
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+				if (write.binding == shaderio::LBindShadowMap)
+					write.sampler = m_shadowFeature.shadowComparisonSampler;
+#endif
 				if (write.binding == static_cast<uint32_t>(shaderio::LBindTextures)
 					&& isRenderTargetSlot(write.arrayElement))
 				{

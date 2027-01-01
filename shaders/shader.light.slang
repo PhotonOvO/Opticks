@@ -54,7 +54,11 @@ SamplerCube iblPrefilteredMap;
 Sampler2D iblBrdfLut;
 #endif
 [[vk::binding(LBindShadowMap, LSetTextures)]]
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+Sampler2DArrayShadow shadowMap;
+#else
 Sampler2DArray shadowMap;
+#endif
 // Cube maps for split-sum IBL
 [[vk::binding(2, 0)]]
 StructuredBuffer<LightData> pointLightBuffer;
@@ -387,16 +391,29 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
 #ifdef MGIP_TILE_DEFERRED
     // 2x2 bilinear-filtered 3x3 GatherRed footprint (4 gathers = 16 taps, smooth penumbra).
     const float2 origin = (baseTexel + 1.0) * texelSize;
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+    // Keep the 4x4 footprint and PCF weights. Reverse-Z compares the FP32
+    // reference against each texel before conversion to the filter precision.
+    float4 g00 = shadowMap.GatherCmp(float3(origin + float2(-texelSize, -texelSize), cascadeIdx), receiverDepth);
+    float4 g10 = shadowMap.GatherCmp(float3(origin + float2( texelSize, -texelSize), cascadeIdx), receiverDepth);
+    float4 g01 = shadowMap.GatherCmp(float3(origin + float2(-texelSize,  texelSize), cascadeIdx), receiverDepth);
+    float4 g11 = shadowMap.GatherCmp(float3(origin + float2( texelSize,  texelSize), cascadeIdx), receiverDepth);
+#else
     float4 g00 = shadowMap.GatherRed(float3(origin + float2(-texelSize, -texelSize), cascadeIdx));
     float4 g10 = shadowMap.GatherRed(float3(origin + float2( texelSize, -texelSize), cascadeIdx));
     float4 g01 = shadowMap.GatherRed(float3(origin + float2(-texelSize,  texelSize), cascadeIdx));
     float4 g11 = shadowMap.GatherRed(float3(origin + float2( texelSize,  texelSize), cascadeIdx));
+#endif
 #ifdef MGIP_MOBILE_FP16
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+    half4 v00 = half4(g00), v10 = half4(g10), v01 = half4(g01), v11 = half4(g11);
+#else
     // Depth samples, receiver bias, comparisons and UVs remain FP32.
     half4 v00 = half4(receiverDepth >= g00);
     half4 v10 = half4(receiverDepth >= g10);
     half4 v01 = half4(receiverDepth >= g01);
     half4 v11 = half4(receiverDepth >= g11);
+#endif
     if (lighting.light.iblDebugInfo.z > .5)
     {
         half x = half(fracUv.x), y = half(fracUv.y);
@@ -411,10 +428,14 @@ float sampleCSMShadowCascade(int cascadeIdx, float4 projection)
     }
     return float(dot(v00 + v10 + v01 + v11, half4(1.0))) * (1.0 / 16.0);
 #else
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+    float4 v00 = g00, v10 = g10, v01 = g01, v11 = g11;
+#else
     float4 v00 = float4(receiverDepth >= g00);
     float4 v10 = float4(receiverDepth >= g10);
     float4 v01 = float4(receiverDepth >= g01);
     float4 v11 = float4(receiverDepth >= g11);
+#endif
     if (lighting.light.iblDebugInfo.z > .5)
     {
         // Bilinear 3x3 PCF. Gather lanes are BL, BR, TR, TL. Account for
@@ -1517,11 +1538,17 @@ float4 fragmentHdrMain(VSOutput input) : SV_Target
 {
 #ifdef MGIP_TILE_DEFERRED
     float depthSample=tileDepth.SubpassLoad().r;
+#ifndef MGIP_EARLY_TILE_INPUTS
     if (depthSample <= 0.0001)
         return float4(evaluateEnvironmentBackground(input.uv), 1.0);
+#endif
     float4 baseColorSample=tileBase.SubpassLoad();
     float4 packedSample=tileMaterial.SubpassLoad();
     float4 emissiveSample=tileEmissive.SubpassLoad();
+#ifdef MGIP_EARLY_TILE_INPUTS
+    if (depthSample <= 0.0001)
+        return float4(evaluateEnvironmentBackground(input.uv), 1.0);
+#endif
 #else
     float4 baseColorSample = getBindlessTexture(kGBufferBaseColorIndex).Sample(input.uv);
     float4 packedSample    = getBindlessTexture(kGBufferPackedNormalMaterialIndex).Sample(input.uv);

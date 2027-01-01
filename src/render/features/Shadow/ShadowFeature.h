@@ -54,6 +54,9 @@ namespace demo
 		rhi::BufferHandle shadowPackedVertexBufferRHI{};
 		rhi::BufferHandle shadowPackedIndexBufferRHI{};
 		rhi::SamplerHandle shadowPointClampSamplerHandle{};
+#ifdef MGIP_SHADOW_GATHER_COMPARE
+		rhi::SamplerHandle shadowComparisonSampler{};
+#endif
 		uint32_t shadowAtlasTileSize{512u};
 		uint32_t shadowAtlasAllocatedTiles{0};
 		uint64_t shadowContentVersion{1};

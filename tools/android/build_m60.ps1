@@ -26,7 +26,9 @@ param(
   [ValidateSet("Bistro","Sponza")] [string]$SceneName="Bistro",
   [int]$Jobs=10,
   [switch]$FoldConstantGloss,
-  [switch]$AlphaUniformBase
+  [switch]$AlphaUniformBase,
+  [switch]$EarlyTileInputs,
+  [switch]$ShadowGatherCompare
 )
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot\..\..").Path
@@ -49,6 +51,8 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_TILE_DEFERRED=$($Profile.StartsWith('tile'))",
   "-DMGIP_DRAW_UNIFORM_TEXTURES=$($DrawUniformTextures.IsPresent)",
   "-DMGIP_ALPHA_UNIFORM_BASE=$($AlphaUniformBase.IsPresent)",
+  "-DMGIP_EARLY_TILE_INPUTS=$($EarlyTileInputs.IsPresent)",
+  "-DMGIP_SHADOW_GATHER_COMPARE=$($ShadowGatherCompare.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
   "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",
   "-DMGIP_DEPTH_PYRAMID=$($Profile -notin 'frustum','none','tile','tilelod')")
@@ -182,6 +186,8 @@ try {
   Invoke-CheckedTool "$tools/zipalign.exe" @('-f','4','base.apk','aligned.apk')
   $suffix=if ($ValidationLayer) { '-validation' } else { '' }
   if ($FoldConstantGloss) { $suffix="-FoldGloss$suffix" }
+  if ($EarlyTileInputs) { $suffix="-EarlyTile$suffix" }
+  if ($ShadowGatherCompare) { $suffix="-ShadowCmp$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }

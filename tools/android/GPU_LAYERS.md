@@ -190,6 +190,16 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 `check_m60_spirv.py` 分别验证混合精度和全精度模块中的 BaseInstance 读取及三个片元入口的纹理访问。实机对照时检查 Opaque 和 Alpha 的采样指令、管线统计、关闭采集的整帧 P95 和固定镜头截图。保留独立绘制入口的非一致索引。
 
+## Android TileDeferred 光照对照
+
+在同一套资产和驱动上分别构建默认、提前读取、硬件深度比较、两项一起开启四个版本。两项均默认关闭，只用于 Android tile 管线。传给 `build_m60.ps1` 的开关为 `-EarlyTileInputs` 和 `-ShadowGatherCompare`，对应 CMake 布尔项 `MGIP_EARLY_TILE_INPUTS` 和 `MGIP_SHADOW_GATHER_COMPARE`。
+
+- 提前读取会在判断天空像素前读完四个输入附件，背景输出保持原有分支。天空占比较高时要留意额外读取的成本。
+- 硬件比较将 CSM 的四条 `GatherRed` 改为 `GatherCmp`，每条返回四个独立的深度比较结果。保持原来的 4×4 采样位置、反向深度大于等于比较、偏置和 PCF 权重。只有光照输入表的阴影绑定使用专用比较采样器。深度历史和运动矢量仍用普通点采样器。
+- 硬件比较构建启动时要求设备报告 `VK_KHR_format_feature_flags2` 和 D32 最优平铺深度比较支持。缺少对应能力时使用默认包。两种精度都由 `check_m60_spirv.py` 校验输入附件、背景分支位置和深度采样指令。
+
+诊断时用匹配的 ISA 索引执行下文的 `tile_route.py --programs`，记录光照窗口、同期 Opaque 和可确认的切出。独立 APK 的整帧 GPU P95、P99、超预算帧和实际呈现间隔仍需在关闭跟踪时另测。
+
 ## 逐绘制切出时间
 
 带切换时间戳的 Turnip 采集中，`analyze_switches` 在传入同轮 `frame_log` 且四组绘制起止齐全时输出 `draw_windows`。它按当前 M60 SYSMEM 顺序拆分 Opaque、Alpha、草地合成、光照、三段过渡和尾部。最慢 5% 按整帧 GPU 时间选择。每段都记录总时间、观察到的切出交集与剩余时间。跨边界的切出只计各段交集。剩余时间可能包含尚未观察到的等待。修改绘制顺序时应同步更新映射。
