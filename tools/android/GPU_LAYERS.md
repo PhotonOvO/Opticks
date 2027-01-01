@@ -1,0 +1,55 @@
+# Android GPU 分层采集
+
+这套工具面向 MobileRenderer 的 Bistro 短测。每个镜头分三次启动，避免将导出开销和逐绘制查询记入验收用的整帧分布。普通启动无需打开这些选项。
+
+| 层级 | 来源 | 结果和限制 |
+| --- | --- | --- |
+| L1 | `VK_KHR_pipeline_executable_properties`、可选的 `VK_EXT_pipeline_creation_feedback` | `isa/raw/index.tsv` 记录绑定关系、创建反馈、可执行程序和统计。附带 SPIR-V、NIR、IR3 汇编。SS/SY 是静态依赖估算，Wave 是编译器计算的上限。 |
+| L2 | `VK_QUERY_TYPE_PIPELINE_STATISTICS` | 记录 IA 顶点、IA 图元、VS、裁剪输入输出、FS 和 CS 调用。TileDeferred 拆分草地计算、不透明 MDI、镂空 MDI、草地合成、光照。其他 Pass 独立统计。 |
+| L3 | KGSL 公开 ioctl 和 Mesa u_trace | 探测原始计数器可读性，独立记录驱动的绘制、调度、分块模式和 LRZ 状态。权限不足时保留错误，不计算硬件利用率。 |
+| L4 | GPU Timestamp 和 `VK_GOOGLE_display_timing` | 独立计时轮记录 GPU 跨度、每个 Pass 的时长和呈现间隔。按整帧 P95 筛选慢帧，再用相同帧号取各 Pass 的分布。 |
+
+## 真机短测
+
+采集器使用 Python 3.12 以上、adb、安卓主用户、已有的 Opticks GPU Test 独立调试包 `com.opticks.turnip` 和驱动启动器 `dev.opticks.gpulauncher`。在启动器选好 Turnip 后回到桌面。固定原生 1280×720、SGSR2、60 m 软件草地、开启抖动、关闭自适应缩放和角色动画。采集期间临时切到 60 Hz，正常退出或异常退出都会尝试恢复原设置。USB 断开或强制终止脚本后需核对设备状态。使用新的输出目录。
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/pose0 --pose 0 --frames 720 --period 10 --kgsl $out/kgsl.json
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/pose117 --pose 117 --frames 720 --period 10 --kgsl $out/kgsl.json
+python tools/android/report_gpu_layers.py $out/pose0/layers.json $out/pose117/layers.json --out $out/index.html
+```
+
+未运行下面的探测时省略 `--kgsl`。每个镜头保存独立的 ISA、detail 和 timing 目录及 `layers.json`、`index.html`。两次运行之间只匹配相同镜头下的分布。Turnip 事件中的着色器标识与 IR3 汇编头的 BLAKE3 匹配。同一二进制可对应多个 pipeline，工具保留所有候选。仅把六附件主渲染过程识别为当前 TileDeferred 布局，改变附件数后应更新识别规则。
+
+## 在其他构建中使用
+
+- 主线的 `MGIP_FRAME_TRACE` Android 构建包含 L1 和 L4，`MGIP_TILE_DEFERRED` 同时启用 L2 入口。主线使用自身 Vulkan 加载路径。独立测试包另有启动器桥接。编译主线不会自动打包 Turnip。
+- 在可调试应用的私有目录 `files/isa-mode` 写入 `capture` 或 `timing` 后冷启动。前者在扩展可用时导出，后者仅记录时间和创建反馈。对应的 TAAU 模式为 `taau` 和 `taau-timing`。导出位置为 `files/isa-<pid>/`，采集结束删除 mode 文件。
+- `debug.mgip.stats` 为 1 到 600 的采样周期。默认 0 使用原来的低频片元统计。完整统计按帧槽分配，在对应提交完成后非阻塞读取。不可用的行不计入分布，未执行的 Pass 无样本。配置与生效情况写入 `pipeline_statistics` 行。
+- 驱动追踪轮使用 `debug.mesa.gpu.traces=print`、`debug.mesa.tu.gpu.tracepoint=+draw` 及私有文件路径 `debug.mesa.gpu.tracefile`。按成对 GPU 时间戳求差，打印顺序可能与时间顺序不同。绘制事件包含顶点处理、光栅、片元等阶段。GMEM 下单次绘制可能按 tile 重复，需检查样本数。
+- 计时轮关闭完整统计和 u_trace，保留原有帧时间戳及低频诊断。排除前 120 帧。P95、P99 采用最近秩，跨缺失 ID 的呈现间隔不计。短测不能替代热稳定性长测。
+
+## KGSL 权限探测
+
+仅用于 Adreno 7xx。使用 Android NDK 和对应 Mesa 的 `src/freedreno/vulkan/msm_kgsl.h`。事件号见 `src/freedreno/registers/adreno/a7xx_perfcntrs.xml`。在 PowerShell 7 中将 `$clang` 指向 NDK 的 clang.exe，`$mesa` 指向 Mesa 源码目录，`$out` 指向已创建的输出目录。
+
+```powershell
+& $clang --target=aarch64-linux-android34 "-I$mesa/src/freedreno/vulkan" -O2 tools/android/probe_kgsl_a7xx.c -o "$out/opticks-kgsl"
+adb -s $serial push "$out/opticks-kgsl" /data/local/tmp/opticks-kgsl
+try {
+    adb -s $serial shell 'chmod 755 /data/local/tmp/opticks-kgsl && /data/local/tmp/opticks-kgsl' | Set-Content "$out/kgsl.json" -Encoding utf8
+} finally {
+    adb -s $serial shell rm -f /data/local/tmp/opticks-kgsl
+}
+```
+
+探测器先枚举 SP 槽位并申请一个计数器。读取失败就释放资源并记录失败阶段和 errno。若允许读取，则对 SP、TP、UCHE 采集约 100 ms 的**全设备**增量。独立探测不能归因到单帧或某次绘制。Android KGSL 上的权限和 Linux DRM 后端不同，不能以枚举成功推断可读。
+
+## 离线复算
+
+```powershell
+python tools/android/gpu_layers.py --index $run/isa/raw/index.tsv --log $run/detail/frame.log --trace $run/detail/trace.txt --timing $run/timing/frame.log --warmup 120 --frames 720 --out $run/recomputed.json
+python -m unittest discover -s tools/android -p test_gpu_layers.py
+```
+
+[Vulkan 查询规范](https://docs.vulkan.org/spec/latest/chapters/queries.html)说明了流水线统计和查询可用性的语义。对比时同时保留驱动版本、运行配置、场景、着色器哈希与实际样本数。

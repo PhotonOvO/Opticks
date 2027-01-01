@@ -1,0 +1,156 @@
+"""Three short, separate runs of Opticks GPU Test on a connected Android tablet."""
+import argparse
+import contextlib
+import json
+import re
+import shlex
+import subprocess
+import tarfile
+import time
+import uuid
+from pathlib import Path
+
+import gpu_layers
+import report_gpu_layers
+
+PACKAGE = "com.opticks.turnip"
+LAUNCHER = "dev.opticks.gpulauncher"
+
+
+class Device:
+    def __init__(self, serial):
+        self.adb = ["adb", "-s", serial]
+
+    def shell(self, command):
+        return subprocess.check_output(self.adb + ["shell", "-T", command],
+                                       timeout=35).decode(errors="replace").strip()
+
+    def focus(self):
+        return self.shell("dumpsys window | grep 'mCurrentFocus='")
+
+    def pull_private(self, name, path):
+        with path.open("wb") as out:
+            subprocess.run(self.adb + ["exec-out", "run-as", PACKAGE, *name],
+                           check=True, timeout=90, stdout=out)
+
+    @contextlib.contextmanager
+    def settings(self, properties):
+        old = self.shell("settings get system peak_refresh_rate")
+        if old != "null" and not re.fullmatch(r"[0-9.]+", old):
+            raise ValueError("Unexpected refresh rate")
+        with contextlib.ExitStack() as stack:
+            stack.callback(self.shell, "settings delete system peak_refresh_rate" if old == "null"
+                           else "settings put system peak_refresh_rate " + old)
+            self.shell("settings put system peak_refresh_rate 60")
+            for key, value in properties.items():
+                name = "debug." + key
+                saved = self.shell("getprop " + name)
+                if saved == value:
+                    continue
+                stack.callback(self.shell, f"setprop {name} {shlex.quote(saved)}")
+                self.shell(f"setprop {name} {shlex.quote(value)}")
+                if self.shell("getprop " + name) != value:
+                    raise RuntimeError(f"Cannot set {name}")
+            yield
+
+    def run(self, dest, kind, pose, end, period):
+        focus = self.focus()
+        if PACKAGE in focus or not re.search(r"(?:com\.miui\.home|launcher|gpulauncher)", focus, re.I):
+            raise RuntimeError("Return to the home screen before capturing")
+        if self.shell(f"run-as {PACKAGE} sh -c 'test ! -e files/isa-mode && echo ready'") != "ready":
+            raise RuntimeError("Test package is not ready")
+        if self.shell("getprop debug.mesa.tu.debug") or self.shell("getprop debug.mesa.tu.autotune.flags"):
+            raise RuntimeError("Turnip debug overrides are active")
+        dest.mkdir()
+        trace_file = f"/data/user/0/{PACKAGE}/files/tu-{uuid.uuid4().hex[:12]}.txt"
+        detail = kind == "detail"
+        properties = {"mgip.stats": str(period if detail else 0), "mgip.pose": str(pose),
+                      "mgip.pose_scale": "100", "mgip.grass": "1", "mgip.adaptive": "0",
+                      "mgip.jitter": "1", "mgip.animate": "0", "mgip.lighting_replay": "0",
+                      "mesa.gpu.traces": "print" if detail else "",
+                      "mesa.gpu.tracefile": trace_file if detail else "",
+                      "mesa.tu.gpu.tracepoint": "+draw" if detail else ""}
+        mode = "capture" if kind == "isa" else "timing"
+        with self.settings(properties):
+            self.shell(f"am start -W -n {LAUNCHER}/.Home")
+            time.sleep(.7)
+            if LAUNCHER not in self.focus():
+                raise RuntimeError("Launcher unavailable")
+            self.shell("am force-stop " + PACKAGE)
+            try:
+                self.shell(f"run-as {PACKAGE} sh -c 'mkdir -p files && echo {mode} > files/isa-mode'")
+                self.shell(f"am start -W -n {PACKAGE}/android.app.NativeActivity")
+                pid = self.shell("pidof " + PACKAGE)
+                if not pid.isdigit():
+                    raise RuntimeError("Missing app process")
+                print(kind, pose, pid, flush=True)
+                remote = f"/sdcard/Android/data/{PACKAGE}/files/frame-{pid}.log"
+                deadline = time.monotonic() + end/25 + 45
+                while time.monotonic() < deadline:
+                    time.sleep(1.2)
+                    if PACKAGE not in self.focus():
+                        raise RuntimeError("App left foreground")
+                    tail = self.shell(f"tail -n 1500 {remote} 2>/dev/null || true")
+                    ids = re.findall(r"frame_id=(\d+) gpu_span_ms=", tail)
+                    if ids and int(ids[-1]) > end + 10:
+                        break
+                else:
+                    raise TimeoutError("Missing frame data")
+                log = self.shell(f"logcat -d --pid={pid} -s MGIP:I GpuChoice:I OpticksISA:I")
+                (dest / "log.txt").write_text(log, encoding="utf-8")
+                required = ["Driver selection PASS Mesa Turnip", "adaptive=0", "resolve=sgsr2",
+                            "grass_range=60.0", "raster=software", f"fixed_time={pose}.0",
+                            f"driver=18 capture={int(kind == 'isa')}"]
+                dims = set(re.findall(r"render=(\d+x\d+) viewport=(\d+x\d+)", log))
+                if dims != {("1280x720", "1280x720")} or not all(x in log for x in required):
+                    raise RuntimeError(f"Unexpected configuration, inspect {dest / 'log.txt'}")
+                subprocess.run(self.adb + ["pull", remote, str(dest / "frame.log")], check=True, timeout=60)
+            finally:
+                self.shell("am force-stop " + PACKAGE)
+                self.shell(f"run-as {PACKAGE} rm -f files/isa-mode")
+                if LAUNCHER in self.focus():
+                    self.shell("input keyevent HOME")
+        if detail:
+            self.pull_private(["cat", trace_file], dest / "trace.txt")
+            if b"start_cmd_buffer" not in (dest / "trace.txt").read_bytes()[:4096]:
+                raise RuntimeError("No Turnip u_trace data")
+            self.shell(f"run-as {PACKAGE} rm -f {trace_file}")
+        if kind == "isa":
+            archive = dest / "isa.tar"
+            self.pull_private(["tar", "-C", f"files/isa-{pid}", "-cf", "-", "."], archive)
+            with tarfile.open(archive) as tar:
+                tar.extractall(dest / "raw", filter="data")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
+    parser.add_argument("--frames", type=int, default=480)
+    parser.add_argument("--period", type=int, default=10)
+    parser.add_argument("--kgsl", type=Path)
+    args = parser.parse_args()
+    if not 180 <= args.frames <= 3600 or not 1 <= args.period <= min(args.frames, 600):
+        parser.error("Choose 180–3600 measured frames and a sample period of 1–600 within the run")
+    d = Device(args.serial)
+    if d.shell("am get-current-user") != "0":
+        parser.error("This test harness targets Android user 0")
+    args.out.mkdir(parents=True)
+    for kind in ("isa", "detail", "timing"):
+        d.run(args.out / kind, kind, args.pose, 300 if kind == "isa" else args.frames+120, args.period)
+    report = gpu_layers.analyze(args.out / "isa/raw/index.tsv", args.out / "detail/frame.log",
+                                args.out / "detail/trace.txt", args.out / "timing/frame.log",
+                                args.kgsl, 120, args.frames)
+    report["pose"] = args.pose
+    (args.out / "layers.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (args.out / "index.html").write_text(report_gpu_layers.render([report]), encoding="utf-8")
+    print("GPU", report["L4"]["gpu_ms"])
+    if (not report["L1"]["executables"] or report["L1"]["errors"] or
+            not report["L2"]["scopes"] or report["L2"]["read_errors"] or
+            report["L3"]["turnip"]["missing"] or report["L4"]["missing_intervals"]):
+        raise RuntimeError("Incomplete capture. Inspect layers.json and the per-run logs.")
+
+
+if __name__ == "__main__":
+    main()
