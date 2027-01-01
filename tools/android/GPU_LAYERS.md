@@ -134,6 +134,24 @@ python tools/android/opaque_probe.py --serial $serial --out $out/work --pose 0 -
 python tools/android/opaque_probe.py --serial $serial --out $out/switch --pose 0 --frames 1080 --kind switch --modes 35
 ```
 
+### 实时 GPU Counter 和 Opaque 时间对齐
+
+使用本机 Qualcomm Profiler Interface Library Android Realtime SDK 和 ARM64 NDK 编译独立采样器。SDK 的头文件、库及采样器二进制均不提交。测试包需要带有 `P1clock` 提交时钟、`p0Away/p0Back/p0Now` 快照的 Turnip 驱动和四次绘制的 SYSMEM 路径。先运行上面的 workload 命令取得对应管线的 `raw/index.tsv`。回到桌面后执行以下命令，`$sdk` 指向包含 include 和 bin 的 SDK 根目录。
+
+```powershell
+$cc = "$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android30-clang.cmd"
+& $cc -std=c11 -O2 -Wall -Wextra -Werror -I "$sdk/include" tools/android/sample_qprofiler.c -L "$sdk/bin/arm64-v8a" -lQProfilerInterface -o "$out/sample_qprofiler"
+python tools/android/capture_qp.py --serial $serial --out $out/qp --sampler "$out/sample_qprofiler" --sdk "$sdk" --sweep 35 --pose 0 --us 1000 --count 9800
+python tools/android/qp_timeline.py "$out/qp" --isa "$out/work/00_35/raw/index.tsv" --sweep 35
+python tools/android/qp_timeline.py "$out/qp" --isa "$out/work/00_35/raw/index.tsv" --sweep 35 --mhz 815 --tolerance 3
+```
+
+* 仅在独立诊断轮使用。采样器从 adb shell 启动，在设备上的临时目录中运行，结束后删除该目录中的程序和库。设备不支持高频读取时请检查 `qp.log` 和 `messages.txt`。可用多个 `--metric` 指定较小的兼容集合，频率默认保留。50 ms 的低频采样一般无法完整落入一次绘制。
+* `qp.csv` 首行为列名，第一次读数仅用于确定起点。每次调用的前后各读一次 CLOCK_BOOTTIME，以前一次调用前至当前调用后作为保守区间。实际周期包含调用开销。工具只在同一时钟段内按 19.2 MHz 计时，逐帧核对提交和退休边界，匹配不可唯一确定时停止。缺少提交锚点或时钟快照偏差过大的帧单独标记并排除。
+* `qp_frames.csv` 记录命令和 Opaque 的计时、已观测到的切出、程序哈希和读数数量。`qp_samples.csv` 只保留完整落在命令内且不与已知切出重叠的样本，`opaque=1` 还要求包含前后保护余量的区间完全位于第一次 Opaque 绘制内。默认余量是映射误差加 30 微秒。驱动必须与 `--isa` 的程序匹配。
+* `qp_info.json` 汇总排除原因、时钟误差及模式统计。按每帧内部中位数汇总，剔除整个 Opaque 内有已知切出的帧。先看实测频率分布，再按需要设置 `--mhz`。示例的 815 MHz 只代表这台设备的一个观测档位。容差同时限制中位数偏差和帧内读数极差。改变筛选条件重跑仅更新分析文件。
+* 计数器仍是设备级的，API 调用时间不等于物理采样锁存时刻。精确的跨进程抢占归因、着色器独占时间和频率上限都不能由这些读数直接推出。短绘制可能没有内部样本，不能按零处理。性能验收仍需关闭探针、硬件采样和驱动跟踪。
+
 ### 间接绘制与几何量对照
 
 Android Tile Deferred 构建提供两个独立的实验开关，均默认关闭。先测默认包，再分别只开一个，最后测组合。切换后重新配置、构建并运行 `check_m60_spirv.py`。正式计时保持 `MGIP_OPAQUE_PROBE=OFF`。

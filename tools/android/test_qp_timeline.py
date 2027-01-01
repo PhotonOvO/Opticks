@@ -1,0 +1,107 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from capture_qp import capture
+from qp_timeline import FREQ, align, clock_window, identify, read_samples, summarize
+from test_tile_route import sample
+
+
+OFFSET = 9_000_000_000
+
+
+def calibration(i, offset=OFFSET):
+    tick = i * 192_000
+    return f"P1clock {offset + i * 10_000_000} {tick} {tick} {tick + 115_200} 0\n"
+
+
+class TimelineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.log = self.folder / "log.txt"
+        self.trace = self.folder / "trace.txt"
+        self.samples = self.folder / "qp.csv"
+        self.log.write_text(calibration(1, OFFSET - 1_000_000_000) + calibration(1) + calibration(2))
+        self.trace.write_text((sample(1) + sample(2)).replace("fs_sha1=2,", "vs_sha1=a, fs_sha1=2,"))
+        self.entries = {0: dict(entry="vertexMdiMain", digest="a"),
+                        1: dict(entry="fragmentOpaqueMain", digest="2")}
+        (self.folder / "frame.log").write_text("frame_id=1 gpu_span_ms=5.0\nframe_id=2 gpu_span_ms=5.0\n")
+        self.samples.write_text(f"before_ns,after_ns,{FREQ}\n" +
+                                "".join(f"{OFFSET + i * 1000},{OFFSET + i * 1000 + 10000},645\n"
+                                        for i in (9000, 11400, 11550, 11710, 11800, 21400, 21600, 27000)))
+
+    def test_outer_brackets_and_reset(self):
+        frames, rows, info = align(self.folder, self.entries)
+        self.assertEqual(info["offset_ns"], OFFSET)
+        self.assertEqual(sum(info["interval_counts"].values()), 7)
+        self.assertEqual([r["sample"] for r in rows if r["opaque"]], [2, 3, 6])
+        self.assertEqual([f["opaque_samples"] for f in frames], [2, 1])
+        self.assertEqual(summarize(frames, rows, 645)[0]["matched"], 2)
+        self.assertEqual(summarize(frames, rows, 710)[0]["matched"], 0)
+        rows[0][FREQ] = 641
+        self.assertEqual(summarize(frames, rows, 645)[0]["matched"], 1)
+        self.assertEqual(summarize(frames, rows)[0]["matched"], 2)
+
+    def test_switch_not_prorated(self):
+        self.trace.write_text((sample(1, switch=(220608, 222720)) + sample(2)).replace(
+            "fs_sha1=2,", "vs_sha1=a, fs_sha1=2,"))
+        frames, rows, info = align(self.folder, self.entries)
+        self.assertAlmostEqual(frames[0]["opaque_switch_ms"], .11)
+        self.assertEqual(info["interval_counts"]["switched"], 2)
+        self.assertEqual(summarize(frames, rows)[0]["matched"], 1)
+
+    def test_bad_snapshot_excludes_whole_frame(self):
+        self.trace.write_text(self.trace.read_text().replace("p0Now=284160", "p0Now=0"))
+        frames, rows, info = align(self.folder, self.entries)
+        self.assertEqual(info["snapshot_rejected_frames"], [1])
+        self.assertEqual([f["frame"] for f in frames], [2])
+        self.assertTrue(all(r["frame"] == 2 for r in rows))
+
+    def test_calibration_gaps_do_not_shift_ordinals(self):
+        windows = [(0, 1000), (4000, 5000)]
+        self.assertEqual(identify([(1, 999), (2000, 3000), (4001, 4999)], windows),
+                         (0, 3, {0, 2}, 1))
+        with self.assertRaisesRegex(ValueError, "unique"):
+            identify(windows * 2, windows)
+        with self.assertRaisesRegex(ValueError, "unique"):
+            identify([(1, 999), (4000, 5001)], windows)
+        with self.assertRaisesRegex(ValueError, "clock epoch"):
+            clock_window(calibration(1) + calibration(2, OFFSET + 500000), read_samples(self.samples))
+
+    def test_reject_unknown_or_ambiguous_program_and_wrong_sweep(self):
+        with self.assertRaisesRegex(ValueError, "mode"):
+            align(self.folder, self.entries, 35)
+        self.entries[2] = dict(digest="2", entry="grassSurface")
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            align(self.folder, self.entries)
+
+    def test_reject_invalid_reads(self):
+        header = f"before_ns,after_ns,{FREQ}"
+        for text in (f"{header}\n1,2,4\n2,3,4", f"{header}\n1,2,nan\n3,4,2",
+                     f"{header}\n2,1,3\n3,4,1", f"{header}\n1,2,3\n3,4,",
+                     f"{header},{FREQ}\n1,2,3,3\n3,4,2,2", f"{header}\n1,2,3"):
+            self.samples.write_text(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                read_samples(self.samples)
+
+    def test_sampler_cleanup_after_failure(self):
+        sdk_lib = self.folder / "bin/arm64-v8a/libQProfilerInterface.so"
+        sdk_lib.parent.mkdir(parents=True)
+        sdk_lib.touch()
+        sampler = self.folder / "sample_qprofiler"
+        sampler.touch()
+        device = MagicMock(adb=["adb"])
+        device.shell.side_effect = ["0", "home/.Launcher", "", "", ""]
+        device.focus.return_value = "example home/.Launcher}"
+        device.run.side_effect = lambda *args, **kw: kw["on_warmup"]()
+        with patch("capture_qp.subprocess.run"), patch("capture_qp.record", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                capture(device, self.folder / "out", sampler, self.folder, 0, 1000, 1000)
+        commands = [c.args[0] for c in device.shell.call_args_list]
+        self.assertEqual(len(commands), 5)
+        remote = commands[2].split()[1]
+        self.assertTrue(remote.startswith("/data/local/tmp/opticks-qp-"))
+        self.assertEqual(commands[-1], f"rm -f {remote}/sample_qprofiler {remote}/{sdk_lib.name} && rmdir {remote}")

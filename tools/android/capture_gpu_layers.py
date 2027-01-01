@@ -54,7 +54,7 @@ class Device:
                     raise RuntimeError(f"Cannot set {name}")
             yield
 
-    def run(self, dest, kind, pose, end, period, sdpcli_dir=None):
+    def run(self, dest, kind, pose, end, period, sdpcli_dir=None, *, on_warmup=None):
         focus = self.focus()
         if PACKAGE in focus or not re.search(r"(?:com\.miui\.home|launcher|gpulauncher)", focus, re.I):
             raise RuntimeError("Return to the home screen before capturing")
@@ -95,6 +95,14 @@ class Device:
                         raise RuntimeError("App left foreground")
                     tail = self.shell(f"tail -n 1500 {remote} 2>/dev/null || true")
                     ids = re.findall(r"frame_id=(\d+) gpu_span_ms=", tail)
+                    if on_warmup and ids and int(ids[-1]) > 168:
+                        started = time.monotonic()
+                        on_warmup()
+                        deadline += time.monotonic() - started
+                        on_warmup = None
+                        if PACKAGE not in self.focus() or self.shell("pidof " + PACKAGE) != pid:
+                            raise RuntimeError("Target changed during sampling")
+                        continue
                     if pose == -1 and ids and not startup:
                         # Retain startup configuration before logcat rolls over.
                         startup = self.shell(log_command)
