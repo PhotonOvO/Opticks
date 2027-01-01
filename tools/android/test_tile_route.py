@@ -30,6 +30,36 @@ def sample(ordinal, switch=(0, 0), order=(2, 3, 4, 5)):
 
 
 class TileRouteTest(unittest.TestCase):
+    def test_executed_variants_track_reordered_draws_and_shared_shaders(self):
+        self.programs[6] = dict(entry="fragmentHdrMain", digest="6")
+        self.programs[7] = dict(self.programs[6])
+        self.trace.write_text(sample(0) + sample(1, order=(4, 2, 3, 6)))
+        rows, stats = analyze(self.trace, self.log, self.programs, 0, 2, programs=True, gaps=True)
+        self.assertEqual([r["lighting_digest"] for r in rows], ["5", "6"])
+        self.assertEqual([r["opaque_digest"] for r in rows], ["2", "2"])
+        self.assertEqual([r["grassClear_digest"] for r in rows], ["0", "0"])
+        variants = stats["programs"]["lighting"]
+        self.assertEqual(variants["6"]["executables"], [6, 7])
+        self.assertEqual(variants["6"]["lighting_ms"]["n"], 1)
+        self.assertEqual(variants["6"]["gpu_ms"]["p95"], 5.5)
+        self.assertEqual(variants["5"]["slow_frames"], 0)
+        self.assertEqual(variants["6"]["slow_frames"], 1)
+
+    def test_program_warmup_and_opt_in(self):
+        self.trace.write_text(sample(0, order=(2, 3, 4, 9)) + sample(1))
+        rows, stats = analyze(self.trace, self.log, self.programs, 1, 1)
+        self.assertNotIn("lighting_digest", rows[0])
+        self.assertNotIn("programs", stats)
+        rows, stats = analyze(self.trace, self.log, self.programs, 1, 1, programs=True)
+        self.assertEqual(rows[0]["lighting_digest"], "5")
+        self.assertEqual(stats["programs"]["lighting"]["5"]["gpu_ms"]["n"], 1)
+
+    def test_ambiguous_digest_does_not_choose_last_entry(self):
+        self.trace.write_text(sample(0))
+        self.programs = {"extra": dict(entry="other", digest="5"), **self.programs}
+        with self.assertRaisesRegex(ValueError, "four matching"):
+            analyze(self.trace, self.log, self.programs, 0, 1, programs=True)
+
     def test_top_level_gaps_exclude_nested_draws_and_command_edges(self):
         # The GPU is switched out from .85 to 1.15 ms across two gaps.
         self.trace.write_text(sample(0, (16320, 22080)) + sample(1))

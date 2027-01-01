@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 
 import gpu_layers
@@ -13,6 +14,7 @@ from opaque_probe import (command_breakdown, extract, frame_switches,
 
 COMPUTE = ("grassClear", "grassBlades")
 FRAGMENT = ("fragmentOpaqueMain", "fragmentMdiMain", "grassSurface", "fragmentHdrMain")
+STAGE_NAMES = dict(zip(FRAGMENT, ("opaque", "alpha", "grassSurface", "lighting")))
 GRASS_FIRST = ("grassSurface", "fragmentOpaqueMain", "fragmentMdiMain", "fragmentHdrMain")
 PREFIX = ("grassClear", "to_blades", "grassBlades", "to_pass", "setup")
 SUFFIX = ("to_lighting", "lighting", "tail")
@@ -30,7 +32,12 @@ class TileMarkers:
     """Match the two compute dispatches and four draw programs by executable digest."""
 
     def __init__(self, executables):
-        self.entries = {e["digest"]: e["entry"] for e in executables.values() if e.get("digest")}
+        self.entries = {}
+        for exe in executables.values():
+            digest = exe.get("digest")
+            if digest and self.entries.setdefault(digest, exe["entry"]) != exe["entry"]:
+                # An ambiguous digest cannot identify a pass by itself.
+                self.entries[digest] = None
         self.frames = []
         self.clock_errors = []
         self.reset()
@@ -42,9 +49,13 @@ class TileMarkers:
         self.current = None
         self.in_command = False
 
-    def program(self, args, stage):
+    @staticmethod
+    def digest(args, stage):
         match = re.search(rf"\b{stage}_sha1=([0-9a-f]+),", args)
-        return self.entries.get(match[1]) if match else None
+        return match[1] if match else None
+
+    def program(self, args, stage):
+        return self.entries.get(self.digest(args, stage))
 
     def observe(self, stamp, event, args):
         if event == "start_cmd_buffer":
@@ -53,28 +64,30 @@ class TileMarkers:
         elif event == "end_cmd_buffer":
             self.reset()
         elif event == "start_compute":
-            self.current = (self.program(args, "cs"), stamp)
+            self.current = (self.digest(args, "cs"), stamp)
         elif event == "end_compute":
-            if self.current and self.current[0] in COMPUTE:
+            if self.current and self.entries.get(self.current[0]) in COMPUTE:
                 self.compute.append((*self.current, stamp))
             self.current = None
         elif event == "start_render_pass" and "attachment_count=6," in args:
             self.start = stamp
             self.fragments = []
         elif event == "start_draw" and self.start is not None:
-            self.fragments.append(self.program(args, "fs"))
+            self.fragments.append(self.digest(args, "fs"))
         elif event == "end_render_pass" and self.start is not None:
             clock = re.search(r"p0Away=\d+, p0Back=\d+, p0Now=(\d+)", args)
             # The snapshot must belong to this pass. Other passes can also
             # report the same switch and must not mask an uninstrumented frame.
             ticks = int(clock[1]) if clock else 0
             self.clock_errors.append(abs(ticks * 1_000_000_000 // 19_200_000 - stamp) if ticks else None)
-            order = tuple(self.fragments)
+            order = tuple(self.entries.get(d) for d in self.fragments)
             valid = (self.in_command and order in (FRAGMENT, GRASS_FIRST)
-                     and tuple(item[0] for item in self.compute) == COMPUTE)
+                     and tuple(self.entries[item[0]] for item in self.compute) == COMPUTE)
             if valid:
                 prefix = (*self.compute[0][1:], *self.compute[1][1:], self.start)
-                self.frames.append((prefix, order == GRASS_FIRST))
+                shaders = {self.entries[d]: d for d, _, _ in self.compute}
+                shaders.update({STAGE_NAMES[name]: d for name, d in zip(order, self.fragments)})
+                self.frames.append((prefix, order == GRASS_FIRST, shaders))
             else:
                 self.frames.append(None)
             self.start = None
@@ -173,7 +186,29 @@ class CommandGaps:
                 for label, (n, net, off, slow) in sorted(totals.items())}
 
 
-def analyze(trace, log, executables, warmup, frames, *, gaps=False):
+def program_stats(rows, executables):
+    """Count each draw once, including when several pipelines share its binary."""
+    ids = defaultdict(list)
+    for key, exe in executables.items():
+        if exe.get("digest"):
+            ids[exe["digest"]].append(key)
+    result = {}
+    for stage in (*COMPUTE, *STAGE_NAMES.values()):
+        groups = defaultdict(list)
+        for row in rows:
+            groups[row[stage + "_digest"]].append(row)
+        result[stage] = {}
+        for digest, samples in groups.items():
+            fields = (stage + "_ms", stage + "_switch_ms", "gpu_ms", "tile_ms")
+            result[stage][digest] = {
+                "executables": ids[digest],
+                "slow_frames": sum(r["slow"] for r in samples),
+                **{k: gpu_layers.distribution(r[k] for r in samples) for k in fields},
+            }
+    return result
+
+
+def analyze(trace, log, executables, warmup, frames, *, gaps=False, programs=False):
     if frames <= 0 or warmup < 0:
         raise ValueError("Invalid frame range")
     markers = TileMarkers(executables)
@@ -198,12 +233,14 @@ def analyze(trace, log, executables, warmup, frames, *, gaps=False):
         raise ValueError("Expected two grass dispatches and four matching SYSMEM draws per frame")
 
     rows, intervals, extended = [], [], []
-    for scene, (prefix, grass_first), group, command in zip(*selected, strict=True):
+    for scene, (prefix, grass_first, shaders), group, command in zip(*selected, strict=True):
         _, _, last_draw, ib, end = scene
         if not command[0] <= prefix[0] or not last_draw <= ib <= end <= command[1]:
             raise ValueError("Invalid SYSMEM command bounds")
         bounds = (*prefix, *(stamp for draw in group for stamp in draw), end)
         rows.append(segments(bounds, overlap, grass_first))
+        if programs:
+            rows[-1].update({stage + "_digest": digest for stage, digest in shaders.items()})
         # Expand the timed window back to the start of the grass clear.
         start = prefix[0]
         opaque_start, opaque_end = group[1 if grass_first else 0]
@@ -237,6 +274,8 @@ def analyze(trace, log, executables, warmup, frames, *, gaps=False):
                   grass_first_frames=sum(row["grass_first"] for row in rows))
     if timeline:
         report["command_gaps"] = timeline.summarize(rows, commands[window], window, overlap)
+    if programs:
+        report["programs"] = program_stats(rows, executables)
     report.update(all_frames=stats(rows), slowest_5pct=stats(slow))
     return rows, report
 
@@ -248,6 +287,7 @@ def main():
     parser.add_argument("--serial", help="Capture a fresh route into a new folder on this device")
     parser.add_argument("--frames", default=7200, type=int)
     parser.add_argument("--gaps", action="store_true", help="Include gaps between top-level trace events")
+    parser.add_argument("--programs", action="store_true", help="Group work by executed CS and FS digest")
     args = parser.parse_args()
     if not 1 <= args.frames <= 7200:
         parser.error("Expected 1 to 7200 frames")
@@ -260,7 +300,7 @@ def main():
             parser.error("Capture requires a new destination")
         RouteCapture(args.serial).run(folder, "detail", -1, args.frames + 120, 10)
     rows, report = analyze(folder / "trace.txt", folder / "frame.log", isa["executables"],
-                           120, args.frames, gaps=args.gaps)
+                           120, args.frames, gaps=args.gaps, programs=args.programs)
     with (folder / "tile_frames.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
