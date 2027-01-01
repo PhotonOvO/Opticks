@@ -57,6 +57,17 @@ def compile_stats(index):
     return dict(device=device, executables=executables, errors=errors)
 
 
+WORKLOAD_FIELDS = ("ia_vertices", "ia_primitives", "vs", "clip_in", "clip_out", "fs", "cs")
+
+
+def workload_rows(text):
+    pattern = (r"workload=(\d+) scope=(\S+) ia_vertices=(\d+) ia_primitives=(\d+) "
+               r"vs=(\d+) clip_in=(\d+) clip_out=(\d+) fs=(\d+) cs=(\d+)")
+    for row in re.finditer(pattern, text):
+        fid, scope, *counts = row.groups()
+        yield int(fid), scope, dict(zip(WORKLOAD_FIELDS, map(int, counts), strict=True))
+
+
 def frame_stats(path, warmup, frames):
     text = path.read_text(encoding="utf-8", errors="replace")
     gpu, present, work = {}, {}, defaultdict(dict)
@@ -79,19 +90,16 @@ def frame_stats(path, warmup, frames):
     for fid, name, ms in re.findall(r"pass_gpu\t(\d+)\t([^\t\n]+)\t([\d.]+)", text):
         if int(fid) in gpu:
             passes[name][int(fid)] = float(ms)
-    pattern = (r"workload=(\d+) scope=(\S+) ia_vertices=(\d+) ia_primitives=(\d+) "
-               r"vs=(\d+) clip_in=(\d+) clip_out=(\d+) fs=(\d+) cs=(\d+)")
-    names = ("ia_vertices", "ia_primitives", "vs", "clip_in", "clip_out", "fs", "cs")
-    for fid, scope, *counts in re.findall(pattern, text):
-        if int(fid) in gpu:
-            work[scope][int(fid)] = dict(zip(names, map(int, counts)))
+    for fid, scope, counts in workload_rows(text):
+        if fid in gpu:
+            work[scope][fid] = counts
     stats = re.findall(r"pipeline_statistics=(\d+) period=(\d+)", text)
     period = int(stats[-1][1]) if stats else 0
     expected = sum(i % period == 17 % period for i in gpu) if period else 0
     layers2 = dict(enabled=bool(stats and stats[-1][0] == "1" and period),
                    period=period, expected=expected,
                    read_errors=sum(window(int(i)) for i in re.findall(r"workload_unavailable=(\d+)", text)),
-                   scopes={k: {n: distribution(v[n] for v in data.values()) for n in names}
+                   scopes={k: {n: distribution(v[n] for v in data.values()) for n in WORKLOAD_FIELDS}
                            for k, data in work.items()})
     gpu95 = distribution(gpu.values())["p95"]
     tail = [i for i in gpu if gpu[i] >= gpu95]

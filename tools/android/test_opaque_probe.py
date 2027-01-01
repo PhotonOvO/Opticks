@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from opaque_probe import analyze_switches, extract, geometry_stats
+from opaque_probe import SWEEPS, analyze_switches, depth_deltas, extract, geometry_stats, sweep_workload
 
 
 def sample(end, off=0, on=0, draw=1_000_000, ib=1_001_000):
@@ -66,6 +66,63 @@ class ProbeTest(unittest.TestCase):
         self.path.write_text("geometry_probe 1 1\ngeometry_probe 1 1\n")
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             geometry_stats(self.path, 0, tags, tags)
+
+    def test_full_depth_sweep(self):
+        tags = [1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0]
+        self.path.write_text("".join(f"geometry_probe {i} {slot}\n"
+                                     for i, slot in enumerate(tags, 1)))
+        raw = [10 + i for i in tags]
+        clean = raw.copy()
+        clean[4] -= 1
+        groups = geometry_stats(self.path, 0, raw, clean, SWEEPS[25])
+        self.assertEqual(groups[0]["with_switch"], 1)
+        self.assertEqual(groups[0]["observed_switch_ms"]["mean"], .5)
+        self.assertEqual(groups[20]["gross_ms"]["p50"], 13)
+        self.assertEqual(groups[24]["unmatched_ms"]["p50"], 18)
+        self.assertEqual(groups[24]["with_switch"], 0)
+        programs = [("abcd", "ef01")] * len(tags)
+        groups = geometry_stats(self.path, 0, raw, clean, SWEEPS[25], programs)
+        self.assertEqual(groups[20]["vs_hash"], "abcd")
+        for i, tag in enumerate(tags):
+            if tag == 3:
+                programs[i] = ("abcd", "1234")
+        with self.assertRaisesRegex(ValueError, "reference VS"):
+            geometry_stats(self.path, 0, raw, clean, SWEEPS[25], programs)
+
+    def test_shader_hash_extraction(self):
+        shaders = []
+        self.path.write_text(sample(2_000_000).replace(
+            "count=1", "count=1, vs_sha1=abcd, tcs_sha1=, fs_sha1=1234,"))
+        extract(self.path, shaders)
+        self.assertEqual(shaders, [("abcd", "1234")])
+
+    def test_paired_depth_deltas(self):
+        # Ignore incomplete cycles and cancel linear drift within each complete one.
+        cycle = SWEEPS[25] + SWEEPS[25][::-1]
+        values = [cycle[i % 18] + 2 * i for i in range(121, 175)]
+        values[0] = values[-1] = 9999
+        result = depth_deltas(120, values)
+        self.assertEqual(result["22-0"], dict(cycles=2, p25=22, p50=22, p75=22))
+        self.assertEqual(result["14-15"]["p50"], -1)
+        with self.assertRaisesRegex(ValueError, "two complete"):
+            depth_deltas(120, values[:36])
+
+    def test_sweep_workload(self):
+        slots = list(range(9)) + list(reversed(range(9)))
+        lines = [f"geometry_probe {i} {slot}\n"
+                 f"workload={i} scope=OpaqueMDI ia_vertices=6 ia_primitives=2 "
+                 f"vs=4 clip_in=2 clip_out=1 fs={slot} cs=0\n"
+                 for i, slot in enumerate(slots, 18)]
+        self.path.write_text("".join(reversed(lines)))
+        groups = sweep_workload(self.path, 17, 18, SWEEPS[25])
+        self.assertEqual(groups[0]["fs"]["p50"], 5)
+        self.assertEqual(groups[20]["vs"]["n"], 2)
+        self.path.write_text("".join(lines[1:]))
+        with self.assertRaisesRegex(ValueError, "Missing OpaqueMDI"):
+            sweep_workload(self.path, 17, 18, SWEEPS[25])
+        self.path.write_text("".join(lines) + lines[0].splitlines()[1])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            sweep_workload(self.path, 17, 18, SWEEPS[25])
 
     def test_invalid_input(self):
         self.path.write_text(sample(2_000_000).replace("p0Now=38400", "p0Now=0"))

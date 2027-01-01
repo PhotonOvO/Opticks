@@ -7,6 +7,7 @@ the timestamp-instrumented Turnip driver, not a stock or counter-only capture.
 import argparse
 import json
 import re
+import statistics
 import uuid
 from pathlib import Path
 
@@ -20,7 +21,15 @@ MODES = (
     "zero motion", "depth read only", "depth disabled", "cull both faces, depth disabled",
     "discard after VS", "discard, constant position", "discard, fetch position",
     "discard, rigid transform", "depth only, rigid transform", "alternating geometry",
+    "full shaders, cull both faces", "full shaders, depth never without writes",
+    "full shaders, read-only depth", "full shaders, depth disabled",
+    "full shaders, depth always with writes", "alternating full-depth controls",
 )
+
+GEOMETRY_MODES = (8, 11, 12, 13, 14, 15, 16, 17, 18)
+SWEEPS = {19: GEOMETRY_MODES, 25: (15, 14, 8, 20, 21, 0, 22, 23, 24)}
+DEPTH_DELTAS = ((14, 15), (8, 14), (20, 14), (21, 20), (0, 21),
+                (22, 23), (24, 23), (22, 0))
 
 
 class Probe(Device):
@@ -28,18 +37,23 @@ class Probe(Device):
 
     def settings(self, properties):
         properties["mgip.p0"] = str(self.mode)
+        if self.freeze_jitter:
+            properties["mgip.jitter"] = "0"
         if self.kind == "switch":
             properties["mesa.gpu.traces"] = "print,indirects"
             properties["mgip.stats"] = "0"
+        elif self.kind == "workload":
+            properties["mgip.stats"] = "1"
         elif self.kind == "diagnostic":
             properties.update({"mesa.gpu.traces": "print", "mesa.gpu.tracefile": self.trace,
                                "mesa.tu.gpu.tracepoint": "+draw", "mgip.stats": "10"})
         return super().settings(properties)
 
-    def capture(self, dest, mode, kind, pose, frames):
+    def capture(self, dest, mode, kind, pose, frames, *, freeze_jitter=False):
+        self.freeze_jitter = freeze_jitter
         self.mode, self.kind = mode, kind
         self.trace = f"/data/user/0/{PACKAGE}/files/tu-p0-{uuid.uuid4().hex}.txt"
-        run_kind = {"switch": "detail", "diagnostic": "isa", "timing": "timing"}[kind]
+        run_kind = {"switch": "detail", "diagnostic": "isa", "timing": "timing", "workload": "timing"}[kind]
         self.run(dest, run_kind, pose, frames + 120, 10)
         if kind == "diagnostic":
             self.pull_private(["cat", self.trace], dest / "trace.txt")
@@ -48,21 +62,27 @@ class Probe(Device):
         if set(re.findall(r"OpaqueProbe mode=(\d+)", log)) != {str(mode)}:
             raise RuntimeError("Probe mode was not confirmed by the running build")
         l2, l4 = gpu_layers.frame_stats(dest / "frame.log", 120, frames)
-        report = dict(mode=mode, label=MODES[mode], kind=kind, pose=pose, L2=l2, L4=l4)
+        report = dict(mode=mode, label=MODES[mode], kind=kind, pose=pose,
+                      freeze_jitter=freeze_jitter, L2=l2, L4=l4)
         if kind == "diagnostic":
             isa = gpu_layers.compile_stats(dest / "raw/index.tsv")
             trace = gpu_layers.trace_stats(dest / "trace.txt", isa["executables"], 120, frames)
             if isa["errors"] or trace["missing"] or l2["read_errors"] or not l2["scopes"]:
                 raise RuntimeError("Incomplete probe diagnostics")
             report.update(L1=isa, tu=trace)
+        elif kind == "workload":
+            if not l2["enabled"] or l2["period"] != 1 or l2["read_errors"]:
+                raise RuntimeError("Expected valid statistics on every frame")
+            report["opaque_workload"] = sweep_workload(dest / "frame.log", 120, frames, SWEEPS[mode])
         elif kind == "switch":
             report["switch"] = analyze_switches(dest / "trace.txt", 120, frames,
-                                                 dest / "frame.log" if mode == 19 else None)
+                                                 dest / "frame.log" if mode in SWEEPS else None,
+                                                 SWEEPS.get(mode, GEOMETRY_MODES))
         (dest / "data.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
 
-def extract(path):
+def extract(path, opaque_shaders=None):
     """Pair by event type. SYSMEM prints the end of the IB before its nested draws."""
     passes, pairs, clocks = [], set(), []
     scene, opaque, ib = None, None, None
@@ -77,6 +97,7 @@ def extract(path):
             if name == "start_render_pass":
                 scene = [] if "attachment_count=6," in args else None
                 opaque = ib = None
+                shaders = None
             elif name == "end_render_pass":
                 markers = re.search(r"p0Away=(\d+), p0Back=(\d+), p0Now=(\d+)", args)
                 if markers:
@@ -87,6 +108,8 @@ def extract(path):
                     if 0 < away < back <= now:
                         pairs.add((away, back))
                 if scene is not None:
+                    if opaque_shaders is not None:
+                        opaque_shaders.append(shaders)
                     if len(scene) != 4 or ib is None or opaque is None or "tiledRender=false" not in args:
                         # Some initial frames have no geometry. Retain their ordinal.
                         passes.append(None)
@@ -95,6 +118,9 @@ def extract(path):
                 scene = None
             elif scene is not None and name == "start_draw" and not scene:
                 opaque = stamp
+                if opaque_shaders is not None:
+                    hashes = re.search(r"vs_sha1=([0-9a-f]+), .*?fs_sha1=([0-9a-f]+),", args)
+                    shaders = hashes.groups() if hashes else None
             elif scene is not None and name == "end_draw_ib_sysmem":
                 ib = stamp
             elif scene is not None and name == "end_draw":
@@ -102,39 +128,97 @@ def extract(path):
     return passes, sorted(pairs), clocks
 
 
-GEOMETRY_MODES = (8, 11, 12, 13, 14, 15, 16, 17, 18)
-
-
-def geometry_stats(frame_path, warmup, gross, unmatched):
-    """Group the alternating run by recorded pipeline. Intervals are not additive."""
+def sweep_slots(frame_path, modes):
     slots = {}
     with frame_path.open(encoding="utf8") as log:
         for line in log:
             if line.startswith("geometry_probe "):
                 _, frame, slot = line.split()
                 frame, slot = int(frame), int(slot)
-                if frame in slots or not 0 <= slot < len(GEOMETRY_MODES):
+                if frame in slots or not 0 <= slot < len(modes):
                     raise ValueError("Duplicate frame or invalid geometry probe")
                 slots[frame] = slot
-    groups = {m: ([], []) for m in GEOMETRY_MODES}
+                block, index = divmod(frame, len(modes))
+                expected = len(modes) - 1 - index if block % 2 else index
+                if slot != expected:
+                    raise ValueError(f"Out-of-order geometry tag for frame {frame}")
+    return slots
+
+
+def sweep_workload(frame_path, warmup, frames, modes):
+    slots = sweep_slots(frame_path, modes)
+    groups = {m: [] for m in modes}
+    seen = set()
+    for fid, scope, counts in gpu_layers.workload_rows(frame_path.read_text(encoding="utf8")):
+        if scope != "OpaqueMDI" or not warmup < fid <= warmup + frames:
+            continue
+        if fid in seen or fid not in slots:
+            raise ValueError(f"Duplicate or untagged OpaqueMDI sample at frame {fid}")
+        seen.add(fid)
+        groups[modes[slots[fid]]].append(counts)
+    if len(seen) != frames:
+        raise ValueError("Missing OpaqueMDI statistics")
+    return {m: {k: gpu_layers.distribution(row[k] for row in rows) for k in gpu_layers.WORKLOAD_FIELDS}
+            for m, rows in groups.items()}
+
+
+def geometry_stats(frame_path, warmup, gross, unmatched, modes=GEOMETRY_MODES, shaders=None):
+    """Group the alternating run by recorded pipeline. Intervals are not additive."""
+    slots = sweep_slots(frame_path, modes)
+    groups = {m: ([], []) for m in modes}
+    programs = {}
     for frame, (raw, net) in enumerate(zip(gross, unmatched, strict=True), warmup + 1):
         if frame not in slots:
             raise ValueError(f"Missing geometry tag for frame {frame}")
-        block, index = divmod(frame, len(groups))
-        expected = len(groups) - 1 - index if block % 2 else index
-        if slots[frame] != expected:
-            raise ValueError(f"Out-of-order geometry tag for frame {frame}")
-        raw_group, net_group = groups[GEOMETRY_MODES[expected]]
+        mode = modes[slots[frame]]
+        if shaders is not None:
+            pair = shaders[frame - 1]
+            if not pair or programs.setdefault(mode, pair) != pair:
+                raise ValueError(f"Missing or inconsistent opaque shader hashes at frame {frame}")
+        raw_group, net_group = groups[mode]
         raw_group.append(raw)
         net_group.append(net)
     if any(not raw for raw, _ in groups.values()):
         raise ValueError("Not enough frames for one geometry sweep")
-    return {mode: dict(label=MODES[mode], gross_ms=gpu_layers.distribution(raw),
-                       unmatched_ms=gpu_layers.distribution(net)) for mode, (raw, net) in groups.items()}
+    if modes == SWEEPS[25] and shaders is not None:
+        if any(programs[m] != programs[0] for m in (20, 21, 22, 23, 24)):
+            raise ValueError("Full-depth controls do not share the reference VS and FS")
+    result = {}
+    for mode, (raw, net) in groups.items():
+        switched = [a - b for a, b in zip(raw, net, strict=True)]
+        result[mode] = dict(label=MODES[mode], gross_ms=gpu_layers.distribution(raw),
+                            unmatched_ms=gpu_layers.distribution(net),
+                            with_switch=sum(s > 0 for s in switched),
+                            observed_switch_ms=gpu_layers.distribution(switched))
+        if mode in programs:
+            result[mode].update(vs_hash=programs[mode][0], fs_hash=programs[mode][1])
+    return result
 
 
-def analyze_switches(path, warmup, frames, geometry_log=None):
-    passes, pairs, clocks = extract(path)
+def depth_deltas(warmup, unmatched):
+    """Pair forward and reverse sweeps so each mode has the same mean frame index."""
+    modes = SWEEPS[25]
+    period = 2 * len(modes)
+    samples = {pair: [] for pair in DEPTH_DELTAS}
+    # Slot zero starts on a multiple of 18. Exclude partial cycles at both edges.
+    for start in range(-(warmup + 1) % period, len(unmatched) - period + 1, period):
+        cycle = unmatched[start:start + period]
+        values = {m: (cycle[i] + cycle[-1 - i]) / 2 for i, m in enumerate(modes)}
+        for a, b in samples:
+            samples[a, b].append(values[a] - values[b])
+    result = {}
+    for (a, b), values in samples.items():
+        if len(values) < 2:
+            raise ValueError("Need two complete mirrored depth sweeps")
+        q1, median, q3 = statistics.quantiles(values, n=4, method="inclusive")
+        result[f"{a}-{b}"] = dict(cycles=len(values), p25=q1, p50=median, p75=q3)
+    return result
+
+
+def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES):
+    # The full-depth sweep is only comparable when the live programs match.
+    shaders = [] if modes == SWEEPS[25] else None
+    passes, pairs, clocks = extract(path, shaders)
     selected = passes[warmup:warmup + frames]
     if len(selected) != frames or any(p is None for p in selected):
         raise ValueError("Expected one four-draw SYSMEM pass per measured frame")
@@ -177,6 +261,8 @@ def analyze_switches(path, warmup, frames, geometry_log=None):
     result = dict(frames=frames, opaque_with_switch=opaque_hits,
                   opaque_gross_ms=gpu_layers.distribution(opaque_gross),
                   opaque_unmatched_ms=gpu_layers.distribution(opaque_net),
+                  opaque_switch_ms=gpu_layers.distribution(
+                      a - b for a, b in zip(opaque_gross, opaque_net, strict=True)),
                   clock_error_ns=gpu_layers.distribution(clocks),
                   pairs_in_trace=len(pairs), gap_ms=gpu_layers.distribution(gaps),
                   after_ib_ms=gpu_layers.distribution(after_ib), long_gaps=long_count,
@@ -184,7 +270,9 @@ def analyze_switches(path, warmup, frames, geometry_log=None):
                   long_overlap_ms=gpu_layers.distribution(overlaps),
                   long_unmatched_ms=gpu_layers.distribution(residuals))
     if geometry_log is not None:
-        result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net)
+        result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net, modes, shaders)
+        if modes == SWEEPS[25]:
+            result["depth_delta_ms"] = depth_deltas(warmup, opaque_net)
     return result
 
 
@@ -194,19 +282,26 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
     parser.add_argument("--frames", type=int, default=480)
-    parser.add_argument("--kind", choices=("timing", "diagnostic", "switch"), default="timing")
+    parser.add_argument("--freeze-jitter", action="store_true",
+                        help="Remove projection jitter only for fixed-pose sweep controls")
+    parser.add_argument("--kind", choices=("timing", "diagnostic", "switch", "workload"), default="timing")
     parser.add_argument("--modes", nargs="+", type=int, choices=range(len(MODES)), default=[0])
     args = parser.parse_args()
     if not 180 <= args.frames <= 3600:
         parser.error("Use 180 to 3600 measured frames")
-    if 19 in args.modes and (args.kind != "switch" or args.frames % 18):
-        parser.error("Mode 19 needs --kind switch and a frame count divisible by 18")
-    if args.kind == "switch" and args.modes not in ([0], [19]):
+    if args.freeze_jitter and any(m not in SWEEPS for m in args.modes):
+        parser.error("Freezing jitter is only supported for sweep controls")
+    if args.kind == "workload" and any(m not in SWEEPS for m in args.modes):
+        parser.error("Per-frame workload requires a sweep")
+    if any(m in SWEEPS for m in args.modes) and (args.kind not in ("switch", "workload") or args.frames % 18):
+        parser.error("Sweeps need --kind switch or workload and a frame count divisible by 18")
+    if args.kind == "switch" and (len(args.modes) != 1 or args.modes[0] not in (0, *SWEEPS)):
         parser.error("Record switches with reference shading or a geometry sweep")
     args.out.mkdir(parents=True)
     device = Probe(args.serial)
     for i, mode in enumerate(args.modes):
-        device.capture(args.out / f"{i:02d}_{mode}", mode, args.kind, args.pose, args.frames)
+        device.capture(args.out / f"{i:02d}_{mode}", mode, args.kind, args.pose, args.frames,
+                       freeze_jitter=args.freeze_jitter)
 
 
 if __name__ == "__main__":

@@ -81,6 +81,9 @@ python tools/android/opaque_probe.py --serial $serial --out $out/shaders --pose 
 | 15 / 16 / 17 | 保持 discard，VS 依次输出常量、读取位置、读取位置并执行刚体变换 |
 | 18 | 用模式 17 的 VS 恢复光栅化和深度读写，省略蒙皮及草片变形 |
 | 19 | 每帧切换一档，8 和 11 至 18 按正反顺序交替，18 帧一轮 |
+| 20 / 21 | 保留常规 VS、FS 和 MRT，分别剔除正反面、使用 NEVER 且不写深度 |
+| 22 / 23 / 24 | 保留常规 VS、FS 和 MRT，分别只读深度、关闭深度、ALWAYS 且写深度 |
+| 25 | 15、14、8、20、21、0、22、23、24 正反交替，18 帧一轮 |
 
 只用 `timing` 的整帧分布评估 P95。`diagnostic` 在同一次启动关联 ISA、工作量和 Turnip 绘制事件。各模式可能改变编译器消除的顶点输出、附件压缩率和后续光照成本，耗时差不能相加。
 
@@ -96,6 +99,24 @@ python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 
 ```
 
 交替测量需要上面的时间戳驱动。脚本用帧号核对 `geometry_probe` 日志，在 `switch.geometry` 中输出每档 Opaque MDI 的原始时间和扣除已观测切出区间的估计值。检查两者及跨镜头重复性。模式 15 仍有间接命令、索引读取、顶点复用、图元前端与最小 VS 的开销。比较 14 和 15 能估计取数及顶点处理的增量，比较 8 和 14 能估计恢复光栅和深度后的增量。并行执行、深度压缩和动态调频可能导致很小甚至负的差值。不可将它们当作独立单元的绝对占用时间。
+
+### 完整材质的光栅与深度对照
+
+```powershell
+python tools/android/opaque_probe.py --serial $serial --out $out/full --pose 0 --frames 180 --kind diagnostic --modes 0 20 21 22 23 24
+python tools/android/opaque_probe.py --serial $serial --out $out/counts --pose 0 --frames 360 --kind workload --modes 25
+python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --pose 0 --frames 900 --kind switch --modes 25
+```
+
+模式 25 按帧号校验顺序，并要求 0 和 20 至 24 的 Opaque VS、FS 哈希相同。检查 `switch.geometry` 内各档的 `vs_hash`、`fs_hash` 和单档 ISA。跨包对照另核对 `orderOpaqueMain`，相同的着色程序可能对应不同的绘制顺序。
+
+`workload` 单独逐帧查询，按帧号将 OpaqueMDI 统计关联到 `opaque_workload` 各档。不要采用这轮的耗时。另一次 `switch` 采集会在 `switch.depth_delta_ms` 中列出各档配对差值的四分位数。去掉首尾残缺周期，同一轮内对称的两帧先取平均，再逐轮相减。900 帧中有 49 个完整周期。
+
+若不同档位采到的投影抖动相位导致可见图元数量不同，再对两轮都加 `--freeze-jitter` 复核。仅限固定镜头的交替对照。整帧 P95 继续使用正常抖动、完整画面和独立计时。
+
+- 先检查 20、21 的 FS 调用为零且 VS 和输入图元数量与 0 一致。两档差值能观察从双面剔除到拒绝全部样本的增量，驱动和硬件可能提前消除工作。
+- 22 和 23 仅在 FS 调用一致时才适合估算深度只读的增量。24 与 23 的差值包含 ALWAYS 测试和写入。22 与 0 的差值反映前序遮挡带来的净收益，含着色和颜色写入变化。
+- `observed_switch_ms` 逐帧计算切出区间与 Opaque 的交集。参考模式另有 `opaque_switch_ms`。不可用两列 P95 相减代替切出时长，也不能把未匹配区间全归给 GPU 内部等待。单独查看 RenderPass 尾部的 `long_overlap_ms` 和 `long_unmatched_ms`。
 
 ### Android 合成对照
 

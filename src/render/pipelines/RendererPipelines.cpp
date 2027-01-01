@@ -528,7 +528,7 @@ namespace demo
             const auto length = __system_property_get("debug.mgip.p0", value);
             uint32_t probe = 0;
             const auto parsed = std::from_chars(value, value + length, probe);
-            if (parsed.ec != std::errc{} || parsed.ptr != value + length || probe > 19)
+            if (parsed.ec != std::errc{} || parsed.ptr != value + length || probe > 25)
                 probe = 0;
             __android_log_print(ANDROID_LOG_INFO, "MGIP", "OpaqueProbe mode=%u", probe);
             const auto makeProbe = [&](uint32_t probe) {
@@ -538,8 +538,10 @@ namespace demo
                 desc.specializationVariant = 15;
                 // Geometry controls inherit mode 8's constant FS and zero color masks.
                 // Keep the workload, vertex layout and indirect commands unchanged.
-                const bool geometry = probe >= 11;
-                const uint32_t fragmentMode = geometry ? 8u : probe;
+                const bool geometry = probe >= 11 && probe <= 18;
+                // Modes 20-24 keep the reference shader pair and all four MRTs.
+                // A masked FS lets Turnip eliminate most VS outputs as well.
+                const uint32_t fragmentMode = geometry ? 8u : (probe >= 20 ? 0u : probe);
                 const rhi::SpecializationConstant probeId(9, 0, sizeof(fragmentMode),
                     rhi::SpecializationConstantType::unsignedInteger);
                 stages[1].specializationConstants = std::span{&probeId, 1};
@@ -570,16 +572,29 @@ namespace demo
                             std::as_bytes(std::span{&probe, 1})};
                     }
                 }
+                else if (probe == 20)
+                    desc.rasterState.cullMode = rhi::CullMode::frontAndBack;
+                else if (probe == 21)
+                    desc.depthState = {true, false, rhi::CompareOp::never};
+                else if (probe == 22)
+                    desc.depthState.depthWriteEnable = false;
+                else if (probe == 23)
+                    desc.depthState = {};
+                else if (probe == 24)
+                    desc.depthState = {true, true, rhi::CompareOp::always};
                 return device.createGraphicsPipeline(desc);
             };
-            if (probe == 19)
+            const bool sweep = probe == 19 || probe == 25;
+            if (sweep)
             {
                 // One pipeline per frame. Keep assembly, jitter and thermal conditions comparable.
-                constexpr std::array<uint32_t, 9> order{8, 11, 12, 13, 14, 15, 16, 17, 18};
+                constexpr std::array<uint32_t, 9> geometryOrder{8, 11, 12, 13, 14, 15, 16, 17, 18};
+                constexpr std::array<uint32_t, 9> depthOrder{15, 14, 8, 20, 21, 0, 22, 23, 24};
+                const auto& order = probe == 19 ? geometryOrder : depthOrder;
                 for (size_t i = 0; i < order.size(); ++i)
                     outPipelines.geometryProbes[i] = makeProbe(order[i]);
             }
-            outPipelines.gbufferOpaqueMDI = makeProbe(probe == 19 ? 0 : probe);
+            outPipelines.gbufferOpaqueMDI = makeProbe(sweep ? 0 : probe);
 #else
             gbufferMdiGraphicsDesc.specializationVariant = 15;
             outPipelines.gbufferOpaqueMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
