@@ -186,6 +186,56 @@ class CommandGaps:
                 for label, (n, net, off, slow) in sorted(totals.items())}
 
 
+# Only the M60 trace with four visibility patches and a letterbox blit.
+# Require an exact tail so a new dispatch cannot silently shift attribution.
+POST_EVENTS = {
+    "AOPass": ("kernelGTAO", "kernelAODenoise"),
+    "ForwardPass": ("transparentVisibilityPatchMain",) * 4 + ("render_pass/fragmentMdiMain",),
+    "TAAResolvePass": ("render_pass/fragmentTAAResolveMain",),
+    "BloomPrefilter": ("render_pass/fragmentBloomPrefilterMain",),
+    "BloomDownsample": (("render_pass/fragmentBloomDownsampleMain",) * 2
+                        + ("render_pass/fragmentBloomUpsampleMain",) * 2),
+    "FinalColor": ("render_pass/fragmentFinalColorMain",),
+    "Present": ("clear_color_image", "blit_image"),
+}
+
+
+def post_timings(rows, frames, log, overlap):
+    """Annotate validated commands. The subtraction only covers observed switches."""
+    timers = {row["frame"]: {} for row in rows}
+    for fid, name, duration in re.findall(r"pass_gpu\s+(\d+)\s+(\w+)\s+([\d.]+)", log):
+        frame = int(fid)
+        if frame not in timers or name not in POST_EVENTS:
+            continue
+        if name in timers[frame]:
+            raise ValueError(f"Duplicate {name} timer at frame {frame}")
+        timers[frame][name] = float(duration)
+    expected = [event for group in POST_EVENTS.values() for event in group]
+    for row, spans in zip(rows, frames, strict=True):
+        frame = row["frame"]
+        labels = [event for event, _, _ in spans]
+        if labels.count("TileDeferred") != 1 or labels[-len(expected)-1:] != ["TileDeferred", *expected]:
+            raise ValueError(f"Unexpected post sequence at frame {frame}")
+        if timers[frame].keys() != POST_EVENTS.keys():
+            raise ValueError(f"Incomplete post timers at frame {frame}")
+        index = len(spans) - len(expected)
+        for name, group in POST_EVENTS.items():
+            start = spans[index][1]
+            index += len(group)
+            stop = spans[index - 1][2]
+            raw = timers[frame][name]
+            boundary = raw - (stop - start) / 1e6
+            if boundary < -.0001 or raw > row["gpu_ms"] + .0001:
+                raise ValueError(f"Inconsistent {name} timer at frame {frame}")
+            off = overlap(start, stop) / 1e6
+            row[name + "_ms"] = raw
+            row[name + "_switch_ms"] = off
+            row[name + "_net_ms"] = raw - off
+            row[name + "_boundary_ms"] = boundary
+        for name, start, stop in spans[-2:]:
+            row[name + "_net_ms"] = (stop - start - overlap(start, stop)) / 1e6
+
+
 def program_stats(rows, executables):
     """Count each draw once, including when several pipelines share its binary."""
     ids = defaultdict(list)
@@ -208,11 +258,11 @@ def program_stats(rows, executables):
     return result
 
 
-def analyze(trace, log, executables, warmup, frames, *, gaps=False, programs=False):
+def analyze(trace, log, executables, warmup, frames, *, gaps=False, programs=False, post=False):
     if frames <= 0 or warmup < 0:
         raise ValueError("Invalid frame range")
     markers = TileMarkers(executables)
-    timeline = CommandGaps(markers) if gaps else None
+    timeline = CommandGaps(markers) if gaps or post else None
 
     def observe(stamp, event, args):
         markers.observe(stamp, event, args)
@@ -274,6 +324,8 @@ def analyze(trace, log, executables, warmup, frames, *, gaps=False, programs=Fal
                   grass_first_frames=sum(row["grass_first"] for row in rows))
     if timeline:
         report["command_gaps"] = timeline.summarize(rows, commands[window], window, overlap)
+        if post:
+            post_timings(rows, timeline.frames[window], log.read_text(encoding="utf8"), overlap)
     if programs:
         report["programs"] = program_stats(rows, executables)
     report.update(all_frames=stats(rows), slowest_5pct=stats(slow))
@@ -288,6 +340,7 @@ def main():
     parser.add_argument("--frames", default=7200, type=int)
     parser.add_argument("--gaps", action="store_true", help="Include gaps between top-level trace events")
     parser.add_argument("--programs", action="store_true", help="Group work by executed CS and FS digest")
+    parser.add_argument("--post", action="store_true", help="Include gaps and M60 post-pass switch overlaps (blit route)")
     args = parser.parse_args()
     if not 1 <= args.frames <= 7200:
         parser.error("Expected 1 to 7200 frames")
@@ -300,7 +353,7 @@ def main():
             parser.error("Capture requires a new destination")
         RouteCapture(args.serial).run(folder, "detail", -1, args.frames + 120, 10)
     rows, report = analyze(folder / "trace.txt", folder / "frame.log", isa["executables"],
-                           120, args.frames, gaps=args.gaps, programs=args.programs)
+                           120, args.frames, gaps=args.gaps, programs=args.programs, post=args.post)
     with (folder / "tile_frames.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()

@@ -239,6 +239,12 @@ python tools/android/tile_route.py $run --isa $isa/raw/index.tsv --frames 7200 -
 
 CSV 的 `cmd_gap_count` 记录间隔数，`cmd_gap_switch_ms` 为间隔与已知切出的交集，`cmd_gap_ms` 为扣除交集后的总时间。JSON 的 `command_gaps` 按相邻事件汇总，同一帧重复出现的间隔累加，未出现计零。慢帧由整帧 GPU 时间选取。以上间隔已包含在原时间线内，请勿重复累加。它们可能包含命令执行、同步或未记录的切出，无法直接测量硬件空闲率或推算移除屏障的收益。
 
+### 检查后处理慢帧与 GPU 切出的重叠
+
+对带有切出记录的 M60 路线使用 `--post`，它会同时启用 `--gaps`。仅适用于 TileDeferred 后依次执行 AO、四次透明物体可见性更新与 Forward、TAA、Bloom、FinalColor、清屏和 blit 的布局。工具逐帧核对 16 个事件及 7 个通道的计时，入口、顺序或计时不匹配时会报错。直接写交换链的路线不适用。
+
+以 `AOPass` 为例，`AOPass_ms` 是通道时间戳差值，`AOPass_switch_ms` 是从第一个事件开始到最后一个事件结束与已知切出的交集，包含事件之间的间隔。`AOPass_net_ms` 从通道耗时中扣除上述交集，仍包含未观测的等待和边界时间。`AOPass_boundary_ms` 是通道计时超过事件窗口的部分。`clear_color_image_net_ms` 和 `blit_image_net_ms` 分别统计 Present 内的两项操作。所有列都是已有时间线的细分，不能与整帧时间相加。比较 `all_frames` 与 `slowest_5pct` 的同一列均值时，慢帧由整帧 GPU 耗时选取。
+
 ### 区分同入口的多个着色器版本
 
 在 `tile_route.py` 命令末尾添加 `--programs`。CSV 会附加两个草地计算阶段和四个绘制阶段各自的 `_digest` 列，按实际执行的 CS 或 FS 二进制哈希记录。顺序变化时仍按程序入口对齐。多条管线共用同一份 ISA 时只统计一次。若同一哈希对应多个不同入口名，仅靠该记录无法判断主通道阶段，分析会拒绝含有此歧义的帧。

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from opaque_probe import switch_overlap
-from tile_route import COMPUTE, FRAGMENT, SEGMENTS, analyze
+from tile_route import COMPUTE, FRAGMENT, POST_EVENTS, SEGMENTS, analyze, post_timings
 
 
 def sample(ordinal, switch=(0, 0), order=(2, 3, 4, 5)):
@@ -30,6 +30,39 @@ def sample(ordinal, switch=(0, 0), order=(2, 3, 4, 5)):
 
 
 class TileRouteTest(unittest.TestCase):
+    def post_trace(self):
+        self.trace.write_text(sample(0) + sample(1))
+        names = [entry for group in POST_EVENTS.values() for entry in group]
+        spans = [("TileDeferred", 0, 5000)]
+        spans.extend((label, 5000 + i * 1000, 5900 + i * 1000) for i, label in enumerate(names))
+        log = "".join(f"pass_gpu 2 {name} 0.01\n" for name in POST_EVENTS)
+        return spans, log
+
+    def test_post_switch_across_events_includes_gap_once(self):
+        spans, log = self.post_trace()
+        row = dict(frame=2, gpu_ms=1)
+        post_timings([row], [spans], log + "pass_gpu 1 AOPass 1\n",
+                     lambda a, b: max(0, min(b, 6100) - max(a, 5700)))
+        self.assertAlmostEqual(row["AOPass_ms"], .01)
+        self.assertAlmostEqual(row["AOPass_switch_ms"], .0004)
+        self.assertAlmostEqual(row["AOPass_net_ms"], .0096)
+        self.assertAlmostEqual(row["AOPass_boundary_ms"], .0081)
+        self.assertAlmostEqual(row["clear_color_image_net_ms"], .0009)
+        self.assertAlmostEqual(row["blit_image_net_ms"], .0009)
+        self.assertEqual(row["ForwardPass_switch_ms"], 0)
+        self.assertNotIn("AOPass_ms", analyze(self.trace, self.log, self.programs, 1, 1)[0][0])
+        with self.assertRaisesRegex(ValueError, "post sequence"):
+            analyze(self.trace, self.log, self.programs, 1, 1, post=True)
+
+    def test_post_requires_exact_tail_and_matching_timers(self):
+        spans, log = self.post_trace()
+        for events, text in ((spans[:-1], log), (spans + spans[-1:], log),
+                             (spans[:1] + spans[2:3] + spans[1:2] + spans[3:], log),
+                             (spans, log + log), (spans, log.split("pass_gpu 2 Present")[0]),
+                             (spans, log.replace("AOPass 0.01", "AOPass 0.001"))):
+            with self.subTest(tail=len(events), log=text), self.assertRaises(ValueError):
+                post_timings([dict(frame=2, gpu_ms=1)], [events], text, lambda a, b: 0)
+
     def test_executed_variants_track_reordered_draws_and_shared_shaders(self):
         self.programs[6] = dict(entry="fragmentHdrMain", digest="6")
         self.programs[7] = dict(self.programs[6])
