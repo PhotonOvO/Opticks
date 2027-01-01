@@ -271,6 +271,7 @@ namespace demo
 		PipelineHandle debug{};
 		PipelineHandle gpuCullingDebug{};
 		PipelineHandle gpuCulling{};
+		PipelineHandle opaqueOrder{};
 
 		// Borrowed argument layout handles owned by FrameSubmission's layout registry.
 		std::array<rhi::ArgumentLayoutHandle, 2> rasterArgumentLayouts{};
@@ -282,7 +283,7 @@ namespace demo
 
 		void destroy(rhi::Device& device)
 		{
-			const std::array<PipelineHandle, 20> handles{
+			const std::array<PipelineHandle, 21> handles{
 				prebuiltPipelines.compute,
 				prebuiltPipelines.graphicsTextured,
 				prebuiltPipelines.graphicsNonTextured,
@@ -303,6 +304,7 @@ namespace demo
 				debug,
 				gpuCullingDebug,
 				gpuCulling,
+				opaqueOrder,
 			};
 			for (const PipelineHandle handle : handles)
 			{
@@ -330,6 +332,7 @@ namespace demo
 			debug = kNullPipelineHandle;
 			gpuCullingDebug = kNullPipelineHandle;
 			gpuCulling = kNullPipelineHandle;
+			opaqueOrder = kNullPipelineHandle;
 
 			rasterArgumentLayouts.fill({});
 			gbufferArgumentLayouts.fill({});

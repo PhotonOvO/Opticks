@@ -100,6 +100,20 @@ namespace demo
 					.groupCountZ = 1u
 				});
 				cmdBuffer->endEncoding();
+
+				// Reorder only the compacted opaque stream. This consumes both the
+				// count and commands written above and keeps a single indirect draw.
+				if (!visibility.opaqueOrder.isNull())
+				{
+					cmdBuffer->barrier(rhi::StageFlags::compute, rhi::StageFlags::compute,
+					                   rhi::HazardFlags::bufferWrites);
+					enc = cmdBuffer->beginComputePass();
+					enc->setPipeline(visibility.opaqueOrder);
+					enc->setArgumentTable(0, argumentTable);
+					enc->dispatch(rhi::DispatchDesc{.groupCountX = 1u, .groupCountY = 1u, .groupCountZ = 1u});
+					cmdBuffer->endEncoding();
+				}
+
 				context.produced();
 
 				// Culling writes category-compacted indirect args/counts. Opaque and alpha

@@ -877,6 +877,7 @@ namespace demo
 		// A301/A314: one snapshot per frame so the culling pass stops reading its
 		// pipeline, tables, ring buffers and object counts back off the renderer.
 		m_visibilityFrame.cullingPipeline = m_geometryFeature.pipelines.getGPUCullingPipelineHandle();
+		m_visibilityFrame.opaqueOrder = m_geometryFeature.pipelines.opaqueOrder;
 		m_visibilityFrame.cullingArgumentTable = m_streams.getGPUCullingArgumentTable(frameIndex);
 		m_visibilityFrame.indirectBuffer = m_streams.getGPUCullingIndirectBufferRHIHandle(frameIndex);
 		m_visibilityFrame.drawCountBuffer = m_streams.getGPUCullingDrawCountBufferRHIHandle(frameIndex);

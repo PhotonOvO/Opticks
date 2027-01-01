@@ -30,6 +30,7 @@ namespace demo
 	{
 		// Session-lifetime pipeline owned by the visibility resources today.
 		PipelineHandle cullingPipeline{};
+		PipelineHandle opaqueOrder{};
 
 		// Per-frame (frame ring) bindings.
 		rhi::ArgumentTableHandle cullingArgumentTable{};

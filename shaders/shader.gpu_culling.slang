@@ -26,6 +26,9 @@ StructuredBuffer<Meshlet> meshlets;
 
 static const uint kDepthPyramidGeneratedMipCount = 5u;
 static const int kMaxHiZSamplesPerAxis = 8;
+// Allow a finer mip for static opaque draws. Stop at the first
+// uncovered texel so a large visible box rarely needs the full scan.
+static const int kOpaqueHiZSamplesPerAxis = 18;
 static const float kHiZPixelBoundaryEpsilon = 1.0e-4;
 static const float kHiZClipBoundaryEpsilon = 1.0e-5;
 // Screen-space error budget for derived LOD selection, in pixels.
@@ -60,7 +63,8 @@ bool isInsideFrustum(float3 center, float radius, float3 extent)
     return true;
 }
 
-bool trySelectConservativeMip(float2 pixelMin,
+bool trySelectConservativeMip(int sampleLimit,
+                              float2 pixelMin,
                               float2 pixelMax,
                               float2 screenSize,
                               float2 pyramidSize,
@@ -112,7 +116,7 @@ bool trySelectConservativeMip(float2 pixelMin,
         }
 
         const int2 sampleSpan = candidateMax - candidateMin + int2(1, 1);
-        if(sampleSpan.x <= kMaxHiZSamplesPerAxis && sampleSpan.y <= kMaxHiZSamplesPerAxis)
+        if(sampleSpan.x <= sampleLimit && sampleSpan.y <= sampleLimit)
         {
             mipLevel = candidateMip;
             sampleMin = candidateMin;
@@ -154,24 +158,26 @@ float loadDepthPyramidMip(uint mipLevel, int2 coord)
     return 0.0;
 }
 
-float sampleHiZFootprintMinDepth(uint mipLevel, int2 sampleMin, int2 sampleMax)
+bool isHiZFootprintCovered(uint mipLevel, int2 sampleMin, int2 sampleMax, float requiredDepth)
 {
-    float conservativeDepth = 1.0;
     [loop]
     for(int y = sampleMin.y; y <= sampleMax.y; ++y)
     {
         [loop]
         for(int x = sampleMin.x; x <= sampleMax.x; ++x)
         {
-            conservativeDepth =
-                min(conservativeDepth, loadDepthPyramidMip(mipLevel, int2(x, y)));
+            // A single hole suffices to keep the draw. Only reject after
+            // testing every overlapped texel, including the one-pixel guard.
+            if(!(loadDepthPyramidMip(mipLevel, int2(x, y)) > requiredDepth))
+                return false;
         }
     }
-    return conservativeDepth;
+    return true;
 }
 
 bool tryProjectConservativeBounds(float3 centerView,
                                   float3 halfExtent,
+                                  bool worldAligned,
                                   out float2 minNdc,
                                   out float2 maxNdc,
                                   out float nearestDepth)
@@ -180,9 +186,8 @@ bool tryProjectConservativeBounds(float3 centerView,
     maxNdc = float2(-1.0e30, -1.0e30);
     nearestDepth = 0.0;
 
-    // The view-space AABB contains the geometry. With clip.w positive over the
-    // entire box, every x/w, y/w, and z/w extremum of this convex box occurs
-    // at a corner, so projecting all eight corners is a conservative bound for
+    // With clip.w positive over the entire bounding box, every x/w, y/w,
+    // and z/w extremum occurs at a corner, so projecting all eight corners is a conservative bound for
     // perspective (including off-axis/wide-FOV) and orthographic matrices.
     [unroll]
     for(uint cornerIndex = 0u; cornerIndex < 8u; ++cornerIndex)
@@ -191,7 +196,10 @@ bool tryProjectConservativeBounds(float3 centerView,
             (cornerIndex & 1u) != 0u ? 1.0 : -1.0,
             (cornerIndex & 2u) != 0u ? 1.0 : -1.0,
             (cornerIndex & 4u) != 0u ? 1.0 : -1.0);
-        const float3 cornerView = centerView + cornerSign * halfExtent;
+        float3 offset = cornerSign * halfExtent;
+        if(worldAligned)
+            offset = mul((float3x3)gpuCullingUniforms.viewMatrix, offset);
+        const float3 cornerView = centerView + offset;
         const float4 cornerClip =
             mul(gpuCullingUniforms.projectionMatrix, float4(cornerView, 1.0));
         const float clipTolerance =
@@ -222,7 +230,7 @@ bool tryProjectConservativeBounds(float3 centerView,
     return true;
 }
 
-bool isOccluded(float3 center, float radius, float3 extent)
+bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
 {
     const float conservativeRadius = radius * 1.1 + 0.1;
     const float3 centerView = mul(gpuCullingUniforms.viewMatrix, float4(center, 1.0)).xyz;
@@ -230,17 +238,28 @@ bool isOccluded(float3 center, float radius, float3 extent)
     float2 maxNdc;
     float nearestDepth;
     float3 halfExtent = float3(conservativeRadius);
+    bool worldAligned = false;
+    int sampleLimit = kMaxHiZSamplesPerAxis;
 #ifdef MGIP_TILE_DEFERRED
-    // Both the sphere and transformed world box enclose the draw. Intersect
-    // their view-space bounds so thin walls do not span most of the pyramid.
-    if (any(extent > 0.0))
+#if defined(MGIP_RASTER_LOD)
+    // Rotate the actual corners instead of enclosing the rotated box in
+    // another AABB. Thin walls otherwise span unrelated foreground holes.
+    // Animated draws and draws without trustworthy bounds have zero extent.
+    worldAligned = opaque && any(extent > 0.0);
+#endif
+    if(worldAligned)
+    {
+        halfExtent = extent * 1.001 + 0.005;
+        sampleLimit = kOpaqueHiZSamplesPerAxis;
+    }
+    else if(any(extent > 0.0))
     {
         float3 projected = mul(abs((float3x3)gpuCullingUniforms.viewMatrix), extent);
         halfExtent = min(halfExtent, projected * 1.001 + 0.005);
     }
 #endif
     if(!tryProjectConservativeBounds(
-           centerView, halfExtent, minNdc, maxNdc, nearestDepth))
+           centerView, halfExtent, worldAligned, minNdc, maxNdc, nearestDepth))
     {
         InterlockedAdd(cullStats[0].hizRejectedNearCount, 1u);
         return false;
@@ -270,7 +289,8 @@ bool isOccluded(float3 center, float radius, float3 extent)
     uint mipLevel;
     int2 sampleMin;
     int2 sampleMax;
-    if(!trySelectConservativeMip(minPixel,
+    if(!trySelectConservativeMip(sampleLimit,
+                                 minPixel,
                                  maxPixel,
                                  screenSize,
                                  pyramidSize,
@@ -283,7 +303,6 @@ bool isOccluded(float3 center, float radius, float3 extent)
         return false;
     }
     InterlockedAdd(cullStats[0].hizTestedCount, 1u);
-    const float hizDepth = sampleHiZFootprintMinDepth(mipLevel, sampleMin, sampleMax);
 
     float depthEpsilon = gpuCullingUniforms.cullingInfo.w;
 #ifdef MGIP_TILE_DEFERRED
@@ -291,14 +310,7 @@ bool isOccluded(float3 center, float radius, float3 extent)
     // Keep the one-pixel guard above and a floor for depth quantization.
     depthEpsilon = min(depthEpsilon, max(0.00001, nearestDepth * 0.005));
 #endif
-    if(hizDepth <= depthEpsilon)
-    {
-        // Reverse-Z clear/empty depth is zero. Any empty sample means the
-        // complete object footprint is not proven to be covered.
-        return false;
-    }
-
-    return nearestDepth + depthEpsilon < hizDepth;
+    return isHiZFootprintCovered(mipLevel, sampleMin, sampleMax, nearestDepth + depthEpsilon);
 }
 
 // 将 meshlet 局部包围球变换到世界空间：
@@ -559,7 +571,8 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     if(enableOcclusionCulling && useOcclusion)
     {
         InterlockedAdd(cullStats[0].hizCandidateCount, 1u);
-        if(isOccluded(center, radius, extent))
+        const bool opaque = !isTransparent && (objectData.flags & LGPUCullFlagAlphaMask) == 0u;
+        if(isOccluded(center, radius, extent, opaque))
         {
             InterlockedAdd(cullStats[0].occlusionCulledCount, 1u);
             cullResults[objectIndex] = LGPUCullResultOcclusionCulled;
@@ -679,3 +692,66 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     indirectCommands[objectIndex] = command;
     indirectCommands[compactIndex] = command;
 }
+
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+// One workgroup owns the compacted stream. Pack each draw's object index,
+// logarithmic distance bin and within-bin rank into 16 + 5 + 11 bits.
+static const uint kOpaqueBins = 32u;
+static const uint kOpaqueCapacity = 2048u;
+static const uint kOrderThreads = 128u;
+groupshared uint binCounts[kOpaqueBins];
+groupshared uint binOffsets[kOpaqueBins];
+groupshared uint opaqueKeys[kOpaqueCapacity];
+
+[numthreads(kOrderThreads, 1, 1)]
+[shader("compute")]
+void orderOpaqueMain(uint lane : SV_GroupIndex)
+{
+    const uint count = drawCounts[0].opaqueCount;
+    const uint base = uint(gpuCullingUniforms.cullingInfo.x);
+    // Retain the complete original stream for large scenes and meshlet draws.
+    if(count < 2u || count > kOpaqueCapacity || base > 65535u || gpuCullingUniforms.cullingControls.z > 0.5)
+        return;
+
+    if(lane < kOpaqueBins)
+        binCounts[lane] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    for(uint i = lane; i < count; i += kOrderThreads)
+    {
+        const uint id = indirectCommands[base + i].firstInstance;
+        float3 center = gpuCullObjects[id].sphereCenterRadius.xyz;
+#ifdef MGIP_GPU_SKINNING
+        if((gpuCullObjects[id].flags & LGPUCullFlagSkinned) != 0u)
+            center = gpuCullingUniforms.dynamicBounds.xyz;
+#endif
+        const float3 delta = center - gpuCullingUniforms.cameraPositionAndMeshletInfo.xyz;
+        const float distanceSquared = max(1.0, dot(delta, delta));
+        const uint bin = uint(min(log2(distanceSquared) * 2.5, float(kOpaqueBins - 1u)));
+        uint rank;
+        InterlockedAdd(binCounts[bin], 1u, rank);
+        opaqueKeys[i] = (id << 16u) | (bin << 11u) | rank;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+    if(lane < kOpaqueBins)
+    {
+        uint offset = 0u;
+        for(uint j = 0u; j < lane; ++j)
+            offset += binCounts[j];
+        binOffsets[lane] = offset;
+    }
+
+    // Finish every storage-buffer read before overwriting compacted slots.
+    // The dense command at [id] already holds the exact chosen LOD and draw
+    // identity. Alpha, transparent and bootstrap streams are disjoint.
+    AllMemoryBarrierWithGroupSync();
+    for(uint i = lane; i < count; i += kOrderThreads)
+    {
+        const uint key = opaqueKeys[i];
+        const uint bin = (key >> 11u) & (kOpaqueBins - 1u);
+        const uint rank = key & (kOpaqueCapacity - 1u);
+        indirectCommands[base + binOffsets[bin] + rank] = indirectCommands[key >> 16u];
+    }
+}
+#endif

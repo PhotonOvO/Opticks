@@ -1019,6 +1019,13 @@ namespace demo
 				.specializationVariant = 13,
 			};
 		outPipelines.gpuCulling = device.createComputePipeline(computeDesc);
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
+		auto orderDesc = computeDesc;
+		orderDesc.shaderStage.entryPoint = "orderOpaqueMain";
+		orderDesc.threadgroupSize = {128, 1, 1};
+		orderDesc.specializationVariant = 43;
+		outPipelines.opaqueOrder = device.createComputePipeline(orderDesc);
+#endif
 #endif
 	}
 
