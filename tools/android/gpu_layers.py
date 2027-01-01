@@ -7,6 +7,8 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import sdpcli
+
 
 def distribution(values):
     ordered = sorted(values)
@@ -114,6 +116,7 @@ def trace_stats(path, executables, warmup, frames):
     matched, pending, counts = defaultdict(set), {}, Counter()
     render = None
     modes, reasons, layouts, lrz = Counter(), Counter(), Counter(), Counter()
+    lrz_draws, lrz_states, draw_orders = Counter(), Counter(), Counter()
     completed = 0
     rows = []
 
@@ -133,7 +136,16 @@ def trace_stats(path, executables, warmup, frames):
         reasons[info.get("forceRenderModeReason") or "auto"] += 1
         layouts[f"{start.get('width')}x{start.get('height')} ubwc={start.get('ubwc')}"] += 1
         lrz[info.get("lrzDisableReason") or "none"] += 1
+        if info.get("lrzDisableReason") and "lrzDisabledAtDraw" in info:
+            lrz_draws[info["lrzDisabledAtDraw"]] += 1
+        if info.get("lrzStatus"):
+            lrz_states[info["lrzStatus"]] += 1
         counts[info.get("drawCount", "?")] += 1
+        # GMEM can replay individual draws per tile. Only show an unambiguous
+        # single SYSMEM sequence, sorted by GPU timestamp rather than log order.
+        draws = start.get("draws", [])
+        if mode == "SYSMEM" and draws and str(len(draws)) == info.get("drawCount"):
+            draw_orders[" → ".join(key for _, key in sorted(draws))] += 1
         for key, duration, digest, vertex in rows:
             t[key].append(duration)
             if key == "main_render_pass":
@@ -190,7 +202,9 @@ def trace_stats(path, executables, warmup, frames):
                 digest = start.get("fs_sha1")
                 entries = {executables[i]["entry"] for i in ids.get(digest, [])}
                 key = next(iter(entries)) if len(entries) == 1 else None
-                rows.append((key or f"unknown-{digest}", ms, digest, start.get("vs_sha1")))
+                key = key or f"unknown-{digest}"
+                render.setdefault("draws", []).append((begin, key))
+                rows.append((key, ms, digest, start.get("vs_sha1")))
             elif name == "render_pass":
                 rows.append(("main_render_pass", ms, start, info))
                 render = None
@@ -199,20 +213,33 @@ def trace_stats(path, executables, warmup, frames):
     matched = {k: sorted(v) for k, v in matched.items()}
     return dict(scene_samples=sum(modes.values()), missing=frames-sum(modes.values()),
                 modes=modes, mode_reasons=reasons, layout=layouts,
-                lrz_disable=lrz, draw_counts=counts, shader_matches=matched,
+                lrz_disable=lrz, lrz_disabled_at_draw=lrz_draws, lrz_status=lrz_states,
+                draw_counts=counts, draw_orders=draw_orders, shader_matches=matched,
                 event_ms={k: distribution(v) for k, v in t.items()})
 
 
-def analyze(index, log, trace, timing, kgsl, warmup, frames):
+def analyze(index, log, trace, timing, kgsl, warmup, frames, counters=None):
     sources = dict(index=index, log=log, trace=trace, timing=timing, kgsl=kgsl, warmup=warmup, frames=frames)
+    sources["counters"] = counters
+    hardware = {}
+    if counters:
+        if (timing or log).resolve() == (counters / "frame.log").resolve():
+            raise ValueError("Do not use the sdpcli run for L4 timing")
+        hardware["sdpcli"] = sdpcli.summarize(counters, distribution)
+        for frame_log in (log, timing, counters / "frame.log"):
+            if frame_log and (config := frame_log.with_name("log.txt")).is_file():
+                fixed = re.search(r"fixed_time=(-?[\d.]+)", config.read_text(encoding="utf-8"))
+                if fixed and float(fixed[1]) != hardware["sdpcli"]["pose"]:
+                    raise ValueError(f"Mismatched camera pose in {config}")
     l1 = compile_stats(index) if index else {}
     l2, l4 = frame_stats(log, warmup, frames)
     if timing:
         _, l4 = frame_stats(timing, warmup, frames)
     events = trace_stats(trace, l1.get("executables", {}), warmup, frames) if trace else {}
     probe = json.loads(kgsl.read_text(encoding="utf-8-sig")) if kgsl else {"status": "not_probed"}
+    hardware.update(kgsl=probe, turnip=events)
     return dict(sources={k: str(v) if isinstance(v, Path) else v for k, v in sources.items() if v is not None},
-                L1=l1, L2=l2, L3=dict(kgsl=probe, turnip=events), L4=l4)
+                L1=l1, L2=l2, L3=hardware, L4=l4)
 
 
 def main():
@@ -220,6 +247,7 @@ def main():
     parser.add_argument("--index", type=Path, help="ISA capture index.tsv")
     parser.add_argument("--trace", type=Path, help="Turnip MESA_GPU_TRACES=print")
     parser.add_argument("--kgsl", type=Path, help="JSON output from the KGSL counter probe")
+    parser.add_argument("--counters", type=Path, help="Directory of grouped Android sdpcli samples")
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--timing", type=Path, help="Separate uninstrumented frame log for L4")
     parser.add_argument("--warmup", type=int, default=120)
@@ -228,7 +256,10 @@ def main():
     args = parser.parse_args()
     if args.warmup < 0 or args.frames < 1:
         parser.error("Invalid frame range")
-    data = analyze(args.index, args.log, args.trace, args.timing, args.kgsl, args.warmup, args.frames)
+    data = analyze(args.index, args.log, args.trace, args.timing, args.kgsl, args.warmup, args.frames,
+                   args.counters)
+    if args.counters:
+        data["pose"] = data["L3"]["sdpcli"]["pose"]
     l2, l4 = data["L2"], data["L4"]
     trace, kgsl = data["L3"]["turnip"], data["L3"]["kgsl"]
     args.out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

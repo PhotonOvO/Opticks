@@ -1,12 +1,12 @@
 # Android GPU 分层采集
 
-这套工具面向 MobileRenderer 的 Bistro 短测。每个镜头分三次启动，避免将导出开销和逐绘制查询记入验收用的整帧分布。普通启动无需打开这些选项。
+这套工具面向 MobileRenderer 的 Bistro 短测。每个镜头默认分三次启动。可选的第四轮单独采集硬件指标，避免将导出、逐绘制查询和硬件采样开销记入验收用的整帧分布。普通启动无需打开这些选项。
 
 | 层级 | 来源 | 结果和限制 |
 | --- | --- | --- |
 | L1 | `VK_KHR_pipeline_executable_properties`、可选的 `VK_EXT_pipeline_creation_feedback` | `isa/raw/index.tsv` 记录绑定关系、创建反馈、可执行程序和统计。附带 SPIR-V、NIR、IR3 汇编。SS/SY 是静态依赖估算，Wave 是编译器计算的上限。 |
 | L2 | `VK_QUERY_TYPE_PIPELINE_STATISTICS` | 记录 IA 顶点、IA 图元、VS、裁剪输入输出、FS 和 CS 调用。TileDeferred 拆分草地计算、不透明 MDI、镂空 MDI、草地合成、光照。其他 Pass 独立统计。 |
-| L3 | KGSL 公开 ioctl 和 Mesa u_trace | 探测原始计数器可读性，独立记录驱动的绘制、调度、分块模式和 LRZ 状态。权限不足时保留错误，不计算硬件利用率。 |
+| L3 | Snapdragon Profiler CLI、KGSL 公开 ioctl 和 Mesa u_trace | 单独记录全设备计数器、KGSL 直接读取结果、驱动事件与分块模式。主渲染过程记录 LRZ 关闭时的绘制计数和结束状态。 |
 | L4 | GPU Timestamp 和 `VK_GOOGLE_display_timing` | 独立计时轮记录 GPU 跨度、每个 Pass 的时长和呈现间隔。按整帧 P95 筛选慢帧，再用相同帧号取各 Pass 的分布。 |
 
 ## 真机短测
@@ -20,6 +20,19 @@ python tools/android/report_gpu_layers.py $out/pose0/layers.json $out/pose117/la
 ```
 
 未运行下面的探测时省略 `--kgsl`。每个镜头保存独立的 ISA、detail 和 timing 目录及 `layers.json`、`index.html`。两次运行之间只匹配相同镜头下的分布。Turnip 事件中的着色器标识与 IR3 汇编头的 BLAKE3 匹配。同一二进制可对应多个 pipeline，工具保留所有候选。仅把六附件主渲染过程识别为当前 TileDeferred 布局，改变附件数后应更新识别规则。
+
+## 采集 Adreno 硬件指标
+
+将 `$cli` 指向已解压的 Snapdragon Profiler CLI **Android** 目录，其中包含 `sdpcli` 和配套的 `libsysmon*.so`。这些文件由使用者从高通获得，不随代码分发。已在 2026.8 版验证。采集器通过 ADB 临时部署到独立目录，退出时清理，不安装分析 Layer。省略 `--sdpcli` 可保持三轮流程。
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/pose0 --pose 0 --frames 720 --period 10 --sdpcli "$cli"
+```
+
+- 全部指标一起打开时，部分计数器可能返回占位零值。第四轮按 `sdpcli r l -v` 返回的名称分组，使用本机 ID 依次采集几何、着色、纹理带宽和存储指标。未知指标另列一组。每组 36 个 100 ms 窗口，舍弃首个窗口，`--period` 只影响 L2。
+- `counters/` 保存指标目录、分组帧号范围、原始 CSV、QProfiler 日志以及独立的帧记录。帧号范围包含 CLI 启停时间。每组前后检查应用前台状态、进程号与帧号进度。完整性检查拒绝缺行、缺列和重复列。
+- `layers.json` 中的 `L3.sdpcli` 保留 CLI 原始单位。HTML 把带宽转换为十进制 GB/s。超出范围或非有限的窗口单独计数，硬件采集器提示不可监测时不计算分位数。全零、定义异常、最高频率回退单独标记。Trace 初始化警告与 Realtime 结果同时保留。
+- LRZ Pixels Killed 是整个窗口的全设备计数。不能从中单独推导 Opaque MDI 的剔除率。对照 L2 的 VS、FS 调用量、L3 中的 SYSMEM 绘制顺序及 LRZ 关闭位置，最后以独立计时轮的整帧 GPU P95 和呈现间隔验证。LRZ 结束状态不能说明此前每个绘制的状态。
 
 ## 在其他构建中使用
 
@@ -50,6 +63,9 @@ try {
 ```powershell
 python tools/android/gpu_layers.py --index $run/isa/raw/index.tsv --log $run/detail/frame.log --trace $run/detail/trace.txt --timing $run/timing/frame.log --warmup 120 --frames 720 --out $run/recomputed.json
 python -m unittest discover -s tools/android -p test_gpu_layers.py
+python -m unittest discover -s tools/android -p test_sdpcli.py
 ```
+
+复算时若采集了第四轮，在 `gpu_layers.py` 命令末尾加上 `--counters "$run/counters"`。保留原始 `timing/frame.log` 作为 L4 输入。需要合并 KGSL 探测时再传入同设备的 `--kgsl`。
 
 [Vulkan 查询规范](https://docs.vulkan.org/spec/latest/chapters/queries.html)说明了流水线统计和查询可用性的语义。对比时同时保留驱动版本、运行配置、场景、着色器哈希与实际样本数。

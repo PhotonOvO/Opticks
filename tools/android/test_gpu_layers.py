@@ -85,7 +85,7 @@ ir\tp7-e1\t2\tIR3 Assembly\t1\t125\tp7-e1-2.txt
 6000000 +5999997: end_draw_ib_sysmem
 4 -5999996: start_draw fs_sha1={digest}
 5000004 +5000000: end_draw
-6000100 +1000096: end_render_pass tiledRender=false, drawCount=4
+6000100 +1000096: end_render_pass tiledRender=false, drawCount=1, lrzDisableReason=changed, lrzDisabledAtDraw=1, lrzStatus=DISABLED
 """
         trace = self.file("trace", "1 +0: start_cmd_buffer\n2 +1: end_cmd_buffer\n"
                           + (frame+"7000000 +1: end_cmd_buffer\n")*2 + frame)
@@ -93,6 +93,9 @@ ir\tp7-e1\t2\tIR3 Assembly\t1\t125\tp7-e1-2.txt
         self.assertEqual(summary["shader_matches"]["fragmentOpaqueMain"], ["p7-e1"])
         self.assertEqual(summary["event_ms"]["fragmentOpaqueMain"]["mean"], 5)
         self.assertEqual(summary["modes"], {"SYSMEM": 1})
+        self.assertEqual(summary["draw_orders"], {"fragmentOpaqueMain": 1})
+        self.assertEqual(summary["lrz_disabled_at_draw"], {"1": 1})
+        self.assertEqual(summary["lrz_status"], {"DISABLED": 1})
         self.assertEqual(summary["missing"], 1)
 
 

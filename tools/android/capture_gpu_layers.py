@@ -1,4 +1,4 @@
-"""Three short, separate runs of Opticks GPU Test on a connected Android tablet."""
+"""Separate ISA, workload, timing and optional hardware counter runs of Opticks GPU Test."""
 import argparse
 import contextlib
 import json
@@ -12,6 +12,7 @@ from pathlib import Path
 
 import gpu_layers
 import report_gpu_layers
+import sdpcli
 
 PACKAGE = "com.opticks.turnip"
 LAUNCHER = "dev.opticks.gpulauncher"
@@ -53,7 +54,7 @@ class Device:
                     raise RuntimeError(f"Cannot set {name}")
             yield
 
-    def run(self, dest, kind, pose, end, period):
+    def run(self, dest, kind, pose, end, period, sdpcli_dir=None):
         focus = self.focus()
         if PACKAGE in focus or not re.search(r"(?:com\.miui\.home|launcher|gpulauncher)", focus, re.I):
             raise RuntimeError("Return to the home screen before capturing")
@@ -104,6 +105,14 @@ class Device:
                 dims = set(re.findall(r"render=(\d+x\d+) viewport=(\d+x\d+)", log))
                 if dims != {("1280x720", "1280x720")} or not all(x in log for x in required):
                     raise RuntimeError(f"Unexpected configuration, inspect {dest / 'log.txt'}")
+                if kind == "counters":
+                    def check_frame():
+                        if PACKAGE not in self.focus() or self.shell("pidof " + PACKAGE) != pid:
+                            raise RuntimeError("Target changed during counter collection")
+                        tail = self.shell(f"tail -n 1500 {remote}")
+                        return int(re.findall(r"frame_id=(\d+) gpu_span_ms=", tail)[-1])
+
+                    sdpcli.capture(self, sdpcli_dir, dest, pose, check_frame)
                 subprocess.run(self.adb + ["pull", remote, str(dest / "frame.log")], check=True, timeout=60)
             finally:
                 self.shell("am force-stop " + PACKAGE)
@@ -130,22 +139,35 @@ def main():
     parser.add_argument("--frames", type=int, default=480)
     parser.add_argument("--period", type=int, default=10)
     parser.add_argument("--kgsl", type=Path)
+    parser.add_argument("--sdpcli", type=Path, metavar="DIR",
+                        help="Extracted Android CLI directory. Adds a dedicated realtime counter run.")
     args = parser.parse_args()
     if not 180 <= args.frames <= 3600 or not 1 <= args.period <= min(args.frames, 600):
         parser.error("Choose 180–3600 measured frames and a sample period of 1–600 within the run")
     d = Device(args.serial)
+    if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
+        parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":
         parser.error("This test harness targets Android user 0")
     args.out.mkdir(parents=True)
     for kind in ("isa", "detail", "timing"):
         d.run(args.out / kind, kind, args.pose, 300 if kind == "isa" else args.frames+120, args.period)
+    counters = None
+    if args.sdpcli:
+        counters = args.out / "counters"
+        d.run(counters, "counters", args.pose, 180, args.period, args.sdpcli)
     report = gpu_layers.analyze(args.out / "isa/raw/index.tsv", args.out / "detail/frame.log",
                                 args.out / "detail/trace.txt", args.out / "timing/frame.log",
-                                args.kgsl, 120, args.frames)
+                                args.kgsl, 120, args.frames, counters)
     report["pose"] = args.pose
     (args.out / "layers.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (args.out / "index.html").write_text(report_gpu_layers.render([report]), encoding="utf-8")
     print("GPU", report["L4"]["gpu_ms"])
+    if counters:
+        stats = report["L3"]["sdpcli"]
+        print("Realtime metrics with nonzero samples", stats["nonzero"], "/", len(stats["metrics"]))
+        if not stats["nonzero"]:
+            raise RuntimeError("No nonzero realtime GPU counters")
     if (not report["L1"]["executables"] or report["L1"]["errors"] or
             not report["L2"]["scopes"] or report["L2"]["read_errors"] or
             report["L3"]["turnip"]["missing"] or report["L4"]["missing_intervals"]):
