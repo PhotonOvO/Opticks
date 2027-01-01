@@ -13,9 +13,12 @@ from opaque_probe import (command_breakdown, extract, frame_switches,
 
 COMPUTE = ("grassClear", "grassBlades")
 FRAGMENT = ("fragmentOpaqueMain", "fragmentMdiMain", "grassSurface", "fragmentHdrMain")
-SEGMENTS = ("grassClear", "to_blades", "grassBlades", "to_pass", "setup",
-            "opaque", "to_alpha", "alpha", "to_grass", "grassSurface",
-            "to_lighting", "lighting", "tail")
+GRASS_FIRST = ("grassSurface", "fragmentOpaqueMain", "fragmentMdiMain", "fragmentHdrMain")
+PREFIX = ("grassClear", "to_blades", "grassBlades", "to_pass", "setup")
+SUFFIX = ("to_lighting", "lighting", "tail")
+LATE = PREFIX + ("opaque", "to_alpha", "alpha", "to_grass", "grassSurface") + SUFFIX
+EARLY = PREFIX + ("grassSurface", "to_opaque", "opaque", "to_alpha", "alpha") + SUFFIX
+SEGMENTS = LATE + ("to_opaque",)
 
 
 class RouteCapture(Device):
@@ -66,17 +69,25 @@ class TileMarkers:
             # report the same switch and must not mask an uninstrumented frame.
             ticks = int(clock[1]) if clock else 0
             self.clock_errors.append(abs(ticks * 1_000_000_000 // 19_200_000 - stamp) if ticks else None)
-            valid = (self.in_command and tuple(self.fragments) == FRAGMENT
+            order = tuple(self.fragments)
+            valid = (self.in_command and order in (FRAGMENT, GRASS_FIRST)
                      and tuple(item[0] for item in self.compute) == COMPUTE)
-            self.frames.append((*self.compute[0][1:], *self.compute[1][1:], self.start) if valid else None)
+            if valid:
+                prefix = (*self.compute[0][1:], *self.compute[1][1:], self.start)
+                self.frames.append((prefix, order == GRASS_FIRST))
+            else:
+                self.frames.append(None)
             self.start = None
 
 
-def segments(bounds, overlap):
-    if len(bounds) != len(SEGMENTS) + 1 or sorted(bounds) != list(bounds):
+def segments(bounds, overlap, grass_first=False):
+    labels = EARLY if grass_first else LATE
+    if len(bounds) != len(labels) + 1 or sorted(bounds) != list(bounds):
         raise ValueError("Unordered tile timestamps")
-    row = {}
-    for name, start, end in zip(SEGMENTS, bounds[:-1], bounds[1:], strict=True):
+    # Keep an identical CSV schema for both orders. The unused gap is zero.
+    row = {name + suffix: 0.0 for name in SEGMENTS for suffix in ("_ms", "_switch_ms")}
+    row["grass_first"] = int(grass_first)
+    for name, start, end in zip(labels, bounds[:-1], bounds[1:], strict=True):
         off = overlap(start, end)
         row[name + "_ms"] = (end - start - off) / 1e6
         row[name + "_switch_ms"] = off / 1e6
@@ -101,16 +112,17 @@ def analyze(trace, log, executables, warmup, frames):
         raise ValueError("Expected two grass dispatches and four matching SYSMEM draws per frame")
 
     rows, intervals, extended = [], [], []
-    for scene, prefix, group, command in zip(*selected, strict=True):
-        first, _, last_draw, ib, end = scene
+    for scene, (prefix, grass_first), group, command in zip(*selected, strict=True):
+        _, _, last_draw, ib, end = scene
         if not command[0] <= prefix[0] or not last_draw <= ib <= end <= command[1]:
             raise ValueError("Invalid SYSMEM command bounds")
         bounds = (*prefix, *(stamp for draw in group for stamp in draw), end)
-        rows.append(segments(bounds, overlap))
+        rows.append(segments(bounds, overlap, grass_first))
         # Expand the timed window back to the start of the grass clear.
         start = prefix[0]
-        intervals.append(((end - start) / 1e6, overlap(first, scene[1]) / 1e6,
-                          (overlap(start, first) + overlap(scene[1], last_draw)) / 1e6,
+        opaque_start, opaque_end = group[1 if grass_first else 0]
+        intervals.append(((end - start) / 1e6, overlap(opaque_start, opaque_end) / 1e6,
+                          (overlap(start, opaque_start) + overlap(opaque_end, last_draw)) / 1e6,
                           overlap(last_draw, end) / 1e6))
         extended.append((start, *scene[1:]))
 
@@ -136,6 +148,7 @@ def analyze(trace, log, executables, warmup, frames):
         return {k: gpu_layers.distribution(row[k] for row in group) for k in rows[0] if k.endswith("_ms")}
 
     return rows, dict(clock_error_ns=clock, observed_pairs=len(pairs),
+                      grass_first_frames=sum(row["grass_first"] for row in rows),
                       all_frames=stats(rows), slowest_5pct=stats(slow))
 
 

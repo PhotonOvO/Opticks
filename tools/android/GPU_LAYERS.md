@@ -209,6 +209,8 @@ python tools/android/tile_route.py "$run/route-switch" --isa "$run/isa/raw/index
 
 每帧按导出哈希匹配草地清理、草叶计算、Opaque、Alpha、草地合成和光照。以整帧 GPU 时间选出同一批最慢 5%，再比较各段均值。每段的 `*_ms` 已扣除记录到的切出交集，`*_switch_ms` 为交集本身。切换快照先取并集，跨越两个阶段的时间按边界分摊。丢失草地工作、程序不匹配或时间窗口越界会导致校验失败。
 
+做草地遮挡对照时，用 `tile_route.py` 逐帧核对顺序。支持 Opaque → Alpha → 草地 → 光照和草地 → Opaque → Alpha → 光照两种布局。CSV 中 `grass_first` 为 1 时，`to_opaque_ms` 记录草地到 Opaque 的间隔，`to_grass_ms` 为零。为 0 时，`to_grass_ms` 记录 Alpha 到草地的间隔，`to_opaque_ms` 为零。JSON 中 `grass_first_frames` 统计前置草地的帧数。`opaque_probe.py` 单独执行时仍假定第一次绘制为 Opaque。新增深度绘制时需另查 `tiledRender` 和实际绘制次数，避免把 GMEM 分块重放当作同一条 SYSMEM 时间线。
+
 `tile_boundary_ms` 是 TileDeferred 计时中未被草地清理开始至主通道结束覆盖的部分。`outside_ms` 是其余帧时间减去主窗口之外可确认的切出。两项都可能包含未识别的等待。用它们加上 13 个阶段的剩余时间以及 `switch_min_ms` 可还原整帧 GPU 时间。此诊断影响执行节奏，最终收益以关闭跟踪后的独立运行判断。
 
 ## 离线复算

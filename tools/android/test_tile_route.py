@@ -6,7 +6,7 @@ from opaque_probe import switch_overlap
 from tile_route import COMPUTE, FRAGMENT, SEGMENTS, analyze
 
 
-def sample(ordinal, switch=(0, 0)):
+def sample(ordinal, switch=(0, 0), order=(2, 3, 4, 5)):
     """One 6 ms command. The GPU frame timer covers the middle 5 ms."""
     offset = ordinal * 10_000_000
 
@@ -21,7 +21,7 @@ def sample(ordinal, switch=(0, 0)):
     lines.append(event(1200, "start_render_pass attachment_count=6,"))
     lines.append(event(4750, "end_draw_ib_sysmem"))
     for index, start in enumerate((1300, 2500, 3300, 3900)):
-        lines.append(event(start, f"start_draw fs_sha1={index+2},"))
+        lines.append(event(start, f"start_draw fs_sha1={order[index]},"))
         lines.append(event(start + 500, "end_draw"))
     lines.append(event(4800, f"end_render_pass tiledRender=false, p0Away={away}, "
                              f"p0Back={back}, p0Now={(offset + 4_800_000)*192//10000}"))
@@ -64,6 +64,28 @@ class TileRouteTest(unittest.TestCase):
         self.assertEqual(rows[1]["switch_min_ms"], 0)
         self.assertAlmostEqual(sum(rows[0][s + "_ms"] for s in SEGMENTS), 3.5)
         self.assertEqual(stats["slowest_5pct"]["gpu_ms"]["mean"], 5.5)
+
+    def test_grass_before_opaque_in_mixed_route(self):
+        # 1.6 to 2.7 ms crosses the first draw, the transition and the second draw.
+        self.trace.write_text(sample(0, (30720, 51840), (4, 2, 3, 5)) + sample(1))
+        rows, stats = analyze(self.trace, self.log, self.programs, 0, 2)
+        first, last = rows
+        self.assertEqual(stats["grass_first_frames"], 1)
+        self.assertEqual([r["grass_first"] for r in rows], [1, 0])
+        self.assertEqual(set(first), set(last))
+        self.assertAlmostEqual(first["grassSurface_switch_ms"], .2)
+        self.assertAlmostEqual(first["to_opaque_switch_ms"], .7)
+        self.assertAlmostEqual(first["opaque_switch_ms"], .2)
+        self.assertAlmostEqual(first["to_alpha_ms"], .3)
+        self.assertEqual(first["to_grass_ms"], 0)
+        self.assertAlmostEqual(last["to_grass_ms"], .3)
+        self.assertEqual(last["to_opaque_ms"], 0)
+        self.assertAlmostEqual(first["tile_switch_ms"], 1.1)
+
+    def test_unrecognized_draw_order_is_not_treated_as_grass_first(self):
+        self.trace.write_text(sample(0, order=(4, 3, 2, 5)))
+        with self.assertRaisesRegex(ValueError, "matching SYSMEM"):
+            analyze(self.trace, self.log, self.programs, 0, 1)
 
     def test_bad_warmup_is_skipped_but_offset_preserved(self):
         self.trace.write_text(sample(0).replace("cs_sha1=1", "cs_sha1=2") + sample(1))
