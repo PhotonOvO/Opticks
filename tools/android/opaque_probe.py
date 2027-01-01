@@ -5,6 +5,7 @@ Only timing runs count towards frame P95. A switch trace additionally requires
 the timestamp-instrumented Turnip driver, not a stock or counter-only capture.
 """
 import argparse
+from bisect import bisect_right
 import json
 import re
 import statistics
@@ -88,7 +89,7 @@ class Probe(Device):
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
 
-def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None):
+def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None, *, on_event=None):
     """Pair by event type. SYSMEM prints the end of the IB before its nested draws."""
     passes, pairs, clocks = [], set(), []
     scene, opaque, ib = None, None, None
@@ -101,6 +102,8 @@ def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None):
                 continue
             stamp, name, args = match.groups()
             stamp = int(stamp)
+            if on_event is not None:
+                on_event(stamp, name, args)
             if name == "start_cmd_buffer" and command_windows is not None:
                 command = stamp, len(passes)
             elif name == "end_cmd_buffer" and command is not None:
@@ -353,6 +356,32 @@ def command_breakdown(commands, passes, rows, overlap):
                 remaining=summarize([s for s in samples if s["frame"] not in slow]))
 
 
+def switch_overlap(pairs):
+    """Measure the union of observed switch intervals without scanning the route per draw."""
+    starts, ends, prefix = [], [], [0]
+    for away, back in sorted(pairs):
+        if back <= away:
+            raise ValueError("Invalid switch interval")
+        if ends and away <= ends[-1]:
+            prefix[-1] += max(0, back - ends[-1])
+            ends[-1] = max(ends[-1], back)
+        else:
+            starts.append(away)
+            ends.append(back)
+            prefix.append(prefix[-1] + back - away)
+
+    def covered_until(stamp):
+        i = bisect_right(ends, stamp)
+        return prefix[i] + (max(0, stamp - starts[i]) if i < len(starts) else 0)
+
+    def overlap(start, end):
+        if end < start:
+            raise ValueError("Unordered switch window")
+        return covered_until(end) - covered_until(start)
+
+    return overlap
+
+
 def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES, *, frame_log=None):
     # Prefix and full-depth sweeps require matched live programs.
     shaders = [] if modes in (SWEEPS[25], SWEEPS[33]) else None
@@ -365,17 +394,7 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
     if len(clocks) < frames or gpu_layers.distribution(clocks)["p50"] > 100_000:
         raise ValueError("Missing or mismatched clock control. Check indirects and driver version.")
 
-    def overlap(draw, end):
-        # Multiple later snapshots may contain the same switch. Count its intersection once.
-        covered = 0
-        cursor = draw
-        for away, back in pairs:
-            if away >= end:
-                break
-            if back > cursor:
-                covered += max(0, min(back, end) - max(cursor, away))
-                cursor = back
-        return covered
+    overlap = switch_overlap(pairs)
 
     gaps, after_ib, overlaps, residuals = [], [], [], []
     opaque_gross, opaque_net = [], []

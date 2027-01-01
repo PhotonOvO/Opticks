@@ -1,0 +1,169 @@
+"""Correlate the M60 software grass and SYSMEM draw timeline with slow GPU frames."""
+import argparse
+import csv
+import json
+import re
+from pathlib import Path
+
+import gpu_layers
+from capture_gpu_layers import Device
+from opaque_probe import (command_breakdown, extract, frame_switches,
+                          slowest_frames, switch_overlap)
+
+
+COMPUTE = ("grassClear", "grassBlades")
+FRAGMENT = ("fragmentOpaqueMain", "fragmentMdiMain", "grassSurface", "fragmentHdrMain")
+SEGMENTS = ("grassClear", "to_blades", "grassBlades", "to_pass", "setup",
+            "opaque", "to_alpha", "alpha", "to_grass", "grassSurface",
+            "to_lighting", "lighting", "tail")
+
+
+class RouteCapture(Device):
+    def settings(self, properties):
+        return super().settings({**properties, "mesa.gpu.traces": "print,indirects", "mgip.stats": "0"})
+
+
+class TileMarkers:
+    """Match the two compute dispatches and four draw programs by executable digest."""
+
+    def __init__(self, executables):
+        self.entries = {e["digest"]: e["entry"] for e in executables.values() if e.get("digest")}
+        self.frames = []
+        self.clock_errors = []
+        self.reset()
+
+    def reset(self):
+        self.start = None
+        self.compute = []
+        self.fragments = []
+        self.current = None
+        self.in_command = False
+
+    def program(self, args, stage):
+        match = re.search(rf"\b{stage}_sha1=([0-9a-f]+),", args)
+        return self.entries.get(match[1]) if match else None
+
+    def observe(self, stamp, event, args):
+        if event == "start_cmd_buffer":
+            self.reset()
+            self.in_command = True
+        elif event == "end_cmd_buffer":
+            self.reset()
+        elif event == "start_compute":
+            self.current = (self.program(args, "cs"), stamp)
+        elif event == "end_compute":
+            if self.current and self.current[0] in COMPUTE:
+                self.compute.append((*self.current, stamp))
+            self.current = None
+        elif event == "start_render_pass" and "attachment_count=6," in args:
+            self.start = stamp
+            self.fragments = []
+        elif event == "start_draw" and self.start is not None:
+            self.fragments.append(self.program(args, "fs"))
+        elif event == "end_render_pass" and self.start is not None:
+            clock = re.search(r"p0Away=\d+, p0Back=\d+, p0Now=(\d+)", args)
+            # The snapshot must belong to this pass. Other passes can also
+            # report the same switch and must not mask an uninstrumented frame.
+            ticks = int(clock[1]) if clock else 0
+            self.clock_errors.append(abs(ticks * 1_000_000_000 // 19_200_000 - stamp) if ticks else None)
+            valid = (self.in_command and tuple(self.fragments) == FRAGMENT
+                     and tuple(item[0] for item in self.compute) == COMPUTE)
+            self.frames.append((*self.compute[0][1:], *self.compute[1][1:], self.start) if valid else None)
+            self.start = None
+
+
+def segments(bounds, overlap):
+    if len(bounds) != len(SEGMENTS) + 1 or sorted(bounds) != list(bounds):
+        raise ValueError("Unordered tile timestamps")
+    row = {}
+    for name, start, end in zip(SEGMENTS, bounds[:-1], bounds[1:], strict=True):
+        off = overlap(start, end)
+        row[name + "_ms"] = (end - start - off) / 1e6
+        row[name + "_switch_ms"] = off / 1e6
+    return row
+
+
+def analyze(trace, log, executables, warmup, frames):
+    if frames <= 0 or warmup < 0:
+        raise ValueError("Invalid frame range")
+    markers = TileMarkers(executables)
+    draws, commands = [], []
+    passes, pairs, _ = extract(trace, draw_windows=draws, command_windows=commands,
+                               on_event=markers.observe)
+    window = slice(warmup, warmup + frames)
+    errors = markers.clock_errors[window]
+    if len(errors) != frames or any(e is None or e > 100_000 for e in errors):
+        raise ValueError("Missing or inconsistent GPU clock markers")
+    clock = gpu_layers.distribution(errors)
+    overlap = switch_overlap(pairs)
+    selected = (passes[window], markers.frames[window], draws[window], commands[window])
+    if any(len(seq) != frames or None in seq for seq in selected):
+        raise ValueError("Expected two grass dispatches and four matching SYSMEM draws per frame")
+
+    rows, intervals, extended = [], [], []
+    for scene, prefix, group, command in zip(*selected, strict=True):
+        first, _, last_draw, ib, end = scene
+        if not command[0] <= prefix[0] or not last_draw <= ib <= end <= command[1]:
+            raise ValueError("Invalid SYSMEM command bounds")
+        bounds = (*prefix, *(stamp for draw in group for stamp in draw), end)
+        rows.append(segments(bounds, overlap))
+        # Expand the timed window back to the start of the grass clear.
+        start = prefix[0]
+        intervals.append(((end - start) / 1e6, overlap(first, scene[1]) / 1e6,
+                          (overlap(start, first) + overlap(scene[1], last_draw)) / 1e6,
+                          overlap(last_draw, end) / 1e6))
+        extended.append((start, *scene[1:]))
+
+    timers = frame_switches(log, warmup, intervals)["rows"]
+    observed = command_breakdown(commands[window], extended, timers, overlap)["rows"]
+    for row, timer, off in zip(rows, timers, observed, strict=True):
+        row.update(frame=timer["frame"], gpu_ms=timer["gpu_ms"], tile_ms=timer["tile_ms"],
+                   tile_boundary_ms=timer["tile_ms"] - timer["window_ms"],
+                   tile_switch_ms=timer["switch_ms"], switch_min_ms=off["lower_ms"],
+                   switch_max_ms=off["upper_ms"])
+        row["outside_ms"] = row["gpu_ms"] - row["tile_ms"] - off["before_ms"] - off["after_ms"]
+        # Include all known switch intervals just once, even if a switch spans several draws.
+        total = (sum(row[k + "_ms"] for k in SEGMENTS) + row["switch_min_ms"]
+                 + row["tile_boundary_ms"] + row["outside_ms"])
+        if abs(total - row["gpu_ms"]) > 1e-6:
+            raise ValueError(f"Inconsistent timeline at frame {row['frame']}")
+    slow = slowest_frames(rows)
+    ids = {row["frame"] for row in slow}
+    for row in rows:
+        row["slow"] = int(row["frame"] in ids)
+
+    def stats(group):
+        return {k: gpu_layers.distribution(row[k] for row in group) for k in rows[0] if k.endswith("_ms")}
+
+    return rows, dict(clock_error_ns=clock, observed_pairs=len(pairs),
+                      all_frames=stats(rows), slowest_5pct=stats(slow))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, help="Switch trace folder with frame.log and trace.txt")
+    parser.add_argument("--isa", type=Path, required=True, help="Matching raw/index.tsv from an ISA run")
+    parser.add_argument("--serial", help="Capture a fresh route into a new folder on this device")
+    parser.add_argument("--frames", default=7200, type=int)
+    args = parser.parse_args()
+    if not 1 <= args.frames <= 7200:
+        parser.error("Expected 1 to 7200 frames")
+    isa = gpu_layers.compile_stats(args.isa)
+    if isa["errors"]:
+        parser.error("Incomplete shader export")
+    folder = args.folder
+    if args.serial:
+        if folder.exists():
+            parser.error("Capture requires a new destination")
+        RouteCapture(args.serial).run(folder, "detail", -1, args.frames + 120, 10)
+    rows, report = analyze(folder / "trace.txt", folder / "frame.log", isa["executables"], 120, args.frames)
+    with (folder / "tile_frames.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    (folder / "tile_route.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print("Diagnostic GPU ms", report["all_frames"]["gpu_ms"], "slow frames", sum(r["slow"] for r in rows))
+
+
+if __name__ == "__main__":
+    main()

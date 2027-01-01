@@ -190,6 +190,21 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 命令缓冲时长减去本帧 GPU 时间得到两端合计的额外时长。为避免把帧外等待算入帧内，工具从两端各排除这段时长并计入 50 ns 的打印舍入误差，再与已验证的主绘制窗口合并。`before_ms`、`main_ms`、`after_ms` 的和为 `lower_ms`。`upper_ms` 取命令缓冲内的切出交集与计时上限的较小值。上下界只描述记录到的切出与帧计时的重叠，不包括未被快照捕获的切换，也不能指认切入的进程。正式排名仍用关闭跟踪的整帧 GPU P95。
 
+## 移动路线的 TileDeferred 慢帧
+
+`tile_route.py` 适用于带切换时间戳的 Turnip、单命令缓冲、四次绘制的 SYSMEM 主通道和软件草地。先从相同着色器的 ISA 采集目录取得 `raw/index.tsv`。脚本默认分析预热 120 帧之后的 7,200 帧。
+
+```powershell
+python tools/android/tile_route.py "$run/route-switch" --isa "$run/isa/raw/index.tsv" --serial $serial
+python tools/android/tile_route.py "$run/route-switch" --isa "$run/isa/raw/index.tsv"
+```
+
+第一条会占用真机并要求新的目标目录。第二条只从现有 `trace.txt` 和 `frame.log` 复算。两条都写出 `tile_frames.csv` 和 `tile_route.json`。缩短路线时给两条命令传入相同的 `--frames`。
+
+每帧按导出哈希匹配草地清理、草叶计算、Opaque、Alpha、草地合成和光照。以整帧 GPU 时间选出同一批最慢 5%，再比较各段均值。每段的 `*_ms` 已扣除记录到的切出交集，`*_switch_ms` 为交集本身。切换快照先取并集，跨越两个阶段的时间按边界分摊。丢失草地工作、程序不匹配或时间窗口越界会导致校验失败。
+
+`tile_boundary_ms` 是 TileDeferred 计时中未被草地清理开始至主通道结束覆盖的部分。`outside_ms` 是其余帧时间减去主窗口之外可确认的切出。两项都可能包含未识别的等待。用它们加上 13 个阶段的剩余时间以及 `switch_min_ms` 可还原整帧 GPU 时间。此诊断影响执行节奏，最终收益以关闭跟踪后的独立运行判断。
+
 ## 离线复算
 
 ```powershell
