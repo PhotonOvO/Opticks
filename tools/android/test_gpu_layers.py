@@ -103,6 +103,31 @@ workload_unavailable=3
         self.assertIn("OpaqueMDI", html)
         self.assertNotIn("99.000", html)
 
+    def test_draw_replays_are_grouped_by_render_path(self):
+        def frame(tiled, draws, tiles):
+            trace = ["0 +0: start_cmd_buffer", "1 +1: start_render_pass attachment_count=6"]
+            for i in range(tiles + 1):
+                event = "draw_ib_sysmem" if not tiled else ("binning_ib" if i == 0 else "draw_ib_gmem")
+                trace.append(f"2 +1: start_{event}")
+                trace.extend(["3 +1: start_draw", "4 +1: end_draw"] * draws)
+                trace.append(f"5 +1: end_{event}")
+            trace.append(f"6 +1: end_render_pass tiledRender={str(tiled).lower()}, drawCount={draws}")
+            trace.append("7 +1: end_cmd_buffer")
+            return "\n".join(trace) + "\n"
+
+        trace = self.file("mixed", frame(False, 2, 0) + frame(False, 4, 0)
+                          + frame(True, 5, 14) + frame(False, 5, 0) + frame(True, 5, 14))
+        report = trace_stats(trace, {}, 1, 4)
+        paths = {(p["mode"], p["draw_count"]): p for p in report["render_paths"]}
+        self.assertEqual(set(paths), {("SYSMEM", 4), ("SYSMEM", 5), ("GMEM", 5)})
+        tiled = paths["GMEM", 5]
+        self.assertEqual(tiled["frames"], 2)
+        self.assertEqual(tiled["draw_events"]["p50"], 75)
+        self.assertEqual(tiled["binning_passes"]["p50"], 1)
+        self.assertEqual(tiled["tile_passes"]["p50"], 14)
+        self.assertEqual(paths["SYSMEM", 5]["draw_events"]["p50"], 5)
+        self.assertEqual(paths["SYSMEM", 4]["tile_passes"]["p50"], 0)
+
     def test_shader_match_with_reordered_timestamps_and_partial_tail(self):
         digest = "a"*64
         self.file("p7-e1-2.txt", f"Native code with blake3 {digest}:\n")

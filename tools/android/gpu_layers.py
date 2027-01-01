@@ -133,6 +133,7 @@ def trace_stats(path, executables, warmup, frames):
     render = None
     modes, reasons, layouts, lrz = Counter(), Counter(), Counter(), Counter()
     lrz_draws, lrz_states, draw_orders = Counter(), Counter(), Counter()
+    paths = defaultdict(lambda: defaultdict(list))
     completed = 0
     rows = []
 
@@ -160,6 +161,17 @@ def trace_stats(path, executables, warmup, frames):
         # GMEM can replay individual draws per tile. Only show an unambiguous
         # single SYSMEM sequence, sorted by GPU timestamp rather than log order.
         draws = start.get("draws", [])
+        # One GMEM draw can appear in binning and again in multiple tiles.
+        # Count observed events in this render pass, never infer them from the
+        # configured number of bins or mix them with an untiled frame.
+        count = info.get("drawCount", "")
+        path_key = (mode, int(count) if count.isdecimal() else None,
+                    info.get("forceRenderModeReason") or "auto")
+        group = paths[path_key]
+        group["draw_events"].append(len(draws))
+        group["binning_passes"].append(start.get("binning_ib", 0))
+        group["tile_passes"].append(start.get("draw_ib_gmem", 0))
+        group["render_pass_ms"].append(main[0][1])
         if mode == "SYSMEM" and draws and str(len(draws)) == info.get("drawCount"):
             draw_orders[" → ".join(key for _, key in sorted(draws))] += 1
         for key, duration, digest, vertex in rows:
@@ -225,10 +237,15 @@ def trace_stats(path, executables, warmup, frames):
                 rows.append(("main_render_pass", ms, start, info))
                 render = None
             else:
+                if name in ("binning_ib", "draw_ib_gmem"):
+                    render[name] = render.get(name, 0) + 1
                 rows.append((name, ms, None, None))
     matched = {k: sorted(v) for k, v in matched.items()}
+    render_paths = [dict(mode=mode, draw_count=count, reason=reason, frames=len(group["render_pass_ms"]),
+                         **{k: distribution(values) for k, values in group.items()})
+                    for (mode, count, reason), group in paths.items()]
     return dict(scene_samples=sum(modes.values()), missing=frames-sum(modes.values()),
-                modes=modes, mode_reasons=reasons, layout=layouts,
+                modes=modes, mode_reasons=reasons, layout=layouts, render_paths=render_paths,
                 lrz_disable=lrz, lrz_disabled_at_draw=lrz_draws, lrz_status=lrz_states,
                 draw_counts=counts, draw_orders=draw_orders, shader_matches=matched,
                 event_ms={k: distribution(v) for k, v in t.items()})
