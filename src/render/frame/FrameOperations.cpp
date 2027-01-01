@@ -1085,6 +1085,9 @@ namespace demo
 			.alphaTestPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestPipelineHandle(),
 			.opaqueMDIPipeline = m_surfaceFeature.pipelines.getGBufferOpaqueMDIPipelineHandle(),
 			.alphaTestMDIPipeline = m_surfaceFeature.pipelines.getGBufferAlphaTestMDIPipelineHandle(),
+#ifdef MGIP_OPAQUE_PROBE
+            .geometryProbes = m_surfaceFeature.pipelines.geometryProbes,
+#endif
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
             .grassDevice = &m_submission.getRHIDevice(),
             .grassColors = m_sceneTargets.getGBufferFormats(),

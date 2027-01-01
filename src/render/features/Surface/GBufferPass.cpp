@@ -1,4 +1,7 @@
 #include "GBufferPass.h"
+#ifdef MGIP_OPAQUE_PROBE
+#include "../../../core/FrameTrace.h"
+#endif
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
 #include "../../resources/GrassRaster.h"
 #endif
@@ -303,7 +306,21 @@ namespace demo
 #endif
 			if (drawReady)
 			{
-				enc->setPipeline(alphaTest ? view.alphaTestMDIPipeline : view.opaqueMDIPipeline);
+				auto pipeline = alphaTest ? view.alphaTestMDIPipeline : view.opaqueMDIPipeline;
+#ifdef MGIP_OPAQUE_PROBE
+                if (!alphaTest && !view.geometryProbes.empty() && !view.geometryProbes.front().isNull())
+                {
+                    // Reverse adjacent blocks to balance order and sample all jitter phases.
+                    const auto count = view.geometryProbes.size();
+                    const auto phase = context.frameNumber % count;
+                    const auto slot = (context.frameNumber / count) % 2 ? count - 1 - phase : phase;
+                    pipeline = view.geometryProbes[slot];
+                    if (frame_trace::trace)
+                        std::fprintf(frame_trace::trace, "geometry_probe %llu %zu\n",
+                                     static_cast<unsigned long long>(context.frameNumber), size_t(slot));
+                }
+#endif
+				enc->setPipeline(pipeline);
 				enc->bindVertexBuffer(0, vertexBuffer, 0);
 				enc->bindIndexBuffer(indexBuffer, 0, rhi::IndexFormat::uint32);
 				enc->setArgumentTable(rhi::ShaderStage::fragment, shaderio::LSetTextures,

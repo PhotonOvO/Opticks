@@ -76,10 +76,26 @@ python tools/android/opaque_probe.py --serial $serial --out $out/shaders --pose 
 | 5 / 10 | 跳过粗糙度抗锯齿，或将运动向量写零 |
 | 6 | 跳过全部材质纹理路径，包括草地颜色层，仍计算几何法线和运动向量 |
 | 7 / 8 | 输出常量到 4 个目标，或同时屏蔽全部颜色写入。对比这两档可观测驱动消除写入及相关着色工作的合计影响 |
+| 11 / 12 | 沿用模式 8，依次关闭深度写入、关闭深度读写 |
+| 13 / 14 | 沿用模式 12，分别剔除正反两面、开启 rasterizer discard |
+| 15 / 16 / 17 | 保持 discard，VS 依次输出常量、读取位置、读取位置并执行刚体变换 |
+| 18 | 用模式 17 的 VS 恢复光栅化和深度读写，省略蒙皮及草片变形 |
+| 19 | 每帧切换一档，8 和 11 至 18 按正反顺序交替，18 帧一轮 |
 
 只用 `timing` 的整帧分布评估 P95。`diagnostic` 在同一次启动关联 ISA、工作量和 Turnip 绘制事件。各模式可能改变编译器消除的顶点输出、附件压缩率和后续光照成本，耗时差不能相加。
 
 `--kind switch --modes 0` 另需带上下文切出和切回时间戳的测试版 Turnip。它要求 `end_render_pass` 记录同一 19.2 MHz 计时器的 `p0Away`、`p0Back` 及校验用的 `p0Now`。脚本启用 `print,indirects`，关闭查询，按 GPU 时间戳计算切换区间与光照最后一次绘制结束至主 RenderPass 结束之间的交集。多次快照会去重，0.8 ms 以上计为长间隔。快照只保留最近的切换，漏记不能证明没有抢占。未采到有效时钟时应丢弃结果。
+
+### 几何开销对照
+
+先用单档运行检查导出的 ISA 和实际工作量。VS 和 FS 分别使用特化 ID 11 和 9。模式 15 应没有顶点属性输入，16 应只有位置，17 应比 16 多出矩阵变换。模式 14 至 17 的裁剪输入和输出应为零，仍应保留原有的 IA 和 VS 数量。
+
+```powershell
+python tools/android/opaque_probe.py --serial $serial --out $out/geometry --pose 0 --frames 180 --kind diagnostic --modes 8 11 12 13 14 15 16 17 18
+python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 --frames 1080 --kind switch --modes 19
+```
+
+交替测量需要上面的时间戳驱动。脚本用帧号核对 `geometry_probe` 日志，在 `switch.geometry` 中输出每档 Opaque MDI 的原始时间和扣除已观测切出区间的估计值。检查两者及跨镜头重复性。模式 15 仍有间接命令、索引读取、顶点复用、图元前端与最小 VS 的开销。比较 14 和 15 能估计取数及顶点处理的增量，比较 8 和 14 能估计恢复光栅和深度后的增量。并行执行、深度压缩和动态调频可能导致很小甚至负的差值。不可将它们当作独立单元的绝对占用时间。
 
 ## 离线复算
 

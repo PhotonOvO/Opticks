@@ -524,33 +524,65 @@ namespace demo
             gbufferMdiShaderStages[1].entryPoint = "fragmentOpaqueMain";
 #endif
 #ifdef MGIP_OPAQUE_PROBE
-            // Only this pipeline sees ID 9. Reuse the same draw stream and depth state.
             char value[PROP_VALUE_MAX]{};
             const auto length = __system_property_get("debug.mgip.p0", value);
             uint32_t probe = 0;
             const auto parsed = std::from_chars(value, value + length, probe);
-            if (parsed.ec != std::errc{} || parsed.ptr != value + length || probe > 10)
+            if (parsed.ec != std::errc{} || parsed.ptr != value + length || probe > 19)
                 probe = 0;
             __android_log_print(ANDROID_LOG_INFO, "MGIP", "OpaqueProbe mode=%u", probe);
-            const rhi::SpecializationConstant probeId(9, 0, sizeof(probe),
-                rhi::SpecializationConstantType::unsignedInteger);
-            gbufferMdiShaderStages[1].specializationConstants = std::span{&probeId, 1};
-            gbufferMdiShaderStages[1].specializationData = rhi::SpecializationData{
-                std::as_bytes(std::span{&probe, 1})};
-            auto masked = gbufferBlendStates;
-            if (probe == 8)
+            const auto makeProbe = [&](uint32_t probe) {
+                auto desc = gbufferMdiGraphicsDesc;
+                auto stages = gbufferMdiShaderStages;
+                desc.shaderStages = stages;
+                desc.specializationVariant = 15;
+                // Geometry controls inherit mode 8's constant FS and zero color masks.
+                // Keep the workload, vertex layout and indirect commands unchanged.
+                const bool geometry = probe >= 11;
+                const uint32_t fragmentMode = geometry ? 8u : probe;
+                const rhi::SpecializationConstant probeId(9, 0, sizeof(fragmentMode),
+                    rhi::SpecializationConstantType::unsignedInteger);
+                stages[1].specializationConstants = std::span{&probeId, 1};
+                stages[1].specializationData = rhi::SpecializationData{
+                    std::as_bytes(std::span{&fragmentMode, 1})};
+                auto masked = gbufferBlendStates;
+                if (fragmentMode == 8)
+                {
+                    for (auto& target : masked)
+                        target.colorWriteMask = rhi::ColorComponentFlags::none;
+                    desc.blendStates = masked;
+                }
+                const rhi::SpecializationConstant vertexProbeId(11, 0, sizeof(probe),
+                    rhi::SpecializationConstantType::unsignedInteger);
+                if (geometry)
+                {
+                    if (probe == 11)
+                        desc.depthState.depthWriteEnable = false;
+                    else if (probe != 18)
+                        desc.depthState = {};
+                    if (probe == 13)
+                        desc.rasterState.cullMode = rhi::CullMode::frontAndBack;
+                    desc.rasterState.rasterizerDiscardEnable = probe >= 14 && probe <= 17;
+                    if (probe >= 15)
+                    {
+                        stages[0].specializationConstants = std::span{&vertexProbeId, 1};
+                        stages[0].specializationData = rhi::SpecializationData{
+                            std::as_bytes(std::span{&probe, 1})};
+                    }
+                }
+                return device.createGraphicsPipeline(desc);
+            };
+            if (probe == 19)
             {
-                for (auto& target : masked)
-                    target.colorWriteMask = rhi::ColorComponentFlags::none;
-                gbufferMdiGraphicsDesc.blendStates = masked;
+                // One pipeline per frame. Keep assembly, jitter and thermal conditions comparable.
+                constexpr std::array<uint32_t, 9> order{8, 11, 12, 13, 14, 15, 16, 17, 18};
+                for (size_t i = 0; i < order.size(); ++i)
+                    outPipelines.geometryProbes[i] = makeProbe(order[i]);
             }
-#endif
+            outPipelines.gbufferOpaqueMDI = makeProbe(probe == 19 ? 0 : probe);
+#else
             gbufferMdiGraphicsDesc.specializationVariant = 15;
-			outPipelines.gbufferOpaqueMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
-
-#ifdef MGIP_OPAQUE_PROBE
-            gbufferMdiGraphicsDesc.blendStates = gbufferBlendStates;
-            gbufferMdiShaderStages[1].specializationConstants = std::span{&specConstantAlphaTest, 1};
+            outPipelines.gbufferOpaqueMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
 #endif
 			gbufferMdiShaderStages[1].entryPoint = "fragmentMdiMain";
             gbufferMdiShaderStages[1].specializationData = specDataTrue;

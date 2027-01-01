@@ -12,8 +12,7 @@ if(MGIP_OPAQUE_PROBE)
   if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_FRAME_TRACE))
     message(FATAL_ERROR "Opaque probes require Android tile deferred and frame tracing")
   endif()
-  set_property(SOURCE src/render/pipelines/RendererPipelines.cpp APPEND PROPERTY
-    COMPILE_DEFINITIONS MGIP_OPAQUE_PROBE=1)
+  add_compile_definitions(MGIP_OPAQUE_PROBE=1)
 endif()
 
 if(ANDROID)

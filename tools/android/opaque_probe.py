@@ -17,7 +17,9 @@ MODES = (
     "reference", "no base texture", "no normal map", "no metal/rough texture",
     "no extra AO or emissive", "no roughness AA", "no texture path",
     "constant MRT", "constant MRT, writes masked", "normal fetch without TBN",
-    "zero motion",
+    "zero motion", "depth read only", "depth disabled", "cull both faces, depth disabled",
+    "discard after VS", "discard, constant position", "discard, fetch position",
+    "discard, rigid transform", "depth only, rigid transform", "alternating geometry",
 )
 
 
@@ -54,7 +56,8 @@ class Probe(Device):
                 raise RuntimeError("Incomplete probe diagnostics")
             report.update(L1=isa, tu=trace)
         elif kind == "switch":
-            report["switch"] = analyze_switches(dest / "trace.txt", 120, frames)
+            report["switch"] = analyze_switches(dest / "trace.txt", 120, frames,
+                                                 dest / "frame.log" if mode == 19 else None)
         (dest / "data.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
@@ -99,7 +102,38 @@ def extract(path):
     return passes, sorted(pairs), clocks
 
 
-def analyze_switches(path, warmup, frames):
+GEOMETRY_MODES = (8, 11, 12, 13, 14, 15, 16, 17, 18)
+
+
+def geometry_stats(frame_path, warmup, gross, unmatched):
+    """Group the alternating run by recorded pipeline. Intervals are not additive."""
+    slots = {}
+    with frame_path.open(encoding="utf8") as log:
+        for line in log:
+            if line.startswith("geometry_probe "):
+                _, frame, slot = line.split()
+                frame, slot = int(frame), int(slot)
+                if frame in slots or not 0 <= slot < len(GEOMETRY_MODES):
+                    raise ValueError("Duplicate frame or invalid geometry probe")
+                slots[frame] = slot
+    groups = {m: ([], []) for m in GEOMETRY_MODES}
+    for frame, (raw, net) in enumerate(zip(gross, unmatched, strict=True), warmup + 1):
+        if frame not in slots:
+            raise ValueError(f"Missing geometry tag for frame {frame}")
+        block, index = divmod(frame, len(groups))
+        expected = len(groups) - 1 - index if block % 2 else index
+        if slots[frame] != expected:
+            raise ValueError(f"Out-of-order geometry tag for frame {frame}")
+        raw_group, net_group = groups[GEOMETRY_MODES[expected]]
+        raw_group.append(raw)
+        net_group.append(net)
+    if any(not raw for raw, _ in groups.values()):
+        raise ValueError("Not enough frames for one geometry sweep")
+    return {mode: dict(label=MODES[mode], gross_ms=gpu_layers.distribution(raw),
+                       unmatched_ms=gpu_layers.distribution(net)) for mode, (raw, net) in groups.items()}
+
+
+def analyze_switches(path, warmup, frames, geometry_log=None):
     passes, pairs, clocks = extract(path)
     selected = passes[warmup:warmup + frames]
     if len(selected) != frames or any(p is None for p in selected):
@@ -140,15 +174,18 @@ def analyze_switches(path, warmup, frames):
             residuals.append((gap - covered) / 1e6)
         else:
             short_hits += int(covered > 0)
-    return dict(frames=frames, opaque_with_switch=opaque_hits,
-                opaque_gross_ms=gpu_layers.distribution(opaque_gross),
-                opaque_unmatched_ms=gpu_layers.distribution(opaque_net),
-                clock_error_ns=gpu_layers.distribution(clocks),
-                pairs_in_trace=len(pairs), gap_ms=gpu_layers.distribution(gaps),
-                after_ib_ms=gpu_layers.distribution(after_ib), long_gaps=long_count,
-                long_with_switch=hits, short_with_switch=short_hits,
-                long_overlap_ms=gpu_layers.distribution(overlaps),
-                long_unmatched_ms=gpu_layers.distribution(residuals))
+    result = dict(frames=frames, opaque_with_switch=opaque_hits,
+                  opaque_gross_ms=gpu_layers.distribution(opaque_gross),
+                  opaque_unmatched_ms=gpu_layers.distribution(opaque_net),
+                  clock_error_ns=gpu_layers.distribution(clocks),
+                  pairs_in_trace=len(pairs), gap_ms=gpu_layers.distribution(gaps),
+                  after_ib_ms=gpu_layers.distribution(after_ib), long_gaps=long_count,
+                  long_with_switch=hits, short_with_switch=short_hits,
+                  long_overlap_ms=gpu_layers.distribution(overlaps),
+                  long_unmatched_ms=gpu_layers.distribution(residuals))
+    if geometry_log is not None:
+        result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net)
+    return result
 
 
 def main():
@@ -162,8 +199,10 @@ def main():
     args = parser.parse_args()
     if not 180 <= args.frames <= 3600:
         parser.error("Use 180 to 3600 measured frames")
-    if args.kind == "switch" and args.modes != [0]:
-        parser.error("Record switches with reference shading")
+    if 19 in args.modes and (args.kind != "switch" or args.frames % 18):
+        parser.error("Mode 19 needs --kind switch and a frame count divisible by 18")
+    if args.kind == "switch" and args.modes not in ([0], [19]):
+        parser.error("Record switches with reference shading or a geometry sweep")
     args.out.mkdir(parents=True)
     device = Probe(args.serial)
     for i, mode in enumerate(args.modes):

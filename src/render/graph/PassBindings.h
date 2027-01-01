@@ -161,6 +161,9 @@ namespace demo
 		rhi::PipelineHandle alphaTestPipeline{};
 		rhi::PipelineHandle opaqueMDIPipeline{};
 		rhi::PipelineHandle alphaTestMDIPipeline{};
+#ifdef MGIP_OPAQUE_PROBE
+        std::span<const rhi::PipelineHandle> geometryProbes{};
+#endif
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
         rhi::Device* grassDevice{};
         std::array<rhi::TextureFormat,3> grassColors{};

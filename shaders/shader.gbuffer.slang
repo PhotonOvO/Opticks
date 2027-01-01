@@ -157,6 +157,11 @@ struct VertexOutputMdi
 #endif
 };
 
+#ifdef MGIP_OPAQUE_PROBE
+[[vk::constant_id(11)]]
+const uint geometryProbe = 0;
+#endif
+
 [shader("vertex")]
 #ifdef DEMO_D3D12
 VertexOutputMdi vertexMdiMain(VertexInput input)
@@ -165,6 +170,20 @@ VertexOutputMdi vertexMdiMain(VertexInput input)
 #else
 VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INSTANCE_SEMANTIC)
 {
+#endif
+#ifdef MGIP_OPAQUE_PROBE
+    if (geometryProbe >= 15u)
+    {
+        // Only mode 18 rasterizes. The transform control omits card and skin deformation.
+        VertexOutputMdi control = {};
+        control.position = float4(0, 0, 0, 1);
+        if (geometryProbe >= 16u)
+            control.position = float4(input.position, 1.0);
+        if (geometryProbe >= 17u)
+            control.position = mul(camera.viewProjection,
+                                   mul(drawData[drawIndex].modelMatrix, control.position));
+        return control;
+    }
 #endif
 #ifdef MGIP_TILE_DEFERRED
 #ifdef MGIP_GPU_SKINNING

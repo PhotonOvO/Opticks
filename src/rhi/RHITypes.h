@@ -319,6 +319,7 @@ struct RasterState
   float             depthBiasConstantFactor{0.0f};
   float             depthBiasClamp{0.0f};
   float             depthBiasSlopeFactor{0.0f};
+  bool              rasterizerDiscardEnable{false};
 };
 
 struct DepthState

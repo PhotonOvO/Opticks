@@ -23,6 +23,11 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineCreateI
   shaderStages.reserve(static_cast<uint32_t>(desc.shaderStages.size()));
 
   std::vector<VkSpecializationMapEntry> mapEntries{};
+  // Earlier stages already point into this array when later stages append entries.
+  size_t constantCount = 0;
+  for(const auto& stage : desc.shaderStages)
+    constantCount += stage.specializationConstants.size();
+  mapEntries.reserve(constantCount);
   std::vector<VkSpecializationInfo>     specializationInfos{};
   specializationInfos.resize(static_cast<uint32_t>(desc.shaderStages.size()));
   for(uint32_t stageIndex = 0; stageIndex < static_cast<uint32_t>(desc.shaderStages.size()); ++stageIndex)
@@ -32,7 +37,6 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineCreateI
     if(static_cast<uint32_t>(stageDesc.specializationConstants.size()) > 0)
     {
       const uint32_t baseOffset = static_cast<uint32_t>(mapEntries.size());
-      mapEntries.reserve(mapEntries.size() + static_cast<uint32_t>(stageDesc.specializationConstants.size()));
       for(uint32_t i = 0; i < static_cast<uint32_t>(stageDesc.specializationConstants.size()); ++i)
       {
         const SpecializationConstant& constant = stageDesc.specializationConstants[i];
@@ -147,7 +151,7 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineCreateI
   const VkPipelineRasterizationStateCreateInfo rasterizerInfo{
       .sType               = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
       .depthClampEnable    = VK_FALSE,
-      .rasterizerDiscardEnable = VK_FALSE,
+      .rasterizerDiscardEnable = desc.rasterState.rasterizerDiscardEnable ? VK_TRUE : VK_FALSE,
       .polygonMode         = toVkPolygonMode(desc.rasterState.polygonMode),
       .cullMode            = toVkCullMode(desc.rasterState.cullMode),
       .frontFace           = toVkFrontFace(desc.rasterState.frontFace),

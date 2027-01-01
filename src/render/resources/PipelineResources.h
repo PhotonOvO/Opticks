@@ -258,6 +258,9 @@ namespace demo
 		PipelineHandle gbufferOpaque{};
 		PipelineHandle gbufferAlphaTest{};
 		PipelineHandle gbufferOpaqueMDI{};
+#ifdef MGIP_OPAQUE_PROBE
+        std::array<PipelineHandle, 9> geometryProbes{};
+#endif
 		PipelineHandle gbufferAlphaTestMDI{};
 
 		PipelineHandle shadow{};
@@ -283,6 +286,13 @@ namespace demo
 
 		void destroy(rhi::Device& device)
 		{
+#ifdef MGIP_OPAQUE_PROBE
+            for (auto& probe : geometryProbes)
+            {
+                if (!probe.isNull()) device.destroyPipeline(probe);
+                probe = kNullPipelineHandle;
+            }
+#endif
 			const std::array<PipelineHandle, 21> handles{
 				prebuiltPipelines.compute,
 				prebuiltPipelines.graphicsTextured,
