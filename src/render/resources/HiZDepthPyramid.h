@@ -39,6 +39,9 @@ namespace demo
 		[[nodiscard]] rhi::Extent2D getSourceExtent() const { return m_sourceSize; }
 		[[nodiscard]] rhi::TextureHandle getImageHandle() const { return m_imageHandle; }
 		[[nodiscard]] rhi::TextureViewHandle getMipView(uint32_t mipLevel) const;
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+		[[nodiscard]] rhi::TextureViewHandle getSampledChain() const { return m_sampledChain; }
+#endif
 
 		[[nodiscard]] const rhi::TextureViewHandle* getMipViewsData() const
 		{
@@ -75,6 +78,9 @@ namespace demo
 		rhi::TextureHandle m_imageHandle{};
 		TextureHandle m_sourceDepth{};
 		std::vector<rhi::TextureViewHandle> m_mipViews;
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+		rhi::TextureViewHandle m_sampledChain{};
+#endif
 		std::vector<PerFrameResources> m_perFrame;
 		rhi::ArgumentLayoutHandle m_argumentLayout{};
 		rhi::PipelineHandle m_pipeline{};

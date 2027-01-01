@@ -422,6 +422,18 @@ namespace demo
 		});
 
 		m_mipViews.resize(m_mipCount);
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+		// Culling samples explicit integer LODs from one view. The pyramid
+		// generator still needs the single-level storage views below.
+		rhi::TextureViewCreateDesc chain{};
+		chain.image = m_imageHandle;
+		chain.format = rhi::TextureFormat::r32Sfloat;
+		chain.viewType = rhi::ImageViewType::e2D;
+		chain.aspect = rhi::TextureAspect::color;
+		chain.baseMipLevel = 0;
+		chain.levelCount = m_mipCount;
+		m_sampledChain = m_rhiDevice->createTextureView(chain);
+#endif
 		for (uint32_t mipLevel = 0; mipLevel < m_mipCount; ++mipLevel)
 		{
 			rhi::TextureViewCreateDesc mipViewDesc{};
@@ -447,6 +459,11 @@ namespace demo
 			}
 		}
 		m_mipViews.clear();
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+		if (m_rhiDevice != nullptr && !m_sampledChain.isNull())
+			m_rhiDevice->destroyTextureView(m_sampledChain);
+		m_sampledChain = {};
+#endif
 
 		if (m_rhiDevice != nullptr && !m_imageHandle.isNull())
 		{

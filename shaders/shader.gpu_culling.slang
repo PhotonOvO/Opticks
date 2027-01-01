@@ -128,6 +128,17 @@ bool trySelectConservativeMip(int sampleLimit,
     return false;
 }
 
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+float4 loadHiZRow(int4 xs, int y, uint mipLevel)
+{
+    // One sampled view spans the chain. Mip choice is per invocation and
+    // needs no non-uniform descriptor indexing or per-texel mip switch.
+    return float4(depthPyramidTexture[0].Load(int3(xs.x, y, mipLevel)),
+                  depthPyramidTexture[0].Load(int3(xs.y, y, mipLevel)),
+                  depthPyramidTexture[0].Load(int3(xs.z, y, mipLevel)),
+                  depthPyramidTexture[0].Load(int3(xs.w, y, mipLevel)));
+}
+#else
 float loadDepthPyramidMip(uint mipLevel, int2 coord)
 {
     // Keep every descriptor-array index compile-time constant. mipLevel may
@@ -158,8 +169,28 @@ float loadDepthPyramidMip(uint mipLevel, int2 coord)
     return 0.0;
 }
 
+#endif
+
 bool isHiZFootprintCovered(uint mipLevel, int2 sampleMin, int2 sampleMax, float requiredDepth)
 {
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+    // Issue independent loads before the first depth dependency. Repeat
+    // only the last texel on short edges, never sample beyond the footprint.
+    [loop]
+    for(int y = sampleMin.y; y <= sampleMax.y; y += 2)
+    {
+        const int nextY = min(y + 1, sampleMax.y);
+        [loop]
+        for(int x = sampleMin.x; x <= sampleMax.x; x += 4)
+        {
+            const int4 xs = min(x + int4(0, 1, 2, 3), sampleMax.x);
+            const float4 a = loadHiZRow(xs, y, mipLevel);
+            const float4 b = loadHiZRow(xs, nextY, mipLevel);
+            if(!(all(a > requiredDepth) && all(b > requiredDepth)))
+                return false;
+        }
+    }
+#else
     [loop]
     for(int y = sampleMin.y; y <= sampleMax.y; ++y)
     {
@@ -172,6 +203,7 @@ bool isHiZFootprintCovered(uint mipLevel, int2 sampleMin, int2 sampleMax, float 
                 return false;
         }
     }
+#endif
     return true;
 }
 
@@ -280,7 +312,13 @@ bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
 
     const float2 screenSize = gpuCullingUniforms.screenSizeAndPyramidSize.xy;
     const float2 pyramidSize = gpuCullingUniforms.screenSizeAndPyramidSize.zw;
-    const uint mipCount = uint(gpuCullingUniforms.cullingInfo.y);
+    uint mipCount = uint(gpuCullingUniforms.cullingInfo.y);
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+    // A mobile mip budget can cap the generated chain below the nominal size.
+    uint width, height, levels;
+    depthPyramidTexture[0].GetDimensions(0, width, height, levels);
+    mipCount = min(mipCount, levels);
+#endif
 
     const float2 framebufferCorner0 = demoNdcToFramebufferUv(minNdc);
     const float2 framebufferCorner1 = demoNdcToFramebufferUv(maxNdc);

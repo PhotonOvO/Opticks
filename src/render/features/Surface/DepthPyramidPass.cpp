@@ -6,6 +6,7 @@
 #include "../../draw/VisibilityResources.h"
 
 #include <array>
+#include <stdexcept>
 
 namespace demo
 {
@@ -69,9 +70,17 @@ namespace demo
 		const rhi::ArgumentTableHandle cullingTable = m_visibility->cullingArgumentTable;
 		if (device != nullptr && !cullingTable.isNull())
 		{
+#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+			// Preserve the shared binding layout. Only descriptor zero is read.
+			const auto chain = m_bindings.pyramid->getSampledChain();
+			if (chain.isNull())
+				throw std::runtime_error("Hi-Z sampled mip chain is unavailable");
+			writeCullingDepthPyramidBinding(*device, cullingTable, &chain, 1u);
+#else
 			writeCullingDepthPyramidBinding(*device, cullingTable,
 			                                m_bindings.pyramid->getMipViewsData(),
 			                                m_bindings.pyramid->getMipCount());
+#endif
 			m_bindings.pyramid->markBoundForCulling(cullingTable, kCullingDepthPyramidBinding);
 		}
 

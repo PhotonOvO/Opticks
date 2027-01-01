@@ -133,6 +133,12 @@ def check(build, sdk, tile, hiz=False):
                 raise ValueError("Missing previous frame palette at byte 4160")
         if module == "shader.gpu_culling" and ("depthPyramidTexture" in asm) != hiz:
             raise ValueError("Depth pyramid binding does not match the visibility profile")
+        if module == "shader.gpu_culling" and tile and static_depth:
+            slots = re.findall(r"OpAccessChain %\w+ %depthPyramidTexture %(\w+)", asm)
+            if not slots or not set(slots) <= {"int_0", "uint_0"}:
+                raise ValueError("Mobile Hi-Z reads must use a single mip-chain descriptor")
+            if "OpImageQueryLevels" not in asm or not re.search(r"OpImageFetch .* Lod %", asm):
+                raise ValueError("Expected explicit Hi-Z LOD reads bounded by the sampled chain")
         if static_depth and module == "shader.depth_prepass":
             if "OpDecorate %skinning " in asm or '"skinPalette"' in asm:
                 raise ValueError("Static occluder prepass must not read the actor palette")
