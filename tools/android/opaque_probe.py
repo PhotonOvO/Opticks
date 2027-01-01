@@ -111,6 +111,16 @@ class Probe(Device):
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
 
+def draw_switch(stamp, args):
+    """A draw snapshot supplements, but never replaces, the render pass clock."""
+    marker = re.search(r"p0Away=(\d+), p0Back=(\d+)\b", args)
+    if marker:
+        away, back = (int(t) * 1_000_000_000 // 19_200_000 for t in marker.groups())
+        if 0 < away < back <= stamp:
+            return away, back
+    return None
+
+
 def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None, *, on_event=None):
     """Pair by event type. SYSMEM prints the end of the IB before its nested draws."""
     passes, pairs, clocks = [], set(), []
@@ -126,6 +136,9 @@ def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None, 
             stamp = int(stamp)
             if on_event is not None:
                 on_event(stamp, name, args)
+            if name == "end_draw" and "p0Away=" in args:
+                if pair := draw_switch(stamp, args):
+                    pairs.add(pair)
             if name == "start_cmd_buffer" and command_windows is not None:
                 command = stamp, len(passes)
             elif name == "end_cmd_buffer" and command is not None:

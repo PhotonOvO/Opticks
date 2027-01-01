@@ -54,6 +54,21 @@ class ProbeTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "trace.txt"
 
+    def test_draw_snapshots_preserve_earlier_switches_once(self):
+        # A later display switch replaces the first pair by render-pass end.
+        trace = sample(2_000_000, 21120, 36480).replace(
+            "end_draw \n", "end_draw p0Away=9600, p0Back=14400\n")
+        self.path.write_text(trace)
+        _, pairs, clock_error = extract(self.path)
+        self.assertEqual(pairs, [(500000, 750000), (1100000, 1900000)])
+        self.assertEqual(clock_error, [0])
+
+    def test_reject_future_partial_reversed_or_zero_draw_snapshots(self):
+        for marker in ("p0Away=1, p0Back=20000", "p0Away=9600", "p0Away=3, p0Back=2",
+                       "p0Away=0, p0Back=1"):
+            self.path.write_text(sample(2_000_000).replace("end_draw \n", f"end_draw {marker}\n"))
+            self.assertEqual(extract(self.path)[1], [])
+
     def test_late_and_duplicate_switch(self):
         trace = sample(2_000_000) + sample(4_001_000, 21120, 36480, 4_000_000, 4_000_300)
         self.path.write_text(trace + sample(6_002_000, 21120, 36480, 6_000_000, 6_000_100))

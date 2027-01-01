@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import gpu_layers
-from opaque_probe import SWEEPS, extract, geometry_stats, sweep_slots, switch_overlap
+from opaque_probe import SWEEPS, draw_switch, extract, geometry_stats, sweep_slots, switch_overlap
 
 FREQ = "GPU Average Frequency"
 CLOCK = re.compile(r"P1clock (\d+) (\d+) (\d+) (\d+) (-?\d+)")
@@ -120,13 +120,20 @@ class Snapshots:
 
     def __init__(self):
         self.frames = []
+        self.draws = []
+        self.draw_pairs = set()
         self.active = None
 
     def observe(self, stamp, event, args):
         if event == "start_cmd_buffer":
             self.active = []
+            self.draw_pairs = set()
         elif event == "start_render_pass" and "attachment_count=6," in args:
             self.frames.append(self.active)
+            self.draws.append(self.draw_pairs)
+        elif event == "end_draw" and self.active is not None and "p0Away=" in args:
+            if pair := draw_switch(stamp, args):
+                self.draw_pairs.add(pair)
         elif event == "end_render_pass" and self.active is not None:
             match = SNAP.search(args)
             if match:
@@ -141,6 +148,8 @@ class Snapshots:
             raise ValueError("Missing render pass clock snapshots")
         pairs, rejected = set(), set()
         for index, frame in enumerate(frames, first):
+            # Deduplicate repeated readbacks only within this clock epoch.
+            pairs.update(self.draws[index])
             for away, back, error in frame:
                 if error > MAX_EDGE_NS:
                     # A switch can even interrupt recording the snapshot itself.

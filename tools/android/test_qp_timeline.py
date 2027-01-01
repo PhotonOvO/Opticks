@@ -45,6 +45,22 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(summarize(frames, rows, 645)[0]["matched"], 1)
         self.assertEqual(summarize(frames, rows)[0]["matched"], 2)
 
+    def test_draw_snapshot_survives_another_switch_before_pass_end(self):
+        first = sample(1, switch=(268800, 270720)).replace(
+            "end_draw\n", "end_draw p0Away=220608, p0Back=222720\n")
+        self.trace.write_text((first + sample(2)).replace("fs_sha1=2,", "vs_sha1=a, fs_sha1=2,"))
+        frames, rows, info = align(self.folder, self.entries)
+        self.assertAlmostEqual(frames[0]["opaque_switch_ms"], .11)
+        self.assertAlmostEqual(frames[0]["command_switch_ms"], .21)
+        self.assertEqual(info["interval_counts"]["switched"], 2)
+        self.assertEqual(summarize(frames, rows)[0]["matched"], 1)
+
+    def test_draw_snapshot_cannot_replace_render_pass_clock(self):
+        trace = self.trace.read_text().replace("end_draw\n", "end_draw p0Away=220608, p0Back=222720\n")
+        self.trace.write_text(trace.replace("p0Now=284160", "missing=284160"))
+        with self.assertRaisesRegex(ValueError, "Missing render pass clock"):
+            align(self.folder, self.entries)
+
     def test_switch_not_prorated(self):
         self.trace.write_text((sample(1, switch=(220608, 222720)) + sample(2)).replace(
             "fs_sha1=2,", "vs_sha1=a, fs_sha1=2,"))

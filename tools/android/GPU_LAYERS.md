@@ -91,6 +91,21 @@ python tools/android/compare_route_pressure.py $baseline $candidate --window 109
 
 `gpu_residual_ms` 为整帧时间减去已知切出下界，仍包括其他等待。`other_residual_ms` 再减去 Opaque 净时长。`tail_ms` 是最后一次光照绘制结束到主通道结束的间隔，`tail_switch_ms` 和 `tail_net_ms` 分别为该间隔与已知切出的交集和剩余部分。比较前检查各集合的镜头覆盖，不能把同频子集当成整圈，也不能用跟踪轮的分位数替代普通版验收。
 
+### 检查慢帧复现间隔
+
+```powershell
+python tools/android/route_tail.py $timing --frames 960 --window 109 120 --out $out/timing_tail.json
+python tools/android/route_tail.py $hardware --window 109 120 --out $out/counter_tail.json
+```
+
+第一条读取普通计时日志，第二条使用 `route_pressure.py --isa ... --post` 的输出。选取单圈内左闭右开的相机区间，分别计算各轮自己的 P95。`recurrence` 统计相隔 1 到 24 帧、同一指标两次达到 P95 的次数。只计入目标帧号存在的起始慢帧，保留分母和实际相机时间间隔的中位数。没有切出时的零值不算切出事件。
+
+`pairs` 将每个整帧 GPU 慢帧与前后默认 270 毫秒内低于 P95 的帧比较，至少需要五帧对照。每个慢帧权重相同，可以用 `--radius-ms` 检查窗口大小对结果的影响。硬件轮的 `mean_delta_ms` 将平均超出时间分为已知切出下界、主通道各部分、后处理及剩余部分。这里的差异可能包含频率、镜头和等待的变化，不能直接折算成优化收益。
+
+诊断驱动若只在 RenderPass 结束时记录一对最近的切出和恢复时间，同一通道中更早的一次可能被覆盖。即使 `opaque_switch_ms` 为零，也要在同一时钟下交叉检查 Perfetto 和 GPU 跟踪，再区分几何开销与执行等待。
+
+分析器也能解析诊断版 Turnip 的 `end_draw p0Away=..., p0Back=...`。两项使用 19.2 MHz 计数器，必须满足切出早于恢复、恢复不晚于该次绘制的 GPU 时间戳。重复读数只计一次，硬件采样仍须通过 RenderPass 的时钟校验。旧跟踪无需转换。若两次切出之间没有有效快照，仍可能漏记，因此结果始终是观测下界。
+
 ## 采集 Adreno 硬件指标
 
 将 `$cli` 指向已解压的 Snapdragon Profiler CLI **Android** 目录，其中包含 `sdpcli` 和配套的 `libsysmon*.so`。这些文件由使用者从高通获得，不随代码分发。已在 2026.8 版验证。采集器通过 ADB 临时部署到独立目录，退出时清理，不安装分析 Layer。省略 `--sdpcli` 可保持三轮流程。
