@@ -12,6 +12,7 @@ param(
   [switch]$BistroDusk,
   [switch]$BistroGrass,
   [switch]$TrackShadowCache,
+  [switch]$DrawUniformTextures,
   [ValidateSet("Performance","Balanced","Quality")] [string]$Quality="Quality",
   [string]$BakePython="python",
   [string]$OzzSource,
@@ -44,6 +45,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_PLAYBACK_HEIGHT=$Height","-DMGIP_FRAME_TRACE=ON",
   "-DMGIP_DISABLE_FRUSTUM=$($Profile -eq 'none')",
   "-DMGIP_TILE_DEFERRED=$($Profile.StartsWith('tile'))",
+  "-DMGIP_DRAW_UNIFORM_TEXTURES=$($DrawUniformTextures.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
   "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",
   "-DMGIP_DEPTH_PYRAMID=$($Profile -notin 'frustum','none','tile','tilelod')")

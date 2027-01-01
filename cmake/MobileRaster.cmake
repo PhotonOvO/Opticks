@@ -9,8 +9,17 @@ option(MGIP_FRAME_TRACE "Record Android presentation and pass timings" OFF)
 option(MGIP_FRAMEBUFFER_UV "Recover current motion UV from Vulkan fragment coordinates" OFF)
 option(MGIP_WELD_OCCLUDERS "Reuse positions in static opaque Hi-Z depth indices" OFF)
 option(MGIP_PACK_GBUFFER_DRAWS "Prepack mobile GBuffer MDI material slots on draw updates" OFF)
+option(MGIP_DRAW_UNIFORM_TEXTURES "Use draw-uniform indexing for Android tile GBuffer MDI textures" OFF)
 option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile shadow maps" OFF)
 option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws after LOD selection" OFF)
+
+if(MGIP_DRAW_UNIFORM_TEXTURES)
+  if(NOT (ANDROID AND MGIP_TILE_DEFERRED))
+    message(FATAL_ERROR "Draw-uniform MDI textures require Android tile deferred")
+  endif()
+  set_property(SOURCE src/rhi/vulkan/VulkanDevice.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS MGIP_DRAW_UNIFORM_TEXTURES=1)
+endif()
 
 if(MGIP_CULL_INDEX_RANGES)
   if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD AND MGIP_DEPTH_PYRAMID))

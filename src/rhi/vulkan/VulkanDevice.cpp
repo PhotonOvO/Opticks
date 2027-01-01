@@ -1259,6 +1259,10 @@ namespace demo::rhi::vulkan
 		#ifdef __ANDROID__
         ensure(timeline.timelineSemaphore && sync.synchronization2 && address.bufferDeviceAddress &&
                scalar.scalarBlockLayout && draw.shaderDrawParameters, "Android Vulkan missing frame features");
+#ifdef MGIP_DRAW_UNIFORM_TEXTURES
+        ensure(m_deviceFeatures.features.shaderSampledImageArrayDynamicIndexing,
+               "Draw-uniform MDI textures require shaderSampledImageArrayDynamicIndexing");
+#endif
         m_features12.shaderFloat16 = half.shaderFloat16;
         m_features12.timelineSemaphore=timeline.timelineSemaphore;
         m_features13.synchronization2=sync.synchronization2;

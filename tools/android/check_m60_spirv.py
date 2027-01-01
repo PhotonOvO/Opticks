@@ -65,6 +65,27 @@ def check_gbuffer_draws(asm, *, packed):
             raise ValueError("GBufferDraw offsets do not match the packed upload")
 
 
+def check_mdi_textures(asm, *, uniform):
+    """Check the actual array pointers, not just module-wide NonUniform capability."""
+    nonuniform = set(re.findall(r"OpDecorate (%\w+) NonUniform(?:EXT)?\b", asm))
+
+    def entry(name):
+        body = re.search(rf"%{name}\s*=\s*OpFunction\b(.*?)OpFunctionEnd", asm, re.S)
+        if not body:
+            raise ValueError(f"Missing GBuffer entry {name}")
+        return body[1]
+
+    if uniform:
+        base = re.search(r"OpDecorate (%\w+) BuiltIn BaseInstance\b", asm)
+        if not base or not re.search(rf"OpLoad %\w+ {base[1]}\b", entry("vertexMdiMain")):
+            raise ValueError("Draw-uniform MDI textures require BaseInstance")
+    for name in ("fragmentMain", "fragmentMdiMain", "fragmentOpaqueMain"):
+        pointers = re.findall(r"(%\w+)\s*=\s*OpAccessChain %\w+ %inTexture\b", entry(name))
+        expected_nonuniform = not uniform or name == "fragmentMain"
+        if not pointers or any((p in nonuniform) != expected_nonuniform for p in pointers):
+            raise ValueError(f"Unexpected texture indexing in {name}")
+
+
 def check_index_ranges(asm, *, enabled):
     """Keep the culling record in sync with GPUSceneRegistry, including the no-range build."""
     array = re.search(r"(%\w+)\s*=\s*OpTypeRuntimeArray (%GPUCullObject\w*)\b", asm)
@@ -82,6 +103,7 @@ def check(build, sdk, tile, hiz=False):
     cache = (build / "CMakeCache.txt").read_text()
     framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
     packed_draws = bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
+    uniform = bool(re.search(r"(?mi)^MGIP_DRAW_UNIFORM_TEXTURES:\w+=(?:on|true|1|yes|y)$", cache))
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
@@ -146,6 +168,7 @@ def check(build, sdk, tile, hiz=False):
         if module == "shader.gbuffer":
             if tile:
                 check_gbuffer_draws(asm, packed=packed_draws)
+                check_mdi_textures(asm, uniform=uniform)
                 check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv)
                 mapping = re.search(r'OpMemberName (%\w+) (\d+) "framebufferToUnjitteredUv"', asm)
                 if bool(mapping) != framebuffer_uv or (mapping and

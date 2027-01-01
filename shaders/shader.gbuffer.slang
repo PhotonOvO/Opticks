@@ -425,6 +425,15 @@ typedef float3 SurfaceRGB;
 typedef float SurfaceScalar;
 #endif
 
+// Vulkan gives each indirect subdraw its own invocation group. In the Android
+// tile path both materialSlots and extraDraw come solely from drawData[BaseInstance].
+// Per-instance or per-primitive material selection would invalidate this contract.
+#if defined(MGIP_DRAW_UNIFORM_TEXTURES) && defined(MGIP_TILE_DEFERRED) && !defined(DEMO_D3D12) && !defined(DEMO_METAL)
+#define MDI_TEXTURE_INDEX(index) (index)
+#else
+#define MDI_TEXTURE_INDEX(index) DEMO_NON_UNIFORM_RESOURCE_INDEX(index)
+#endif
+
 GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha, uint probe)
 {
 #ifdef MGIP_TILE_DEFERRED
@@ -475,7 +484,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     float alpha = draw.baseColorFactor.a;
     if(draw.baseColorTextureIndex >= 0)
     {
-        uint baseColorTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.baseColorTextureIndex));
+        uint baseColorTextureIndex = MDI_TEXTURE_INDEX(uint(draw.baseColorTextureIndex));
         float4 texColor = sampleBindlessTexture(baseColorTextureIndex, input.uv);
         color *= SurfaceRGB(texColor.rgb);
         alpha *= texColor.a;
@@ -492,7 +501,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     float3 worldNormal = normalize(input.worldNormal);
     if(draw.normalTextureIndex >= 0)
     {
-        uint normalTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.normalTextureIndex));
+        uint normalTextureIndex = MDI_TEXTURE_INDEX(uint(draw.normalTextureIndex));
         float3 layer = sampleBindlessTexture(normalTextureIndex, input.uv).rgb;
 #ifdef MGIP_TILE_DEFERRED
         // The grass bed repurposes the normal slot for the turf color.
@@ -543,7 +552,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     float4 mrSample = 1.0f;
     if(draw.metallicRoughnessTextureIndex >= 0)
     {
-        uint index = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(draw.metallicRoughnessTextureIndex));
+        uint index = MDI_TEXTURE_INDEX(uint(draw.metallicRoughnessTextureIndex));
         mrSample = sampleBindlessTexture(index, input.uv);
     }
     const float2 mr = materialMetalRough(workflow,
@@ -562,7 +571,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 #endif
         if (extra.occlusionTextureIndex >= 0)
         {
-            uint occlusionTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(extra.occlusionTextureIndex));
+            uint occlusionTextureIndex = MDI_TEXTURE_INDEX(uint(extra.occlusionTextureIndex));
             SurfaceScalar sampledAo = SurfaceScalar(sampleBindlessTexture(occlusionTextureIndex, input.uv).r);
             ao = lerp(SurfaceScalar(1.0), sampledAo, SurfaceScalar(extra.occlusionStrength));
         }
@@ -570,7 +579,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
         emissive = extra.emissiveFactor.rgb;
         if (extra.emissiveTextureIndex >= 0)
         {
-            uint emissiveTextureIndex = DEMO_NON_UNIFORM_RESOURCE_INDEX(uint(extra.emissiveTextureIndex));
+            uint emissiveTextureIndex = MDI_TEXTURE_INDEX(uint(extra.emissiveTextureIndex));
             emissive *= sampleBindlessTexture(emissiveTextureIndex, input.uv).rgb;
         }
     }
@@ -598,6 +607,8 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 #endif
     return output;
 }
+
+#undef MDI_TEXTURE_INDEX
 
 [shader("fragment")]
 GBufferOutput fragmentMdiMain(VertexOutputMdi input, bool isFrontFace : SV_IsFrontFace)

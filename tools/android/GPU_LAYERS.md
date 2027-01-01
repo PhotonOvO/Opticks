@@ -172,6 +172,18 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 用同一场景比较开关前后的整帧分位数。记录 `present transform`、`dumpsys SurfaceFlinger` 中目标图层的 CLIENT 或 DEVICE，以及 Perfetto 的显示帧 GPU 合成标记。将 KGSL 提交时刻的 GPU ticks 与开机时钟配对后，检查切出区间是否在 RenderEngine 提交和完成栅栏之间。不要混用重置前的 GPU 时钟。区域采样也能产生短切换。切换减少并不保证整帧变快，需同时复核频率和显示间隔。
 
+## 按绘制统一选择材质纹理
+
+在 Android tile 配置中，用 `build_m60.ps1 -DrawUniformTextures` 或 CMake 的 `-DMGIP_DRAW_UNIFORM_TEXTURES=ON` 测试。默认关闭。需要设备支持并启用 `shaderSampledImageArrayDynamicIndexing`。Vulkan 后端创建逻辑设备时沿用已查询的核心特性。
+
+每条间接绘制从 `BaseInstance` 读取一条材质记录。五种纹理的索引均来自这条记录，UV 仍按片元插值。Vulkan 将间接绘制中的每个子绘制分别划入[命令作用域](https://docs.vulkan.org/spec/latest/chapters/shaders.html#shaders-scope-command)。仅凭 flat 插值无法保证整条绘制的索引一致。若改用逐实例或逐图元材质，需要重新使用非一致索引。
+
+`check_m60_spirv.py` 分别验证混合精度和全精度模块中的 BaseInstance 读取及三个片元入口的纹理访问。实机对照时检查 Opaque 和 Alpha 的采样指令、管线统计、关闭采集的整帧 P95 和固定镜头截图。保留独立绘制入口的非一致索引。
+
+## 逐绘制切出时间
+
+带切换时间戳的 Turnip 采集中，`analyze_switches` 在传入同轮 `frame_log` 且四组绘制起止齐全时输出 `draw_windows`。它按当前 M60 SYSMEM 顺序拆分 Opaque、Alpha、草地合成、光照、三段过渡和尾部。最慢 5% 按整帧 GPU 时间选择。每段都记录总时间、观察到的切出交集与剩余时间。跨边界的切出只计各段交集。剩余时间可能包含尚未观察到的等待。修改绘制顺序时应同步更新映射。
+
 ## 离线复算
 
 ```powershell

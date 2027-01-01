@@ -4,13 +4,31 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
-from check_m60_spirv import check_gbuffer_draws, check_index_ranges, check_precision, check_tile_varyings
+from check_m60_spirv import (check_gbuffer_draws, check_index_ranges, check_mdi_textures,
+                             check_precision, check_tile_varyings)
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_draw_uniform_textures(self):
+        asm = ("OpDecorate %base BuiltIn BaseInstance\nOpDecorate %p0 NonUniform\n"
+               "%vertexMdiMain = OpFunction %void None %type\n"
+               "%id = OpLoad %int %base\nOpFunctionEnd\n")
+        for i, name in enumerate(("fragmentMain", "fragmentMdiMain", "fragmentOpaqueMain")):
+            asm += (f"%{name} = OpFunction %void None %type\n"
+                    f"%p{i} = OpAccessChain %type %inTexture %index\nOpFunctionEnd\n")
+        check_mdi_textures(asm, uniform=True)
+        check_mdi_textures(asm + "OpDecorate %p1 NonUniform\nOpDecorate %p2 NonUniform\n", uniform=False)
+        for change, message in ((asm.replace("BaseInstance", "InstanceIndex"), "BaseInstance"),
+                                (asm.replace("OpLoad %int %base", "OpLoad %int %other"), "BaseInstance"),
+                                (asm.replace("%p0 NonUniform", "%unused NonUniform"), "fragmentMain"),
+                                (asm + "OpDecorate %p1 NonUniform\n", "fragmentMdiMain"),
+                                (asm.replace("%p2 = OpAccessChain", "%p2 = OpNop"), "fragmentOpaqueMain")):
+            with self.assertRaisesRegex(ValueError, message):
+                check_mdi_textures(change, uniform=True)
+
     def test_index_ranges(self):
         base = ("%objects = OpTypeRuntimeArray %GPUCullObject_natural\n"
                 "OpDecorate %objects ArrayStride 96\n")
