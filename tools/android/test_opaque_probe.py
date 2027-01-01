@@ -58,6 +58,33 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(result["opaque_with_switch"], 1)
         self.assertAlmostEqual(result["long_overlap_ms"]["p95"], .5)
 
+    def test_draw_windows_partition_switch_and_ignore_warmup(self):
+        # Four draws from 3.0 to 3.7 ms. One switch spans grass, the transition,
+        # lighting and part of the tail. The prior frame has no full draw markers.
+        markers = "".join(f"{start} +1: start_draw count=1\n{start+100000} +1: end_draw \n"
+                          for start in range(3_000_000, 3_800_000, 200_000))
+        scene = sample(4_000_000, 66240, 72960, 3_700_000, 3_701_000)
+        scene = scene[:scene.index("3699500 ")] + markers + scene[scene.index("4000000 "):]
+        trace = sample(2_000_000) + scene + sample(6_000_000, 66240, 72960, 5_700_000, 5_701_000)
+        log = self.path.with_suffix(".log")
+        log.write_text("frame_id=1 gpu_span_ms=4.0\npass_gpu 1 TileDeferred 3.0\n"
+                       "frame_id=2 gpu_span_ms=5.0\npass_gpu 2 TileDeferred 3.0\n")
+        self.path.write_text(trace)
+        result = analyze_switches(self.path, 1, 1, frame_log=log)
+        draws = result["draw_windows"]
+        self.assertEqual(draws["AlphaMDI"]["all_frames"]["with_switch"], 0)
+        self.assertEqual(draws["Lighting"]["remaining"]["frames"], 0)
+        for label, elapsed in (("GrassSurface", .05), ("to_lighting", .1),
+                               ("Lighting", .1), ("tail", .1)):
+            self.assertAlmostEqual(draws[label]["slowest_5pct"]["observed_switch_ms"]["mean"], elapsed)
+        self.assertAlmostEqual(sum(d["all_frames"]["gross_ms"]["mean"] for d in draws.values()), 1.)
+        self.assertAlmostEqual(sum(d["all_frames"]["unmatched_ms"]["mean"] for d in draws.values()), .65)
+        self.path.write_text(trace.replace("3600000 +1: start_draw", "3450000 +1: start_draw"))
+        with self.assertRaisesRegex(ValueError, "Unordered draw"):
+            analyze_switches(self.path, 1, 1, frame_log=log)
+        self.path.write_text(trace.replace("3600000 +1: start_draw", "3600000 +1: missing"))
+        self.assertNotIn("draw_windows", analyze_switches(self.path, 1, 1, frame_log=log))
+
     def test_no_fake_confirmation(self):
         self.path.write_text(sample(2_000_000))
         result = analyze_switches(self.path, 0, 1)

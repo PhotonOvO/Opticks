@@ -88,7 +88,7 @@ class Probe(Device):
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
 
-def extract(path, opaque_shaders=None):
+def extract(path, opaque_shaders=None, draw_windows=None):
     """Pair by event type. SYSMEM prints the end of the IB before its nested draws."""
     passes, pairs, clocks = [], set(), []
     scene, opaque, ib = None, None, None
@@ -102,6 +102,7 @@ def extract(path, opaque_shaders=None):
             stamp = int(stamp)
             if name == "start_render_pass":
                 scene = [] if "attachment_count=6," in args else None
+                starts = []
                 opaque = ib = None
                 shaders = None
             elif name == "end_render_pass":
@@ -114,6 +115,9 @@ def extract(path, opaque_shaders=None):
                     if 0 < away < back <= now:
                         pairs.add((away, back))
                 if scene is not None:
+                    if draw_windows is not None:
+                        # Keep the same ordinal as passes, including empty startup passes.
+                        draw_windows.append(tuple(zip(starts, scene)) if len(starts) == len(scene) == 4 else None)
                     if opaque_shaders is not None:
                         opaque_shaders.append(shaders)
                     if len(scene) != 4 or ib is None or opaque is None or "tiledRender=false" not in args:
@@ -122,7 +126,10 @@ def extract(path, opaque_shaders=None):
                     else:
                         passes.append((opaque, scene[0], scene[-1], ib, stamp))
                 scene = None
-            elif scene is not None and name == "start_draw" and not scene:
+            elif scene is not None and name == "start_draw":
+                starts.append(stamp)
+                if len(starts) > 1:
+                    continue
                 opaque = stamp
                 if opaque_shaders is not None:
                     hashes = re.search(r"vs_sha1=([0-9a-f]+), .*?fs_sha1=([0-9a-f]+),", args)
@@ -229,6 +236,10 @@ def paired_deltas(warmup, unmatched, modes, comparisons):
     return result
 
 
+def slowest_frames(rows):
+    return sorted(rows, key=lambda row: -row["gpu_ms"])[:(len(rows) + 19) // 20]
+
+
 def frame_switches(frame_log, warmup, intervals):
     """Pair the measured draw window with the same run's GPU spans by frame ordinal."""
     text = frame_log.read_text(encoding="utf8")
@@ -256,7 +267,7 @@ def frame_switches(frame_log, warmup, intervals):
         rows.append(dict(frame=fid, gpu_ms=gpu[fid], tile_ms=tile[fid], window_ms=window,
                          opaque_ms=opaque, remaining_draws_ms=remaining, tail_ms=tail,
                          switch_ms=opaque + remaining + tail))
-    slow = sorted(rows, key=lambda row: -row["gpu_ms"])[:(len(rows) + 19) // 20]
+    slow = slowest_frames(rows)
 
     def summarize(group):
         return dict(frames=len(group), with_switch=sum(row["switch_ms"] > 0 for row in group),
@@ -266,10 +277,42 @@ def frame_switches(frame_log, warmup, intervals):
     return dict(all_frames=summarize(rows), slowest_5pct=summarize(slow), rows=rows)
 
 
+def draw_breakdown(windows, passes, rows, overlap):
+    """Partition the M60 four-draw SYSMEM window. No attribution outside that window."""
+    labels = ("OpaqueMDI", "to_alpha", "AlphaMDI", "to_grass", "GrassSurface",
+              "to_lighting", "Lighting", "tail")
+    slow = {row["frame"] for row in slowest_frames(rows)}
+    samples = {label: [] for label in labels}
+    for draws, render_pass, row in zip(windows, passes, rows, strict=True):
+        bounds = [stamp for draw in draws for stamp in draw] + [render_pass[-1]]
+        if bounds != sorted(bounds):
+            raise ValueError(f"Unordered draw timestamps at frame {row['frame']}")
+        gross = covered = 0
+        for label, start, end in zip(labels, bounds[:-1], bounds[1:], strict=True):
+            off = overlap(start, end)
+            gross += end - start
+            covered += off
+            samples[label].append((row["frame"] in slow, end - start, off))
+        if abs(gross / 1e6 - row["window_ms"]) > 1e-6 or abs(covered / 1e6 - row["switch_ms"]) > 1e-6:
+            raise ValueError(f"Draw intervals disagree with frame {row['frame']}")
+
+    def summarize(group):
+        return dict(frames=len(group), with_switch=sum(off > 0 for _, _, off in group),
+                    gross_ms=gpu_layers.distribution(dt / 1e6 for _, dt, _ in group),
+                    observed_switch_ms=gpu_layers.distribution(off / 1e6 for _, _, off in group),
+                    unmatched_ms=gpu_layers.distribution((dt - off) / 1e6 for _, dt, off in group))
+
+    return {label: dict(all_frames=summarize(group),
+                        slowest_5pct=summarize([r for r in group if r[0]]),
+                        remaining=summarize([r for r in group if not r[0]]))
+            for label, group in samples.items()}
+
+
 def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES, *, frame_log=None):
     # Prefix and full-depth sweeps require matched live programs.
     shaders = [] if modes in (SWEEPS[25], SWEEPS[33]) else None
-    passes, pairs, clocks = extract(path, shaders)
+    windows = [] if frame_log is not None else None
+    passes, pairs, clocks = extract(path, shaders, windows)
     selected = passes[warmup:warmup + frames]
     if len(selected) != frames or any(p is None for p in selected):
         raise ValueError("Expected one four-draw SYSMEM pass per measured frame")
@@ -325,6 +368,11 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
                   long_unmatched_ms=gpu_layers.distribution(residuals))
     if frame_log is not None:
         result["frame_switches"] = frame_switches(frame_log, warmup, intervals)
+        measured = windows[warmup:warmup + frames]
+        # Older traces can have only the initial draw start. Never infer missing boundaries.
+        if all(measured):
+            result["draw_windows"] = draw_breakdown(
+                measured, selected, result["frame_switches"]["rows"], overlap)
     if geometry_log is not None:
         result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net, modes, shaders)
         if modes == SWEEPS[25]:
