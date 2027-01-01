@@ -19,8 +19,8 @@ METRICS = (
 
 
 class CounterCapture(RouteCapture):
-    def __init__(self, serial, sweep):
-        super().__init__(serial)
+    def __init__(self, serial, sweep, *, route_start=None):
+        super().__init__(serial, route_start=route_start)
         self.sweep = sweep
 
     def settings(self, properties):
@@ -76,15 +76,19 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--sampler", required=True, type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
-    parser.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
+    camera.add_argument("--route-start", type=int, choices=range(120), metavar="SECOND",
+                        help="Play the moving route from this offset, including the warmup")
     parser.add_argument("--sweep", type=int, default=0, choices=(0, 34, 35))
     parser.add_argument("--us", type=int, default=1000)
     parser.add_argument("--count", type=int, default=9800)
     parser.add_argument("--metric", action="append", help="Select additional GPU metrics instead of the default group")
     args = parser.parse_args()
     metrics = (METRICS[0], *args.metric) if args.metric else METRICS
-    capture(CounterCapture(args.serial, args.sweep), args.out, args.sampler,
-            args.sdk, args.pose, args.us, args.count, metrics)
+    pose = args.pose if args.route_start is None else -1
+    capture(CounterCapture(args.serial, args.sweep, route_start=args.route_start),
+            args.out, args.sampler, args.sdk, pose, args.us, args.count, metrics)
 
 
 if __name__ == "__main__":

@@ -154,10 +154,14 @@ class CommandGaps:
             self.spans.append(None)
 
     def summarize(self, rows, commands, window, overlap):
+        return self.summarize_spans(rows, commands, self.frames[window], overlap)
+
+    @staticmethod
+    def summarize_spans(rows, commands, frame_spans, overlap):
         """Accumulate all occurrences of each transition per selected frame."""
         totals = {}
         slow_count = sum(r["slow"] for r in rows)
-        for row, spans, (first, last) in zip(rows, self.frames[window], commands, strict=True):
+        for row, spans, (first, last) in zip(rows, frame_spans, commands, strict=True):
             if not spans or None in spans:
                 raise ValueError(f"Incomplete command events at frame {row['frame']}")
             previous, end = None, first

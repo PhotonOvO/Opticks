@@ -53,6 +53,36 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(info["interval_counts"]["switched"], 2)
         self.assertEqual(summarize(frames, rows)[0]["matched"], 1)
 
+    def test_read_range_keeps_indices_and_does_not_cross_boundaries(self):
+        header, data = self.samples.read_text().split("\n", 1)
+        self.samples.write_text(f"{header}\n100000,110000,500\n{data}99000000000,99000000010,500\n")
+        _, rows, info = align(self.folder, self.entries, read_range=(1, 8))
+        self.assertEqual(info["samples"], 7)
+        self.assertEqual([r["sample"] for r in rows if r["opaque"]], [3, 4, 7])
+        for bad in ((-1, 8), (8, 8), (0, 10)):
+            with self.assertRaisesRegex(ValueError, "read range"):
+                align(self.folder, self.entries, read_range=bad)
+
+    def test_motion_joins_same_frame_and_rejects_double_counting(self):
+        import route_pressure
+        import tile_route
+        for i, name in enumerate(tile_route.COMPUTE + tile_route.FRAGMENT):
+            self.entries[name] = dict(entry=name, digest=str(i))
+        with (self.folder / "frame.log").open("a") as stream:
+            stream.write("route_clock 1 119.99\nroute_clock 2 120.01\n"
+                         "pass_gpu\t1\tTileDeferred\t4.25\npass_gpu\t2\tTileDeferred\t4.25\n")
+        frames, report = route_pressure.counters(self.folder, self.entries, None)
+        self.assertEqual(report["kind"], "counters")
+        self.assertEqual([r["second"] for r in frames], [119, 0])
+        self.assertEqual(frames[0]["opaque_net_ms"], .5)
+        self.assertEqual(frames[0]["lighting_net_ms"], .5)
+        self.assertAlmostEqual(frames[0]["cmd_gap_ms"], .2)
+        self.assertEqual(frames[0]["switch_min_ms"], 0)
+        self.assertEqual(frames[1]["switch_max_ms"], 0)
+        self.assertEqual(frames[0][FREQ], 645)
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            route_pressure.counters(self.folder, self.entries, [(0, 7), (0, 7)])
+
     def test_bad_snapshot_excludes_whole_frame(self):
         self.trace.write_text(self.trace.read_text().replace("p0Now=284160", "p0Now=0"))
         frames, rows, info = align(self.folder, self.entries)

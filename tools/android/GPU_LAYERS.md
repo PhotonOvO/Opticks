@@ -37,6 +37,32 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/motion --
 
 检查 `motion/route/data.json` 中的 `L4.slowest_frames`，它列出整帧 GPU 耗时最长的十帧，含同一帧号的阶段耗时和呈现间隔。缺失的呈现间隔为 null，不会用前后帧插值。结合 `frame.log` 和 `log.txt` 中的静态 CSM 刷新计数排查低频尖峰。GPU 超预算与呈现掉帧分开统计。
 
+### 对齐移动镜头的计时、工作量和硬件采样
+
+启用 `MGIP_FRAME_TRACE` 的移动回放包支持 `--route-start 0..119`。偏移从场景时钟开始计入，包含加载尾段和预热。相机、角色和草地使用同一个时间，帧间步长仍由设备决定。保持固定镜头和没有设置偏移的常规路线不变。要记录从零开始的逐帧时钟，显式传入 `--route-start 0`。
+
+先用正常 Turnip 版分别运行计时和统计。两次都从第 100 秒开始，便于比较第 110 秒前后的负载变化。
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/time --route-start 100 --frames 1020
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/work --route-start 100 --frames 1020 --workload --period 1
+python tools/android/route_pressure.py $out/time/route --frames 1020
+python tools/android/route_pressure.py $out/work/route --frames 1020
+```
+
+第三轮需要下文的时钟跟踪版 Turnip、本地 QProfiler 采样器和哈希匹配的 ISA 索引。等待硬件采样启动的时间更长，可以稍早开始。使用原始 Opaque 绘制顺序且关闭轮换实验。
+
+```powershell
+python tools/android/capture_qp.py --serial $serial --out $out/hardware --sampler "$out/sample_qprofiler" --sdk "$sdk" --route-start 99 --count 10800
+python tools/android/route_pressure.py $out/hardware --isa "$out/isa/raw/index.tsv"
+```
+
+每次运行分别生成 `route_frames.csv` 和 `route_info.json`。用 `phase` 比较同一路段，跨 120 秒时保留连续的 `elapsed`。不同轮次的帧号不可直接相连。仅用独立计时轮的整帧数据验收。统计轮的空行字段表示没有查询结果。硬件轮的 `*_net_ms` 仅扣除已观测的切出，`command_switch_ms` 包含整个命令缓冲区内观测到的切出。硬件列仅汇总完全落在 Opaque 内、且该绘制没有已知切出的读数，每帧取中位数。可按 `spread_mhz` 和实测频率进一步筛选。
+
+`switch_min_ms` 和 `switch_max_ms` 给出整帧 GPU 计时窗口中已观察切出的上下界。`cmd_gap_ms` 是相邻顶层跟踪事件之间扣除已知切出的时间总和。事件内部仍可能存在依赖等待，不能用这个值推导 GPU 空闲率。
+
+一次硬件采集默认要求一个连续的时钟区间。若时钟不连续，检查原始提交和采样记录，排除异常点和邻近读数。可以重复传入 `--reads 起始索引 结束索引` 指定分开的有效区间，索引从 0 开始且两端都包括。各区间独立校验，第一个读数仅作为基准。记录各区间的范围及排除原因，禁止跨区间推断缺失帧。
+
 ## 采集 Adreno 硬件指标
 
 将 `$cli` 指向已解压的 Snapdragon Profiler CLI **Android** 目录，其中包含 `sdpcli` 和配套的 `libsysmon*.so`。这些文件由使用者从高通获得，不随代码分发。已在 2026.8 版验证。采集器通过 ADB 临时部署到独立目录，退出时清理，不安装分析 Layer。省略 `--sdpcli` 可保持三轮流程。

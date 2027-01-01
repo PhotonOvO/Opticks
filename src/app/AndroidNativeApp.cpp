@@ -161,6 +161,19 @@ public:
         ceiling = m_debugOptions.renderScale = std::min(1.f, std::nextafter(float(scale) / 100.f, 1.f));
     }
     LOGI("[FrameTrace] fixed_time=%.1f", fixedTime);
+#ifdef MGIP_FRAME_TRACE
+    char route[PROP_VALUE_MAX]{};
+    if (fixedTime < 0 && __system_property_get("debug.mgip.route_start", route))
+    {
+      char* end = nullptr;
+      const long second = std::strtol(route, &end, 10);
+      if (end != route && *end == 0 && second >= 0 && second < 120)
+      {
+        routeStart = float(second);
+        LOGI("[FrameTrace] route_start=%ld", second);
+      }
+    }
+#endif
 #ifdef MGIP_GPU_SKINNING
     char animate[PROP_VALUE_MAX]{};
     animatePose = fixedTime >= 0 && __system_property_get("debug.mgip.animate", animate)
@@ -331,7 +344,11 @@ public:
 #ifdef MGIP_PLAYBACK_HEIGHT
     if(!m_modelLoaded) return;
     const auto now=Clock::now();
-    const float elapsed=fixedTime >= 0 ? fixedTime : std::chrono::duration<float>(now-start).count();
+    float elapsed=fixedTime >= 0 ? fixedTime : std::chrono::duration<float>(now-start).count();
+#ifdef MGIP_FRAME_TRACE
+    // Offset the whole animated scene. Leave frame pacing and the simulation delta untouched.
+    if (routeStart >= 0) elapsed += routeStart;
+#endif
     const float dt=std::chrono::duration<float>(now-previous).count();
     previous=now;
 #if __ANDROID_API__ >= 30
@@ -493,6 +510,9 @@ public:
     const double recordMs = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
     std::fprintf(frame_trace::trace, "[FrameTrace] serial=%u frame_id=%llu cpu_record_ms=%.4f\n",
                         frames + 1, static_cast<unsigned long long>(output.frameNumber), recordMs);
+    if (routeStart >= 0)
+      std::fprintf(frame_trace::trace, "route_clock %llu %.9g\n",
+                   static_cast<unsigned long long>(output.frameNumber), elapsed);
     if (frames % 30 == 0) std::fflush(frame_trace::trace);
 #endif
     if (frames++ % 300 == 0)
@@ -800,6 +820,9 @@ private:
   Clock::time_point start{},previous{};
   unsigned frames{};
   float fixedTime = -1;
+#ifdef MGIP_FRAME_TRACE
+  float routeStart = -1;
+#endif
 #if __ANDROID_API__ >= 30
   demo::MobileFrameBudget budget;
   bool grassActive{}, softwareGrass{};

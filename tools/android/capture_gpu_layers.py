@@ -19,7 +19,10 @@ LAUNCHER = "dev.opticks.gpulauncher"
 
 
 class Device:
-    def __init__(self, serial):
+    def __init__(self, serial, *, route_start=None):
+        if route_start is not None and (type(route_start) is not int or not 0 <= route_start < 120):
+            raise ValueError("Route start must be a whole second in [0, 120)")
+        self.route_start = route_start
         self.adb = ["adb", "-s", serial]
 
     def shell(self, command):
@@ -55,6 +58,8 @@ class Device:
             yield
 
     def run(self, dest, kind, pose, end, period, sdpcli_dir=None, *, on_warmup=None):
+        if self.route_start is not None and pose != -1:
+            raise ValueError("A route offset requires a moving camera")
         focus = self.focus()
         if PACKAGE in focus or not re.search(r"(?:com\.miui\.home|launcher|gpulauncher)", focus, re.I):
             raise RuntimeError("Return to the home screen before capturing")
@@ -65,8 +70,10 @@ class Device:
         dest.mkdir()
         trace_file = f"/data/user/0/{PACKAGE}/files/tu-{uuid.uuid4().hex[:12]}.txt"
         detail = kind == "detail"
-        properties = {"mgip.stats": str(period if detail else 0), "mgip.pose": str(pose),
-                      "mgip.pose_scale": "100", "mgip.grass": "1", "mgip.adaptive": "0",
+        properties = {"mgip.stats": str(period if detail or kind == "workload" else 0), "mgip.pose": str(pose),
+                      "mgip.pose_scale": "100", "mgip.scale": "100",
+                      "mgip.route_start": "" if self.route_start is None else str(self.route_start),
+                      "mgip.grass": "1", "mgip.adaptive": "0",
                       "mgip.jitter": "1", "mgip.animate": "0", "mgip.lighting_replay": "0",
                       "mesa.gpu.traces": "print" if detail else "",
                       "mesa.gpu.tracefile": trace_file if detail else "",
@@ -117,6 +124,8 @@ class Device:
                 required = ["Driver selection PASS Mesa Turnip", "adaptive=0", "resolve=sgsr2",
                             "grass_range=60.0", "raster=software", f"fixed_time={pose}.0",
                             f"driver=18 capture={int(kind == 'isa')}"]
+                if self.route_start is not None and set(re.findall(r"route_start=(\d+)", log)) != {str(self.route_start)}:
+                    raise RuntimeError("Motion capture requires an offset-aware trace build")
                 dims = set(re.findall(r"render=(\d+x\d+) viewport=(\d+x\d+)", log))
                 if dims != {("1280x720", "1280x720")} or not all(x in log for x in required):
                     raise RuntimeError(f"Unexpected configuration, inspect {dest / 'log.txt'}")
@@ -153,12 +162,19 @@ def main():
     scene = parser.add_mutually_exclusive_group()
     scene.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
     scene.add_argument("--route", action="store_true", help="Time moving playback only, default 7200 frames.")
+    scene.add_argument("--route-start", type=int, choices=range(120), metavar="SECOND",
+                       help="Start moving playback here, including warmup. Requires route_clock support.")
+    parser.add_argument("--workload", action="store_true",
+                        help="Collect pipeline statistics instead of clean timing on a moving route")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--period", type=int, default=10)
     parser.add_argument("--kgsl", type=Path)
     parser.add_argument("--sdpcli", type=Path, metavar="DIR",
                         help="Extracted Android CLI directory. Adds a dedicated realtime counter run.")
     args = parser.parse_args()
+    args.route = args.route or args.route_start is not None
+    if args.workload and not args.route:
+        parser.error("--workload requires --route or --route-start")
     if args.route and (args.sdpcli or args.kgsl):
         parser.error("Collect hardware counters separately from route timing")
     if args.frames is None:
@@ -166,7 +182,7 @@ def main():
     maximum = 7200 if args.route else 3600
     if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
         parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
-    d = Device(args.serial)
+    d = Device(args.serial, route_start=args.route_start)
     if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
         parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":
@@ -174,9 +190,16 @@ def main():
     args.out.mkdir(parents=True)
     if args.route:
         dest = args.out / "route"
-        d.run(dest, "timing", -1, args.frames + 120, args.period)
-        _, l4 = gpu_layers.frame_stats(dest / "frame.log", 120, args.frames)
-        (dest / "data.json").write_text(json.dumps(dict(pose=-1, L4=l4), indent=2), encoding="utf-8")
+        d.run(dest, "workload" if args.workload else "timing", -1, args.frames + 120, args.period)
+        l2, l4 = gpu_layers.frame_stats(dest / "frame.log", 120, args.frames)
+        if args.workload and (not l2["enabled"] or l2["read_errors"] or
+                              l2["scopes"].get("OpaqueMDI", {}).get("vs", {}).get("n") != l2["expected"]):
+            raise RuntimeError("Incomplete Opaque MDI pipeline statistics")
+        report = dict(pose=-1, route_start=args.route_start, L2=l2, L4=l4)
+        (dest / "data.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        if args.workload:
+            print("Workload samples", l2["expected"], "per scope. Exclude this run from timing.")
+            return
         print("Route GPU", l4["gpu_ms"], "peak", l4["slowest_frames"][0]["gpu_ms"],
               "over budget", l4["gpu_over_budget"], "present >25 ms", l4["present_over_25ms"])
         if l4["missing_intervals"]:

@@ -150,10 +150,15 @@ class Snapshots:
                     pairs.add((away, back))
         return switch_overlap(pairs), rejected
 
-def align(folder, entries, sweep=None, guard_ns=30_000):
+def align(folder, entries, sweep=None, guard_ns=30_000, *, read_range=None):
     if guard_ns < 0:
         raise ValueError("Negative guard")
     samples = read_samples(folder / "qp.csv")
+    # Keep the original sample indices even when analyzing separate clock epochs.
+    lo, hi = read_range if read_range is not None else (0, len(samples) - 1)
+    if not 0 <= lo < hi < len(samples):
+        raise ValueError("Invalid QProfiler read range")
+    samples = samples[lo:hi + 1]
     log = (folder / "log.txt").read_text(encoding="utf8")
     offset, windows, uncertainty = clock_window(log, samples)
     pad = guard_ns + uncertainty
@@ -212,7 +217,7 @@ def align(folder, entries, sweep=None, guard_ns=30_000):
         raise ValueError("Non-monotonic commands inside the selected epoch")
     reads, counts = [], Counter()
     by_frame = defaultdict(list)
-    for index, (prev, cur) in enumerate(zip(samples, samples[1:]), 1):
+    for index, (prev, cur) in enumerate(zip(samples, samples[1:]), lo + 1):
         a = prev[0] - offset - pad
         b = cur[1] - offset + pad
         local = bisect_right(starts, a) - 1
@@ -239,7 +244,7 @@ def align(folder, entries, sweep=None, guard_ns=30_000):
                      opaque_mhz=statistics.median(r[FREQ] for r in local) if local else None)
     if not counts["opaque"]:
         raise ValueError("No complete Opaque intervals. Reduce the poll interval or use a heavier view.")
-    report = dict(first=first + 1, last=stop, unanchored_frames=len(unanchored),
+    report = dict(first=first + 1, last=stop, first_read=lo, last_read=hi, unanchored_frames=len(unanchored),
                   unanchored_frame_ids=unanchored,
                   snapshot_rejected_frames=sorted(i + 1 for i in rejected),
                   offset_ns=offset, max_clock_error_ns=uncertainty,
