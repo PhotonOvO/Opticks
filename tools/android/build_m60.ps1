@@ -24,7 +24,8 @@ param(
   [ValidateSet(720,900,1080)] [int]$Height=900,
   [ValidateSet("full","frustum","hiz","none","tile","tilehiz","tilehizlod","tilelod")] [string]$Profile="frustum",
   [ValidateSet("Bistro","Sponza")] [string]$SceneName="Bistro",
-  [int]$Jobs=10
+  [int]$Jobs=10,
+  [switch]$FoldConstantGloss
 )
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot\..\..").Path
@@ -61,6 +62,9 @@ if ($TrackShadowCache -and ($SceneName -ne 'Bistro' -or $Profile -ne 'tilehizlod
 }
 $opts+="-DMGIP_TRACK_SHADOW_CACHE=$($TrackShadowCache.IsPresent)"
 if ($BistroML -and $SceneName -ne "Bistro") { throw "BistroML requires Bistro" }
+if ($FoldConstantGloss -and (!$BistroML -or $Profile -notlike 'tile*')) {
+  throw "FoldConstantGloss requires BistroML and a Tile profile"
+}
 if ($BistroDusk -and (!$BistroML -or $Profile -notlike 'tile*')) { throw "BistroDusk requires BistroML and a Tile profile" }
 if ($BistroML -and $BistroDusk -and $Profile -eq 'tilehizlod' -and !$PSBoundParameters.ContainsKey('BistroGrass')) {
   $BistroGrass = $true
@@ -155,6 +159,9 @@ if ($BistroML -and $PreparedAssets) {
     }
   }
 }
+if ($FoldConstantGloss) {
+  Invoke-CheckedTool $BakePython @("$PSScriptRoot/fold_mobile_gloss.py","$stage/assets/Bistro/bistro.gltf")
+}
 if ($BistroGrass) {
   Invoke-CheckedTool $BakePython @("$PSScriptRoot/prepare_bistro_grass.py","$stage/assets/Bistro/bistro.gltf")
 }
@@ -172,6 +179,7 @@ try {
   }
   Invoke-CheckedTool "$tools/zipalign.exe" @('-f','4','base.apk','aligned.apk')
   $suffix=if ($ValidationLayer) { '-validation' } else { '' }
+  if ($FoldConstantGloss) { $suffix="-FoldGloss$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }
