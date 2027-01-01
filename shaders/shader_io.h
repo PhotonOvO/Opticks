@@ -591,6 +591,11 @@ struct GPUCullObject
   uint32_t _lodPadding1;
   uint32_t _lodPadding2;
   GPUCullLodRange lodLevels[LGPUCullDerivedLodCount];
+#ifdef MGIP_CULL_INDEX_RANGES
+  // Source first, followed by derived LODs. Each word encloses one
+  // contiguous quarter of the corresponding triangle list.
+  uvec4 rangeBounds[LGPUCullDerivedLodCount + 1];
+#endif
 };
 
 struct GPUSceneObject

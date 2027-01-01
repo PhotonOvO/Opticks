@@ -63,6 +63,38 @@ bool isInsideFrustum(float3 center, float radius, float3 extent)
     return true;
 }
 
+#ifdef MGIP_CULL_INDEX_RANGES
+// A contiguous subrange fits the same MDI command. Interior holes are kept
+// so neither draw identity nor the order of the retained triangles changes.
+void trimIndexRange(inout GPUCullIndirectCommand command, uint4 bounds, float3 center, float3 extent)
+{
+    const float3 parent = max(extent, 0.001);
+    uint visible = 0u;
+    [loop]
+    for (uint i = 0; i < 4u; ++i)
+    {
+        const uint word = bounds[i];
+        const uint3 shifts = uint3(0u, 5u, 10u);
+        const float3 lo = float3((word.xxx >> shifts) & 31u);
+        const float3 hi = float3(((word >> 15u).xxx >> shifts) & 31u);
+        const float3 mid = center + ((lo + hi) / 31.0 - 1.0) * parent;
+        const float3 halfSize = (hi - lo) / 31.0 * parent + parent * 0.0002 + 0.002;
+        if (word == 0u || isInsideFrustum(mid, length(halfSize), halfSize))
+            visible |= 1u << i;
+    }
+    if (visible == 0u)
+    {
+        command.indexCount = 0u;
+        return;
+    }
+    const uint triangles = command.indexCount / 3u;
+    const uint begin = (triangles * uint(firstbitlow(visible)) / 4u) * 3u;
+    const uint end = (triangles * (uint(firstbithigh(visible)) + 1u) / 4u) * 3u;
+    command.firstIndex += begin;
+    command.indexCount = end - begin;
+}
+#endif
+
 bool trySelectConservativeMip(int sampleLimit,
                               float2 pixelMin,
                               float2 pixelMax,
@@ -622,6 +654,9 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 #endif
     // LOD selection runs only for objects that survived every cull, so culled objects keep the
     // source range and their command stays byte-identical to the pre-LOD path.
+#ifdef MGIP_CULL_INDEX_RANGES
+    uint rangeLevel = 0u;
+#endif
     if(objectData.lodLevelCount > 0u)
     {
         // Conservative pixel-error estimate: geometricError is in mesh units, the vertical FOV
@@ -668,6 +703,9 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
 #endif
             command.indexCount = objectData.lodLevels[uint(chosenLevel)].indexCount;
             command.firstIndex = objectData.lodLevels[uint(chosenLevel)].firstIndex;
+#ifdef MGIP_CULL_INDEX_RANGES
+            rangeLevel = uint(chosenLevel) + 1u;
+#endif
         }
         // vertexOffset and firstInstance stay untouched: every derived level reuses the source
         // vertex buffer (MeshLodBuilder only permutes indices) and the draw identity is per object.
@@ -722,6 +760,12 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
 #endif
         indirectCommands[4u * objectCount + compactIndex] = occluder;
+#endif
+#ifdef MGIP_CULL_INDEX_RANGES
+        // Never trim the bootstrap, animated geometry or unknown bounds.
+        if (enableFrustumCulling && !useMeshletCulling && command.indexCount >= 384u &&
+            any(extent > 0.0) && (objectData.flags & LGPUCullFlagGrass) == 0u)
+            trimIndexRange(command, objectData.rangeBounds[rangeLevel], center, extent);
 #endif
 #ifdef MGIP_OPAQUE_PROBE
         // Apply only to opaque commands after preserving the real Hi-Z bootstrap.

@@ -65,11 +65,24 @@ def check_gbuffer_draws(asm, *, packed):
             raise ValueError("GBufferDraw offsets do not match the packed upload")
 
 
+def check_index_ranges(asm, *, enabled):
+    """Keep the culling record in sync with GPUSceneRegistry, including the no-range build."""
+    array = re.search(r"(%\w+)\s*=\s*OpTypeRuntimeArray (%GPUCullObject\w*)\b", asm)
+    stride = 160 if enabled else 96
+    if not array or not re.search(rf"OpDecorate {array[1]} ArrayStride {stride}\b", asm):
+        raise ValueError(f"Expected GPUCullObject with stride {stride}")
+    member = re.search(rf'OpMemberName {array[2]} (\d+) "rangeBounds"', asm)
+    if bool(member) != enabled or (member and not re.search(
+            rf"OpMemberDecorate {array[2]} {member[1]} Offset 96\b", asm)):
+        raise ValueError("Index range bounds do not match the host layout")
+
+
 def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
     cache = (build / "CMakeCache.txt").read_text()
     framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
     packed_draws = bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
+    ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -151,6 +164,7 @@ def check(build, sdk, tile, hiz=False):
         if module == "shader.gpu_culling" and ("depthPyramidTexture" in asm) != hiz:
             raise ValueError("Depth pyramid binding does not match the visibility profile")
         if module == "shader.gpu_culling" and tile and static_depth:
+            check_index_ranges(asm, enabled=ranges)
             slots = re.findall(r"OpAccessChain %\w+ %depthPyramidTexture %(\w+)", asm)
             if not slots or not set(slots) <= {"int_0", "uint_0"}:
                 raise ValueError("Mobile Hi-Z reads must use a single mip-chain descriptor")

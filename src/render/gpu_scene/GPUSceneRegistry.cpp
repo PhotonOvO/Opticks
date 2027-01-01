@@ -792,6 +792,13 @@ namespace demo
 		// of lodLevelCount, including meshes without derived levels.
 		object.lodLevels[0]._padding = derivedBase + desc.occluderOffset;
 		object.lodLevels[1]._padding = desc.visible ? desc.occluderCount : 0u;
+#ifdef MGIP_CULL_INDEX_RANGES
+		static_assert(sizeof(shaderio::GPUCullObject) == 160);
+		// A changed transform invalidates cullExtent and all world-space ranges.
+		if (desc.visible && desc.cullExtent != glm::vec3(0.f))
+			for (uint32_t i = 0; i <= levelCount; ++i)
+				object.rangeBounds[i] = desc.rangeBounds[i];
+#endif
 #endif
 		return object;
 	}

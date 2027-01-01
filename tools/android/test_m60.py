@@ -4,13 +4,28 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
-from check_m60_spirv import check_gbuffer_draws, check_precision, check_tile_varyings
+from check_m60_spirv import check_gbuffer_draws, check_index_ranges, check_precision, check_tile_varyings
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_index_ranges(self):
+        base = ("%objects = OpTypeRuntimeArray %GPUCullObject_natural\n"
+                "OpDecorate %objects ArrayStride 96\n")
+        ranges = (base.replace("Stride 96", "Stride 160") +
+                  'OpMemberName %GPUCullObject_natural 10 "rangeBounds"\n'
+                  "OpMemberDecorate %GPUCullObject_natural 10 Offset 96\n")
+        check_index_ranges(base, enabled=False)
+        check_index_ranges(ranges, enabled=True)
+        with self.assertRaisesRegex(ValueError, "stride 160"):
+            check_index_ranges(base, enabled=True)
+        with self.assertRaisesRegex(ValueError, "host layout"):
+            check_index_ranges(ranges.replace("Offset 96", "Offset 100"), enabled=True)
+        with self.assertRaisesRegex(ValueError, "stride 96"):
+            check_index_ranges(ranges, enabled=False)
+
     def test_gbuffer_draw_layout(self):
         fallback = ("%arr = OpTypeRuntimeArray %DrawUniformsStorage_natural\n"
                     "OpDecorate %arr ArrayStride 208\n")

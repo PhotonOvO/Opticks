@@ -1,4 +1,7 @@
 #include "GPUSceneBuilder.h"
+#ifdef MGIP_CULL_INDEX_RANGES
+#include "RasterIndexRanges.h"
+#endif
 #include "../../scene/geometry/GrassPatch.h"
 #include "../../scene/geometry/MeshletConverter.h"
 #include "SceneDrawIndex.h"
@@ -70,6 +73,31 @@ namespace demo
 				error += scale * level.geometricError;
 				desc.lodLevels[desc.lodLevelCount++] = {level.indexOffset, level.indexCount, error};
 			}
+#ifdef MGIP_CULL_INDEX_RANGES
+			if (cutout || desc.indexCount < raster_range::minIndices || desc.meshIndex >= asset.meshes.size()
+			    || desc.cullExtent == glm::vec3(0.f) || !asset.meshletPayloads.empty())
+				return;
+			const auto& mesh = asset.meshes[desc.meshIndex];
+			const size_t vertexBytes = size_t(mesh.vertexCount) * raster_vertex::sourceStride;
+			if (mesh.skinned || mesh.dynamicShadowCaster || mesh.indexCount != desc.indexCount
+			    || mesh.indexOffset % sizeof(uint32_t) || !mesh.vertexCount
+			    || mesh.vertexOffset + vertexBytes > asset.vertexPayload.size()
+			    || mesh.indexOffset + uint64_t(mesh.indexCount) * sizeof(uint32_t) > asset.indexPayload.size())
+				return;
+
+			const std::span vertices(asset.vertexPayload.data() + mesh.vertexOffset, vertexBytes);
+			const auto* base = reinterpret_cast<const uint32_t*>(asset.indexPayload.data() + mesh.indexOffset);
+			const auto encode = [&](std::span<const uint32_t> indices) {
+				return raster_range::build(vertices, indices, desc.transform, glm::vec3(desc.boundsSphere),
+				                           desc.cullExtent);
+			};
+			desc.rangeBounds[0] = encode({base, mesh.indexCount});
+			for (uint32_t i = 0; i < desc.lodLevelCount; ++i)
+			{
+				const auto& level = desc.lodLevels[i];
+				desc.rangeBounds[i + 1] = encode({chain.indexData.data() + level.firstIndex, level.indexCount});
+			}
+#endif
 		}
 #endif
 		void setCullExtent(GPUSceneRegistrationDesc& desc, const MeshRecord& mesh)
