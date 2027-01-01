@@ -30,7 +30,8 @@ param(
   [switch]$EarlyTileInputs,
   [switch]$ShadowGatherCompare,
   [switch]$DirectPresent,
-  [switch]$CompactIndices
+  [switch]$CompactIndices,
+  [switch]$SpatialBounds
 )
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot\..\..").Path
@@ -57,6 +58,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_SHADOW_GATHER_COMPARE=$($ShadowGatherCompare.IsPresent)",
   "-DMGIP_DIRECT_PRESENT=$($DirectPresent.IsPresent)",
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
+  "-DMGIP_SPATIAL_BOUNDS=$($SpatialBounds.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
   "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",
   "-DMGIP_DEPTH_PYRAMID=$($Profile -notin 'frustum','none','tile','tilelod')")

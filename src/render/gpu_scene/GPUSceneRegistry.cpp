@@ -792,6 +792,13 @@ namespace demo
 		// of lodLevelCount, including meshes without derived levels.
 		object.lodLevels[0]._padding = derivedBase + desc.occluderOffset;
 		object.lodLevels[1]._padding = desc.visible ? desc.occluderCount : 0u;
+#ifdef MGIP_SPATIAL_BOUNDS
+		static_assert(sizeof(shaderio::GPUCullObject) == 112);
+		static_assert(offsetof(shaderio::GPUCullObject, spatialBounds) == 96);
+		// applyDelta clears the extent when the transform or sphere changes.
+		if (desc.visible && desc.cullExtent != glm::vec3(0.f))
+			object.spatialBounds = desc.spatialBounds;
+#endif
 #ifdef MGIP_CULL_INDEX_RANGES
 		static_assert(sizeof(shaderio::GPUCullObject) == 160);
 		// A changed transform invalidates cullExtent and all world-space ranges.

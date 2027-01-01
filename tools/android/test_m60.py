@@ -85,6 +85,14 @@ class PrecisionTests(unittest.TestCase):
                   "OpMemberDecorate %GPUCullObject_natural 10 Offset 96\n")
         check_index_ranges(base, enabled=False)
         check_index_ranges(ranges, enabled=True)
+        spatial = ranges.replace("rangeBounds", "spatialBounds").replace("Stride 160", "Stride 112")
+        check_index_ranges(spatial, enabled=False, spatial=True)
+        with self.assertRaisesRegex(ValueError, "stride 112"):
+            check_index_ranges(base, enabled=False, spatial=True)
+        with self.assertRaisesRegex(ValueError, "host layout"):
+            check_index_ranges(spatial.replace("Offset 96", "Offset 100"), enabled=False, spatial=True)
+        with self.assertRaisesRegex(ValueError, "one culling layout"):
+            check_index_ranges(spatial, enabled=True, spatial=True)
         with self.assertRaisesRegex(ValueError, "stride 160"):
             check_index_ranges(base, enabled=True)
         with self.assertRaisesRegex(ValueError, "host layout"):

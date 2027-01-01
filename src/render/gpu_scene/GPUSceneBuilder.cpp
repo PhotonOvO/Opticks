@@ -1,4 +1,7 @@
 #include "GPUSceneBuilder.h"
+#ifdef MGIP_SPATIAL_BOUNDS
+#include "RasterSpatialBounds.h"
+#endif
 #ifdef MGIP_CULL_INDEX_RANGES
 #include "RasterIndexRanges.h"
 #endif
@@ -48,6 +51,19 @@ namespace demo
 			if (desc.meshIndex >= asset.meshLodPayloads.size() || (desc.flags & shaderio::LGPUCullFlagTransparent))
 				return;
 			const bool cutout = (desc.flags & shaderio::LGPUCullFlagAlphaMask) != 0;
+#ifdef MGIP_SPATIAL_BOUNDS
+			if (!cutout && desc.indexCount >= raster_spatial::minIndices && desc.meshIndex < asset.meshes.size()
+			    && desc.cullExtent != glm::vec3(0.f) && asset.meshletPayloads.empty())
+			{
+				const auto& mesh = asset.meshes[desc.meshIndex];
+				const size_t bytes = size_t(mesh.vertexCount) * raster_vertex::sourceStride;
+				if (!mesh.skinned && !mesh.dynamicShadowCaster && desc.indexCount == mesh.indexCount
+				    && mesh.vertexOffset + bytes <= asset.vertexPayload.size())
+					desc.spatialBounds = raster_spatial::build(
+						{asset.vertexPayload.data() + mesh.vertexOffset, bytes}, desc.transform,
+						glm::vec3(desc.boundsSphere), desc.cullExtent);
+			}
+#endif
 			const auto& chain = asset.meshLodPayloads[desc.meshIndex];
 			if (cutout && !chain.denseCutout) return;
 			if (chain.occluderIndexCount > chain.indexData.size()) return;

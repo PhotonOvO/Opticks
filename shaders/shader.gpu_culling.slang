@@ -63,6 +63,35 @@ bool isInsideFrustum(float3 center, float radius, float3 extent)
     return true;
 }
 
+#ifdef MGIP_SPATIAL_BOUNDS
+// The four groups enclose vertices, not triangles. All four must be outside
+// the SAME plane: an edge can connect vertices in entirely different groups.
+bool outsideSpatialBounds(uint4 boxes, float3 center, float3 extent, float radius)
+{
+    if (any(boxes == 0u)) return false;
+    const float3 halfSize = max(extent, 0.001);
+    const float eyeDistance = length(center - gpuCullingUniforms.cameraPositionAndMeshletInfo.xyz);
+    // Allow for camera jitter and finite precision near the frustum edges.
+    const float guard = 0.01 + (eyeDistance + radius) * 0.004;
+    [loop]
+    for (uint i = 0; i < uint(LGPUCullingFrustumPlaneCount); ++i)
+    {
+        const float4 plane = gpuCullingUniforms.frustumPlanes[i];
+        const float d = dot(plane.xyz, center) + plane.w;
+        if (d >= -guard) continue;
+        const float3 scaled = plane.xyz * halfSize;
+        const float4 x = float4((boxes >> (scaled.x > 0 ? 15u : 0u)) & 31u);
+        const float4 y = float4((boxes >> (scaled.y > 0 ? 20u : 5u)) & 31u);
+        const float4 z = float4((boxes >> (scaled.z > 0 ? 25u : 10u)) & 31u);
+        const float4 support = x * scaled.x + y * scaled.y + z * scaled.z;
+        const float bias = scaled.x + scaled.y + scaled.z;
+        if (all(support * (2.0 / 31.0) - bias + d < -guard))
+            return true;
+    }
+    return false;
+}
+#endif
+
 #ifdef MGIP_CULL_INDEX_RANGES
 // A contiguous subrange fits the same MDI command. Interior holes are kept
 // so neither draw identity nor the order of the retained triangles changes.
@@ -760,6 +789,13 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
 #endif
         indirectCommands[4u * objectCount + compactIndex] = occluder;
+#endif
+#ifdef MGIP_SPATIAL_BOUNDS
+        // The depth bootstrap above is also used next frame. Keep it intact.
+        if (enableFrustumCulling && !useMeshletCulling && command.indexCount >= 3072u &&
+            any(extent > 0.0) && (objectData.flags & LGPUCullFlagGrass) == 0u &&
+            outsideSpatialBounds(objectData.spatialBounds, center, extent, radius))
+            command.indexCount = 0u;
 #endif
 #ifdef MGIP_CULL_INDEX_RANGES
         // Never trim the bootstrap, animated geometry or unknown bounds.

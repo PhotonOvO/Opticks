@@ -591,6 +591,10 @@ struct GPUCullObject
   uint32_t _lodPadding1;
   uint32_t _lodPadding2;
   GPUCullLodRange lodLevels[LGPUCullDerivedLodCount];
+#ifdef MGIP_SPATIAL_BOUNDS
+  // Four boxes enclosing all static source vertices, including every LOD.
+  uvec4 spatialBounds;
+#endif
 #ifdef MGIP_CULL_INDEX_RANGES
   // Source first, followed by derived LODs. Each word encloses one
   // contiguous quarter of the corresponding triangle list.

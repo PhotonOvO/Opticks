@@ -15,6 +15,7 @@ option(MGIP_EARLY_TILE_INPUTS "Read tile GBuffer attachments before the backgrou
 option(MGIP_SHADOW_GATHER_COMPARE "Compare the Android tile CSM depth taps in the texture unit" OFF)
 option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile shadow maps" OFF)
 option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws after LOD selection" OFF)
+option(MGIP_SPATIAL_BOUNDS "Refine large static Android MDI draws with four spatial boxes" OFF)
 option(MGIP_COMPACT_INDICES "Use 16-bit local indices for compatible Android playback scenes" OFF)
 
 if(MGIP_COMPACT_INDICES)
@@ -38,6 +39,13 @@ if(MGIP_DRAW_UNIFORM_TEXTURES OR MGIP_ALPHA_UNIFORM_BASE)
   endif()
   set_property(SOURCE src/rhi/vulkan/VulkanDevice.cpp APPEND
     PROPERTY COMPILE_DEFINITIONS MGIP_DRAW_UNIFORM_TEXTURES=1)
+endif()
+
+if(MGIP_SPATIAL_BOUNDS)
+  if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD AND MGIP_DEPTH_PYRAMID) OR MGIP_CULL_INDEX_RANGES)
+    message(FATAL_ERROR "Spatial bounds require Android tile depth and packed LOD without index range culling")
+  endif()
+  add_compile_definitions(MGIP_SPATIAL_BOUNDS=1)
 endif()
 
 if(MGIP_CULL_INDEX_RANGES)

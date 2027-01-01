@@ -1,4 +1,5 @@
 #include "../../src/render/gpu_scene/RasterIndexRanges.h"
+#include "../../src/render/gpu_scene/RasterSpatialBounds.h"
 #include <array>
 #include <numeric>
 #include <vector>
@@ -51,5 +52,43 @@ int main()
     if (build(vertices, indices, transform, center, extent) != glm::uvec4(0)) return 5;
     if (packBox(center - extent, center + extent, center, extent) == 0) return 6;
     if (packBox(center - extent * 2.f, center, center, extent) != 0) return 7;
+
+    // A vertex at the extremum of a plane may belong to any child. Reproduce
+    // the shader's packed support function for all signs and axis-aligned normals.
+    const auto spatial = demo::raster_spatial::build(vertices, transform, center, extent);
+    if (glm::any(glm::equal(spatial, glm::uvec4(0)))) return 8;
+    for (int x = -2; x <= 2; ++x)
+    for (int y = -2; y <= 2; ++y)
+    for (int z = -2; z <= 2; ++z)
+    {
+        if (!x && !y && !z) continue;
+        const glm::vec3 normal = glm::normalize(glm::vec3(x, y, z));
+        const glm::vec3 scaled = normal * extent;
+        float support = -std::numeric_limits<float>::infinity();
+        for (int child = 0; child < 4; ++child)
+        {
+            float sum = 0.f;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const int shift = axis * 5 + (scaled[axis] > 0.f ? 15 : 0);
+                sum += float((spatial[child] >> shift) & 31u) * scaled[axis];
+            }
+            support = std::max(support, sum * (2.f / 31.f) - (scaled.x + scaled.y + scaled.z));
+        }
+        for (size_t i = 0; i < indices.size(); ++i)
+        {
+            glm::vec3 p;
+            std::memcpy(&p, vertices.data() + i * stride, 12);
+            const auto world = glm::vec3(transform * glm::vec4(p, 1.f));
+            if (glm::dot(world - center, normal) > support + .00001f) return 9;
+        }
+    }
+    using demo::raster_spatial::build;
+    if (build(std::span(vertices).first(3 * stride), transform, center, extent) != glm::uvec4(0)) return 10;
+    if (build(std::span(vertices).first(5 * stride - 1), transform, center, extent) != glm::uvec4(0)) return 11;
+    if (build(vertices, transform, center, extent * .01f) != glm::uvec4(0)) return 12;
+    const float invalid = std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(vertices.data(), &invalid, 4);
+    if (build(vertices, transform, center, extent) != glm::uvec4(0)) return 13;
     return 0;
 }

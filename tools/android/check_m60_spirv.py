@@ -128,16 +128,19 @@ def check_mdi_textures(asm, *, uniform, alpha_base=False):
             raise ValueError(f"Unexpected texture indexing in {name}")
 
 
-def check_index_ranges(asm, *, enabled):
+def check_index_ranges(asm, *, enabled, spatial=False):
     """Keep the culling record in sync with GPUSceneRegistry, including the no-range build."""
     array = re.search(r"(%\w+)\s*=\s*OpTypeRuntimeArray (%GPUCullObject\w*)\b", asm)
-    stride = 160 if enabled else 96
+    if enabled and spatial:
+        raise ValueError("Choose one culling layout")
+    stride = 160 if enabled else (112 if spatial else 96)
     if not array or not re.search(rf"OpDecorate {array[1]} ArrayStride {stride}\b", asm):
         raise ValueError(f"Expected GPUCullObject with stride {stride}")
-    member = re.search(rf'OpMemberName {array[2]} (\d+) "rangeBounds"', asm)
-    if bool(member) != enabled or (member and not re.search(
-            rf"OpMemberDecorate {array[2]} {member[1]} Offset 96\b", asm)):
-        raise ValueError("Index range bounds do not match the host layout")
+    for name, expected in (("rangeBounds", enabled), ("spatialBounds", spatial)):
+        member = re.search(rf'OpMemberName {array[2]} (\d+) "{name}"', asm)
+        if bool(member) != expected or (member and not re.search(
+                rf"OpMemberDecorate {array[2]} {member[1]} Offset 96\b", asm)):
+            raise ValueError(f"{name} does not match the host layout")
 
 
 def check(build, sdk, tile, hiz=False):
@@ -150,6 +153,7 @@ def check(build, sdk, tile, hiz=False):
     early_tile_inputs = bool(re.search(r"(?mi)^MGIP_EARLY_TILE_INPUTS:\w+=(?:on|true|1|yes|y)$", cache))
     shadow_compare = bool(re.search(r"(?mi)^MGIP_SHADOW_GATHER_COMPARE:\w+=(?:on|true|1|yes|y)$", cache))
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
+    spatial = bool(re.search(r"(?mi)^MGIP_SPATIAL_BOUNDS:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -231,7 +235,7 @@ def check(build, sdk, tile, hiz=False):
         if module == "shader.gpu_culling" and ("depthPyramidTexture" in asm) != hiz:
             raise ValueError("Depth pyramid binding does not match the visibility profile")
         if module == "shader.gpu_culling" and tile and static_depth:
-            check_index_ranges(asm, enabled=ranges)
+            check_index_ranges(asm, enabled=ranges, spatial=spatial)
             slots = re.findall(r"OpAccessChain %\w+ %depthPyramidTexture %(\w+)", asm)
             if not slots or not set(slots) <= {"int_0", "uint_0"}:
                 raise ValueError("Mobile Hi-Z reads must use a single mip-chain descriptor")

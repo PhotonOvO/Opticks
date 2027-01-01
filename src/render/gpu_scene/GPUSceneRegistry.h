@@ -33,6 +33,9 @@ namespace demo
 #ifdef MGIP_TILE_DEPTH
 		uint32_t occluderOffset{0};
 		uint32_t occluderCount{0};
+#ifdef MGIP_SPATIAL_BOUNDS
+		glm::uvec4 spatialBounds{};
+#endif
 #ifdef MGIP_CULL_INDEX_RANGES
 		glm::uvec4 rangeBounds[shaderio::LGPUCullDerivedLodCount + 1]{};
 #endif
