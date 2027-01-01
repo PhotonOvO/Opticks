@@ -486,8 +486,24 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
   const VkPresentModeKHR    presentMode    = selectSwapPresentMode(presentModes, vSync);
   m_presentMode                           = presentMode;
 
-  const VkExtent2D vkExtent = capabilities2.surfaceCapabilities.currentExtent;
-  m_extent                  = {vkExtent.width, vkExtent.height};
+  const auto& caps = capabilities2.surfaceCapabilities;
+  VkExtent2D vkExtent = caps.currentExtent;
+  // The render graph fits the scene in logical window coordinates. Only the
+  // acquired image and the final transfer use the physical panel orientation.
+  m_extent = {vkExtent.width, vkExtent.height};
+  auto transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  const bool quarterTurn = caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR
+                        || caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+  if (m_rotatedBlit && quarterTurn && (caps.supportedTransforms & caps.currentTransform)
+      && vkExtent.height >= caps.minImageExtent.width && vkExtent.height <= caps.maxImageExtent.width
+      && vkExtent.width >= caps.minImageExtent.height && vkExtent.width <= caps.maxImageExtent.height)
+  {
+    transform = caps.currentTransform;
+    std::swap(vkExtent.width, vkExtent.height);
+  }
+#ifdef MGIP_FRAME_TRACE
+  LOGI("[FrameTrace] present transform=%u image=%ux%u", unsigned(transform), vkExtent.width, vkExtent.height);
+#endif
 
   const uint32_t minImageCount       = capabilities2.surfaceCapabilities.minImageCount;
   const uint32_t preferredImageCount = (std::max)(3u, minImageCount);
@@ -508,7 +524,7 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
   swapchainCreateInfo.imageArrayLayers = 1;
   swapchainCreateInfo.imageUsage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   swapchainCreateInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  swapchainCreateInfo.preTransform     = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  swapchainCreateInfo.preTransform     = transform;
   const auto supportedAlpha = capabilities2.surfaceCapabilities.supportedCompositeAlpha;
   for (auto mode : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
                     VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
@@ -556,10 +572,12 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
           .dimension = TextureDimension::e2D,
           .format = vulkan::toPortableTextureFormat(m_imageFormat),
           .usage = TextureUsageFlags::colorAttachment | TextureUsageFlags::transferDst,
-          .extent = Extent3D{m_extent.width, m_extent.height, 1},
+          .extent = Extent3D{vkExtent.width, vkExtent.height, 1},
         },
         .debugName = "Swapchain image",
         .owned = false,
+        .presentTransform = transform,
+        .rotatedBlit = transform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? nullptr : m_rotatedBlit,
       });
     imageViewCreateInfo.image = m_images[i].image;
     checkVk(vkCreateImageView(m_device, &imageViewCreateInfo, nullptr, &m_images[i].imageView),

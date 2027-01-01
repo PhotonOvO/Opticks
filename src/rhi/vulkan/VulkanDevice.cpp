@@ -24,6 +24,7 @@
 #include "VulkanFormatUtils.h"
 
 #include <algorithm>
+#include <string_view>
 #include <array>
 #include <cstring>
 #include <limits>
@@ -596,7 +597,13 @@ namespace demo::rhi::vulkan
 		const VkSurfaceKHR nativeSurface = static_cast<VulkanSurface&>(surface).backendHandle();
 		ensure(nativeSurface != VK_NULL_HANDLE, "VulkanDevice::createSwapchain requires an initialized surface");
 		DBG_VK_NAME(nativeSurface);
-		auto swapchain = std::make_unique<VulkanSwapchain>();
+		PFN_vkCmdBlitImage2KHR rotate = nullptr;
+#ifdef MGIP_ROTATED_PRESENT
+        if (std::any_of(m_enabledDeviceExtensions.begin(), m_enabledDeviceExtensions.end(),
+                        [](const char* name) { return std::string_view(name) == VK_QCOM_ROTATED_COPY_COMMANDS_EXTENSION_NAME; }))
+            rotate = reinterpret_cast<PFN_vkCmdBlitImage2KHR>(vkGetDeviceProcAddr(m_device, "vkCmdBlitImage2KHR"));
+#endif
+		auto swapchain = std::make_unique<VulkanSwapchain>(rotate);
 		swapchain->init(static_cast<void*>(m_physicalDevice), static_cast<void*>(m_device),
 		                static_cast<void*>(m_graphicsQueue.queue), static_cast<void*>(nativeSurface),
 		                m_queueSyncRegistry.get(), m_resourceTable.get(), vSync);
@@ -1180,6 +1187,14 @@ namespace demo::rhi::vulkan
         }
         const bool drawCount=extensionAvailable(VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME,m_availableDeviceExtensions);
         if(drawCount) pushUnique(m_enabledDeviceExtensions,VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME);
+#ifdef MGIP_ROTATED_PRESENT
+        if (extensionAvailable(VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME, m_availableDeviceExtensions)
+            && extensionAvailable(VK_QCOM_ROTATED_COPY_COMMANDS_EXTENSION_NAME, m_availableDeviceExtensions))
+        {
+            pushUnique(m_enabledDeviceExtensions, VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME);
+            pushUnique(m_enabledDeviceExtensions, VK_QCOM_ROTATED_COPY_COMMANDS_EXTENSION_NAME);
+        }
+#endif
 #ifdef MGIP_FRAME_TRACE
         if (extensionAvailable(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, m_availableDeviceExtensions))
             pushUnique(m_enabledDeviceExtensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);

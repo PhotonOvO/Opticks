@@ -13,7 +13,8 @@ class VulkanResourceTable;
 class VulkanSwapchain final : public demo::rhi::Swapchain
 {
 public:
-  VulkanSwapchain() = default;
+  explicit VulkanSwapchain(PFN_vkCmdBlitImage2KHR rotatedBlit = nullptr)
+      : m_rotatedBlit(rotatedBlit) {}
 
   void init(void* nativePhysicalDevice, void* nativeDevice, void* nativeQueue, void* nativeSurface, VulkanQueueSyncRegistry* syncRegistry, VulkanResourceTable* resourceTable, bool vSync);
   void deinit() override;
@@ -67,6 +68,7 @@ private:
   VkSurfaceFormat2KHR selectSwapSurfaceFormat(const std::vector<VkSurfaceFormat2KHR>& availableFormats) const;
   VkPresentModeKHR selectSwapPresentMode(const std::vector<VkPresentModeKHR>& availablePresentModes, bool vSync) const;
 
+  PFN_vkCmdBlitImage2KHR m_rotatedBlit{};
   VkPhysicalDevice m_physicalDevice{VK_NULL_HANDLE};
   VkDevice         m_device{VK_NULL_HANDLE};
   VkQueue          m_queue{VK_NULL_HANDLE};

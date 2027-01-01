@@ -15,7 +15,14 @@ if(MGIP_OPAQUE_PROBE)
   add_compile_definitions(MGIP_OPAQUE_PROBE=1)
 endif()
 
+option(MGIP_ROTATED_PRESENT "Pre-rotate the Android playback blit on supported devices" OFF)
+
 if(ANDROID)
+  # Fixed-resolution playback ends with a single blit and has no UI overlay.
+  if(MGIP_ROTATED_PRESENT AND MGIP_TILE_DEFERRED AND MGIP_PLAYBACK_HEIGHT)
+    set_property(SOURCE src/rhi/vulkan/VulkanDevice.cpp src/rhi/vulkan/VulkanCommandBuffer.cpp APPEND PROPERTY
+      COMPILE_DEFINITIONS MGIP_ROTATED_PRESENT=1)
+  endif()
   if(MGIP_TILE_DEFERRED)
     set(MGIP_COMPACT_RASTER ON)
   endif()

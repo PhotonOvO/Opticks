@@ -652,6 +652,41 @@ namespace demo::rhi::vulkan
 			m_owner->trackTexture(desc.srcTexture);
 			m_owner->trackTexture(desc.dstTexture);
 		}
+#ifdef MGIP_ROTATED_PRESENT
+        const auto* dst = m_table->tryGetTextureCold(desc.dstTexture);
+        if (dst && dst->rotatedBlit)
+        {
+            const VkCopyCommandTransformInfoQCOM rotation{
+                .sType = VK_STRUCTURE_TYPE_COPY_COMMAND_TRANSFORM_INFO_QCOM,
+                .transform = dst->presentTransform,
+            };
+            // Transform the fitted rectangle as well as its contents. Preserve
+            // black bars on the correct sides, including odd window sizes.
+            const auto lo = region.dstOffsets[0];
+            const auto hi = region.dstOffsets[1];
+            const auto width = static_cast<int32_t>(dst->desc.extent.width);
+            const auto height = static_cast<int32_t>(dst->desc.extent.height);
+            const bool cw = rotation.transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+            const VkImageBlit2KHR rotated{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2_KHR,
+                .pNext = &rotation,
+                .srcSubresource = region.srcSubresource,
+                .srcOffsets = {region.srcOffsets[0], region.srcOffsets[1]},
+                .dstSubresource = region.dstSubresource,
+                .dstOffsets = {
+                    cw ? VkOffset3D{width - hi.y, lo.x, lo.z} : VkOffset3D{lo.y, height - hi.x, lo.z},
+                    cw ? VkOffset3D{width - lo.y, hi.x, hi.z} : VkOffset3D{hi.y, height - lo.x, hi.z}},
+            };
+            const VkBlitImageInfo2KHR blit{
+                .sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2_KHR,
+                .srcImage = sourceImage, .srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                .dstImage = destinationImage, .dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .regionCount = 1, .pRegions = &rotated, .filter = VK_FILTER_LINEAR,
+            };
+            dst->rotatedBlit(m_cmd, &blit);
+            return;
+        }
+#endif
 		vkCmdBlitImage(m_cmd, sourceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		               destinationImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
 		               &region,

@@ -51,6 +51,8 @@ struct TextureColdRecord
   TextureDesc desc{};
   std::string debugName;
   bool owned{true};
+  VkSurfaceTransformFlagBitsKHR presentTransform{VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR};
+  PFN_vkCmdBlitImage2KHR rotatedBlit{};
 };
 
 struct TextureRecord

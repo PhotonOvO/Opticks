@@ -97,6 +97,12 @@ python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 
 
 交替测量需要上面的时间戳驱动。脚本用帧号核对 `geometry_probe` 日志，在 `switch.geometry` 中输出每档 Opaque MDI 的原始时间和扣除已观测切出区间的估计值。检查两者及跨镜头重复性。模式 15 仍有间接命令、索引读取、顶点复用、图元前端与最小 VS 的开销。比较 14 和 15 能估计取数及顶点处理的增量，比较 8 和 14 能估计恢复光栅和深度后的增量。并行执行、深度压缩和动态调频可能导致很小甚至负的差值。不可将它们当作独立单元的绝对占用时间。
 
+### Android 合成对照
+
+固定分辨率、无 UI 的 Android 回放可在配置时加入 `-DMGIP_ROTATED_PRESENT=ON`。默认关闭。仅当设备同时提供 `VK_KHR_copy_commands2` 和 `VK_QCOM_rotated_copy_commands`、交换链支持对应的 90° 或 270° 方向且尺寸合法时，最后一次 blit 才按面板方向旋转。保留原始逻辑尺寸和上下黑边。缺少扩展或函数入口时回到普通 blit。
+
+用同一场景比较开关前后的整帧分位数。记录 `present transform`、`dumpsys SurfaceFlinger` 中目标图层的 CLIENT 或 DEVICE，以及 Perfetto 的显示帧 GPU 合成标记。将 KGSL 提交时刻的 GPU ticks 与开机时钟配对后，检查切出区间是否在 RenderEngine 提交和完成栅栏之间。不要混用重置前的 GPU 时钟。区域采样也能产生短切换。切换减少并不保证整帧变快，需同时复核频率和显示间隔。
+
 ## 离线复算
 
 ```powershell
