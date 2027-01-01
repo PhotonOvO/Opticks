@@ -134,6 +134,9 @@ def check(build, sdk, tile, hiz=False):
             if module != "shader.gpu_culling" and not all(
                     f"OpDecorate %skinning {key}" in asm for key in ("DescriptorSet 1", "Binding 5")):
                 raise ValueError(f"{module}: missing independent skinning binding")
+            if module != "shader.gpu_culling" and not re.search(
+                    r"%skinning = OpVariable %\w+ StorageBuffer\b", asm):
+                raise ValueError(f"{module}: the skinning palette must use a storage buffer")
             fields = {"dynamicBounds": 368} if module == "shader.gpu_culling" else {"skinPalette": 0}
             for field, offset in fields.items():
                 name = re.search(rf'OpMemberName (%\w+) (\d+) "{field}"', asm)

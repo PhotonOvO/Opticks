@@ -22,7 +22,7 @@ using namespace frame_detail;
 
 		#ifdef MGIP_GPU_SKINNING
         cameraLayoutEntries.push_back(makeArgumentBinding(shaderio::LBindSkinning,
-            rhi::BindlessResourceType::uniformBuffer, 1, rhi::ResourceVisibility::vertex));
+            rhi::BindlessResourceType::storageBuffer, 1, rhi::ResourceVisibility::vertex));
 #endif
         // One shared camera ArgumentLayout, a per-frame ArgumentTable. Dynamic-ness of the
 		// camera/post-process UBOs comes from the layout (dynamicBindings), so the writes use
@@ -48,7 +48,7 @@ using namespace frame_detail;
 			const rhi::ArgumentWrite cameraWrites[]{
 #ifdef MGIP_GPU_SKINNING
                     rhi::ArgumentWrite{
-                        .binding = shaderio::LBindSkinning, .type = rhi::ArgumentType::uniformBuffer,
+                        .binding = shaderio::LBindSkinning, .type = rhi::ArgumentType::storageBuffer,
                         .buffer = fud.skinningBuffer, .offset = 0, .size = sizeof(shaderio::SkinningUniforms)
                     },
 #endif

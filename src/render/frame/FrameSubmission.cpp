@@ -480,7 +480,7 @@ using namespace frame_detail;
 			#ifdef MGIP_GPU_SKINNING
             frameUserData.skinningBuffer = m_runtime.device().createBuffer(rhi::BufferDesc{
                 .size = sizeof(shaderio::SkinningUniforms),
-                .usage = rhi::BufferUsageFlags::uniform,
+                .usage = rhi::BufferUsageFlags::storage,
                 .memoryUsage = rhi::MemoryUsage::cpuToGpu,
                 .debugName = "skinningPalette",
             });
