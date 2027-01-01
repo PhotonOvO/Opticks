@@ -18,6 +18,15 @@ option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws 
 option(MGIP_SPATIAL_BOUNDS "Refine large static Android MDI draws with four spatial boxes" OFF)
 option(MGIP_COMPACT_INDICES "Use 16-bit local indices for compatible Android playback scenes" OFF)
 option(MGIP_OPAQUE_INSTANCING "Group identical visible static meshes inside the Android opaque MDI" OFF)
+option(MGIP_GRASS_BLOCKS "Store software grass visibility in 8x4 pixel blocks" OFF)
+
+if(MGIP_GRASS_BLOCKS)
+  if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))
+    message(FATAL_ERROR "Grass blocks require Android tile playback with raster LOD")
+  endif()
+  set_property(SOURCE src/render/features/Surface/GBufferPass.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS MGIP_GRASS_BLOCKS=1)
+endif()
 
 if(MGIP_OPAQUE_INSTANCING)
   if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD AND MGIP_DEPTH_PYRAMID)

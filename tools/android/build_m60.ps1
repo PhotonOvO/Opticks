@@ -32,6 +32,7 @@ param(
   [switch]$DirectPresent,
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
+  [switch]$GrassBlocks,
   [switch]$SpatialBounds
 )
 $ErrorActionPreference="Stop"
@@ -60,6 +61,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_DIRECT_PRESENT=$($DirectPresent.IsPresent)",
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
+  "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
   "-DMGIP_SPATIAL_BOUNDS=$($SpatialBounds.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
   "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",

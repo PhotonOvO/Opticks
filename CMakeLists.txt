@@ -1603,6 +1603,8 @@ if(BUILD_TESTING AND NOT ANDROID)
   add_executable(bistro_grass_tests tests/render/bistro_grass.cpp)
   target_link_libraries(bistro_grass_tests PRIVATE opticks_renderer)
   add_test(NAME bistro_grass COMMAND bistro_grass_tests)
+  add_executable(grass_visibility_tests tests/render/grass_visibility.cpp)
+  add_test(NAME grass_visibility COMMAND grass_visibility_tests)
   if(APPLE AND DEMO_ENABLE_METAL4 AND NOT DEMO_PLATFORM_IOS)
     compile_slang_metal_embedded(
       "${CMAKE_CURRENT_LIST_DIR}/tests/render/metal4_readback.slang"

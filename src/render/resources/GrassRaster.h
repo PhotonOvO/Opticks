@@ -75,7 +75,12 @@ public:
         };
         uniform = create(sizeof(Uniforms),BufferUsageFlags::uniform,MemoryUsage::cpuToGpu,"Grass.Camera");
         roots = create(capacity*sizeof(glm::vec4),BufferUsageFlags::storage,MemoryUsage::cpuToGpu,"Grass.Seeds");
-        hits = create(uint64_t(extent.width)*extent.height*4,BufferUsageFlags::storage,MemoryUsage::gpuOnly,"Grass.Visibility");
+#ifdef MGIP_GRASS_BLOCKS
+        const uint64_t pixels = uint64_t(grass::grassBlockPitch(extent.width)) * grass::grassBlockRows(extent.height);
+#else
+        const uint64_t pixels = uint64_t(extent.width) * extent.height;
+#endif
+        hits = create(pixels * sizeof(uint32_t),BufferUsageFlags::storage,MemoryUsage::gpuOnly,"Grass.Visibility");
         const std::array bindings{
             ArgumentBinding{0, ArgumentType::uniformBuffer, Stage::all},
             ArgumentBinding{1, ArgumentType::storageBuffer, Stage::compute},
@@ -174,7 +179,13 @@ public:
             cmd.endEncoding();
         };
         cmd.beginEvent("Grass.SoftwareRaster");
+#ifdef MGIP_GRASS_BLOCKS
+        // Only the clear covers whole blocks. Keep the original blade limits and scissor.
+        const uint32_t rows = grass::grassBlockRows(size.height) - grass::grassBlockFirstRow(firstRow);
+        dispatch(clear,(grass::grassBlockPitch(size.width)*rows+127u)/128u);
+#else
         dispatch(clear,(size.width*(size.height-firstRow)+127)/128);
+#endif
         cmd.barrier(StageFlags::compute,StageFlags::compute,HazardFlags::bufferWrites);
         dispatch(blades,(work.z+63u)/64u);
         cmd.barrier(StageFlags::compute,StageFlags::fragmentShader,HazardFlags::bufferWrites);

@@ -280,6 +280,9 @@ function(compile_slang SHADER_FILES OUTPUT_DIR)
     string(REPLACE "." "_" _EMBED_NAME ${SHADER_NAME})
 
     set(_shader_flags ${_SLANG_FLAGS})
+    if(MGIP_GRASS_BLOCKS AND _shader_source_name STREQUAL "grass_raster.slang")
+      list(APPEND _shader_flags -DMGIP_GRASS_BLOCKS=1)
+    endif()
     if(MGIP_OPAQUE_INSTANCING AND (_shader_source_name STREQUAL "shader.gbuffer.slang"
                                   OR _shader_source_name STREQUAL "shader.gpu_culling.slang"))
       list(APPEND _shader_flags -DMGIP_OPAQUE_INSTANCING=1)

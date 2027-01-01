@@ -18,8 +18,14 @@ struct GrassCamera
 [numthreads(128,1,1)]
 void grassClear(uint3 id : SV_DispatchThreadID)
 {
+#ifdef MGIP_GRASS_BLOCKS
+    uint pitch = grassBlockPitch(uint(g.size.x));
+    uint index = id.x + grassBlockFirstRow(uint(g.wind.w)) * pitch;
+    if (index < pitch * grassBlockRows(uint(g.size.y))) hits[index] = 0;
+#else
     uint index = id.x + uint(g.wind.w)*uint(g.size.x);
     if (index < uint(g.size.x)*uint(g.size.y)) hits[index] = 0;
+#endif
 }
 
 uint mixSeed(uint a)
@@ -110,6 +116,13 @@ void grassBlades(uint3 id : SV_DispatchThreadID)
 #endif
     uint tint = uint(clamp(3.5+2.*patch+(s.x-.5)*5.9,0.,7.));
     uint variation = tint | (((bits >> 27) & 3u) << 3) | (tier << 5);
+#ifdef MGIP_GRASS_BLOCKS
+    // j is already clipped to the major axis. The scissor limits y on
+    // the minor axis only when the blade is horizontal.
+    const int low = sideways ? int(g.wind.w) : 0;
+    const int high = int(sideways ? g.size.y : g.size.x);
+    const uint pitch = grassBlockPitch(uint(g.size.x));
+#endif
     for (int j=lo; j<hi; ++j)
     {
         float t = saturate((float(j)+.5-p0.y)*invMajor);
@@ -131,10 +144,16 @@ void grassBlades(uint3 id : SV_DispatchThreadID)
         float tipCoverage = saturate((1.-t)*abs(v.y)+.5);
         float brightness = (.35+.81*t)*tone;
 #endif
+#ifdef MGIP_GRASS_BLOCKS
+        first = max(first, low);
+        last = min(last, high - 1);
+#endif
         for (int i=first; i<=last; ++i)
         {
             uint2 pixel = sideways ? uint2(j,i) : uint2(i,j);
+#ifndef MGIP_GRASS_BLOCKS
             if (pixel.y >= uint(g.wind.w) && all(pixel < uint2(g.size.xy)))
+#endif
             {
                 float coverage = saturate(min(2.*halfWidth,halfWidth+.5-abs(float(i)+.5-centre)));
                 // Approximate the shaded canopy behind a fractional blade.
@@ -146,7 +165,11 @@ void grassBlades(uint3 id : SV_DispatchThreadID)
                 float filtered = lerp(.75, brightness, coverage*tipCoverage);
                 uint shade = uint(clamp(filtered*25.5+.25,1.,31.));
 #endif
+#ifdef MGIP_GRASS_BLOCKS
+                InterlockedMax(hits[grassBlockIndex(pixel.x,pixel.y,pitch)],packed | (shade<<11));
+#else
                 InterlockedMax(hits[pixel.y*uint(g.size.x)+pixel.x],packed | (shade<<11));
+#endif
             }
         }
     }
@@ -177,7 +200,11 @@ float2 grassOct(float tilt)
 Surface grassSurface(float4 position : SV_Position)
 {
     uint2 pixel = uint2(position.xy);
+#ifdef MGIP_GRASS_BLOCKS
+    uint h = hits[grassBlockIndex(pixel.x,pixel.y,grassBlockPitch(uint(g.size.x)))];
+#else
     uint h = hits[pixel.y*uint(g.size.x)+pixel.x];
+#endif
     if (h == 0u) discard;
     uint tier = (h >> 9) & 3u;
 #ifdef MGIP_MOBILE_FP16

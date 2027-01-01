@@ -9,6 +9,18 @@ using uint = uint32_t;
 
 static const uint distantBladeCount = 6u;
 
+// Eight adjacent pixels per row, four rows per 128-byte visibility block.
+// Both the clear dispatch and the allocation cover partial edge blocks.
+static inline uint grassBlockPitch(uint width) { return (width + 7u) & ~7u; }
+static inline uint grassBlockRows(uint height) { return (height + 3u) & ~3u; }
+static inline uint grassBlockFirstRow(uint y) { return y & ~3u; }
+
+static inline uint grassBlockIndex(uint x, uint y, uint pitch)
+{
+    uint row = grassBlockFirstRow(y) * pitch + ((y & 3u) << 3u);
+    return row + ((x & ~7u) << 2u) + (x & 7u);
+}
+
 struct GrassLane
 {
     uint cell;
