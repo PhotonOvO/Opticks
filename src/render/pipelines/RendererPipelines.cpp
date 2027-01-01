@@ -1,4 +1,5 @@
 #include "RendererPipelines.h"
+#include "../gpu_scene/RasterVertex.h"
 #include "../resources/ArgumentTables.h"
 #include "../resources/EmbeddedShaderLibrary.h"
 #include "../../core/Common.h"
@@ -257,6 +258,27 @@ namespace demo
 				: std::span<const rhi::RootBindingDesc>{};
 	}
 
+	static rhi::VertexInputLayoutDesc rasterVertexInput()
+	{
+		using F = rhi::VertexFormat;
+		constexpr auto stride = raster_vertex::stride;
+#ifdef MGIP_RASTER_LOD
+		constexpr F normal = F::r16g16Snorm;
+#else
+		constexpr F normal = F::r32g32b32Sfloat;
+#endif
+		static constexpr std::array<rhi::VertexBindingDesc, 1> bindings{{
+			{.binding = 0, .stride = stride, .inputRate = rhi::VertexInputRate::perVertex}
+		}};
+		static constexpr std::array<rhi::VertexAttributeDesc, 4> attributes{{
+			{.location = shaderio::LVGltfPosition, .binding = 0, .format = F::r32g32b32Sfloat, .offset = 0},
+			{.location = shaderio::LVGltfNormal, .binding = 0, .format = normal, .offset = 12},
+			{.location = shaderio::LVGltfTexCoord, .binding = 0, .format = F::r32g32Sfloat, .offset = stride - 24},
+			{.location = shaderio::LVGltfTangent, .binding = 0, .format = F::r32g32b32a32Sfloat, .offset = stride - 16}
+		}};
+		return {.bindings = bindings, .attributes = attributes};
+	}
+
 	void buildDepthPipelines(rhi::Device& device, const RasterPipelineInputs& inputs, PipelineResources& outPipelines)
 	{
 		const auto mdiDrawIndexRootBindings = mdiRootBindings(inputs.backend);
@@ -264,36 +286,6 @@ namespace demo
 		const size_t depthPrepassSpirvSize = std::size(shader_depth_prepass_slang) * sizeof(uint32_t);
 		const rhi::ShaderLibraryHandle depthPrepassLibrary = loadEmbeddedSpirvLibrary(
 			device, depthPrepassSpirvCode, depthPrepassSpirvSize, "depth-prepass");
-
-		const std::array<rhi::VertexBindingDesc, 1> depthBindings{
-			{
-				{.binding = 0, .stride = 48, .inputRate = rhi::VertexInputRate::perVertex}
-			}
-		};
-		const std::array<rhi::VertexAttributeDesc, 4> depthAttributes{
-			{
-				{
-					.location = shaderio::LVGltfPosition, .binding = 0,
-					.format = rhi::VertexFormat::r32g32b32Sfloat, .offset = 0
-				},
-				{
-					.location = shaderio::LVGltfNormal, .binding = 0, .format = rhi::VertexFormat::r32g32b32Sfloat,
-					.offset = 12
-				},
-				{
-					.location = shaderio::LVGltfTexCoord, .binding = 0, .format = rhi::VertexFormat::r32g32Sfloat,
-					.offset = 24
-				},
-				{
-					.location = shaderio::LVGltfTangent, .binding = 0,
-					.format = rhi::VertexFormat::r32g32b32a32Sfloat, .offset = 32
-				},
-			}
-		};
-		const rhi::VertexInputLayoutDesc depthVertexInput{
-			.bindings = depthBindings,
-			.attributes = depthAttributes,
-		};
 
 		const std::array<rhi::DynamicState, 2> depthDynamicStates{
 			{
@@ -329,7 +321,7 @@ namespace demo
 		const rhi::PipelineBindingSchemaStorage depthBindingSchema{outPipelines.gbufferArgumentLayouts};
 		rhi::GraphicsPipelineDesc depthDesc{
 			.shaderStages = depthStages,
-			.vertexInput = depthVertexInput,
+			.vertexInput = rasterVertexInput(),
 			.rasterState = rhi::RasterState{},
 			.depthState = rhi::DepthState{true, true, rhi::CompareOp::greater},
 			.blendStates = {},
@@ -402,39 +394,6 @@ namespace demo
 		const rhi::ShaderLibraryHandle gbufferLibrary = loadEmbeddedSpirvLibrary(
 			device, gbufferSpirv.data(), gbufferSpirv.size_bytes(), "gbuffer");
 
-		// GBuffer vertex input: Position(12) + Normal(12) + TexCoord(8) + Tangent(16) = 48 bytes
-		const std::array<rhi::VertexBindingDesc, 1> gbufferBindings{
-			{
-				{.binding = 0, .stride = 48, .inputRate = rhi::VertexInputRate::perVertex}
-			}
-		};
-
-		const std::array<rhi::VertexAttributeDesc, 4> gbufferAttributes{
-			{
-				{
-					.location = shaderio::LVGltfPosition, .binding = 0,
-					.format = rhi::VertexFormat::r32g32b32Sfloat, .offset = 0
-				}, // Position
-				{
-					.location = shaderio::LVGltfNormal, .binding = 0, .format = rhi::VertexFormat::r32g32b32Sfloat,
-					.offset = 12
-				}, // Normal
-				{
-					.location = shaderio::LVGltfTexCoord, .binding = 0, .format = rhi::VertexFormat::r32g32Sfloat,
-					.offset = 24
-				}, // TexCoord
-				{
-					.location = shaderio::LVGltfTangent, .binding = 0,
-					.format = rhi::VertexFormat::r32g32b32a32Sfloat, .offset = 32
-				}, // Tangent
-			}
-		};
-
-		const rhi::VertexInputLayoutDesc gbufferVertexInput{
-			.bindings = gbufferBindings,
-			.attributes = gbufferAttributes,
-		};
-
 		const std::array<rhi::DynamicState, 2> gbufferDynamicStates{
 			{
 				rhi::DynamicState::viewport,
@@ -504,7 +463,7 @@ namespace demo
 		const rhi::PipelineBindingSchemaStorage gbufferBindingSchema{outPipelines.gbufferArgumentLayouts};
 		rhi::GraphicsPipelineDesc gbufferGraphicsDesc{
 			.shaderStages = gbufferShaderStages,
-			.vertexInput = gbufferVertexInput,
+			.vertexInput = rasterVertexInput(),
 			.rasterState = rhi::RasterState{},
 			// GBuffer rebuilds canonical current-visible depth after the previous-visible
 			// bootstrap has served Hi-Z culling. Reverse-Z GREATER_OR_EQUAL preserves
@@ -689,39 +648,6 @@ namespace demo
 		const rhi::ShaderLibraryHandle forwardLibrary = loadEmbeddedSpirvLibrary(
 			device, forwardSpirvCode, forwardSpirvSize, "forward");
 
-		// Same vertex input as GBuffer
-		const std::array<rhi::VertexBindingDesc, 1> forwardBindings{
-			{
-				{.binding = 0, .stride = 48, .inputRate = rhi::VertexInputRate::perVertex}
-			}
-		};
-
-		const std::array<rhi::VertexAttributeDesc, 4> forwardAttributes{
-			{
-				{
-					.location = shaderio::LVGltfPosition, .binding = 0,
-					.format = rhi::VertexFormat::r32g32b32Sfloat, .offset = 0
-				},
-				{
-					.location = shaderio::LVGltfNormal, .binding = 0, .format = rhi::VertexFormat::r32g32b32Sfloat,
-					.offset = 12
-				},
-				{
-					.location = shaderio::LVGltfTexCoord, .binding = 0, .format = rhi::VertexFormat::r32g32Sfloat,
-					.offset = 24
-				},
-				{
-					.location = shaderio::LVGltfTangent, .binding = 0,
-					.format = rhi::VertexFormat::r32g32b32a32Sfloat, .offset = 32
-				},
-			}
-		};
-
-		const rhi::VertexInputLayoutDesc forwardVertexInput{
-			.bindings = forwardBindings,
-			.attributes = forwardAttributes,
-		};
-
 		const std::array<rhi::DynamicState, 2> forwardDynamicStates{
 			{
 				rhi::DynamicState::viewport,
@@ -787,7 +713,7 @@ namespace demo
 		const rhi::PipelineBindingSchemaStorage forwardBindingSchema{outPipelines.gbufferArgumentLayouts};
 		rhi::GraphicsPipelineDesc forwardGraphicsDesc{
 			.shaderStages = forwardShaderStages,
-			.vertexInput = forwardVertexInput,
+			.vertexInput = rasterVertexInput(),
 			.rasterState = rhi::RasterState{},
 			.depthState = rhi::DepthState{true, false, rhi::CompareOp::greaterOrEqual},
 			// Test enabled, write disabled

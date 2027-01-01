@@ -14,6 +14,10 @@
 #include "SceneUploadPlanner.h"
 #include "../features/Presentation/ScreenOverlay.h"
 #include "../../core/ProfilerMarkers.h"
+#include "RasterVertex.h"
+#ifdef MGIP_RASTER_LOD
+#include "RasterVertexOrder.h"
+#endif
 #include "../resources/BatchUploadContext.h"
 #include "../resources/RHIFormatBridge.h"
 
@@ -874,7 +878,7 @@ namespace demo
 		}
 		for (const MeshUploadPlan& meshPlan : plan.meshes)
 		{
-			estimatedVertexUploadBytes += meshPlan.vertexByteSize;
+			estimatedVertexUploadBytes += uint64_t(meshPlan.vertexCount) * raster_vertex::stride;
 			estimatedIndexUploadBytes += meshPlan.indexByteSize;
 			// An asset built with buildMeshLod carries a derived LOD index chain per mesh.
 			// The mesh storage stages those levels right after the source indices in the same batch
@@ -1055,6 +1059,9 @@ namespace demo
 			result.materials[materialPlan.materialIndex] = m_materials->materialPool.emplace(std::move(record));
 		}
 
+#ifdef MGIP_RASTER_LOD
+		raster_vertex::FetchOrder fetchOrder;
+#endif
 		for (const MeshUploadPlan& meshPlan : plan.meshes)
 		{
 			if (meshPlan.meshIndex >= asset.meshes.size() || !result.meshes[meshPlan.meshIndex].isNull())
@@ -1094,6 +1101,24 @@ namespace demo
 				.materialIndex = static_cast<int32_t>(mesh.materialIndex),
 			};
 
+#ifdef MGIP_RASTER_LOD
+			// Meshlets address the original vertex IDs. Only remap indexed raster draws.
+			if (mesh.alphaMode == shaderio::LAlphaOpaque && !mesh.skinned && !derivedIndices.empty()
+			    && asset.meshletPayloads.empty())
+			{
+				const auto& levels = asset.meshLodPayloads[meshPlan.meshIndex].levels;
+				if (!levels.empty() && levels.front().indexOffset == 0
+				    && fetchOrder.build(sceneMeshData.interleavedVertexData, meshPlan.vertexCount,
+				                        sceneMeshData.indices, derivedIndices, levels.front().indexCount))
+				{
+					sceneMeshData.interleavedVertexData = fetchOrder.vertices;
+					sceneMeshData.vertexCount = static_cast<uint32_t>(fetchOrder.vertices.size() / raster_vertex::sourceStride);
+					const std::span<const uint32_t> reordered = fetchOrder.indices;
+					sceneMeshData.indices = reordered.first(meshPlan.indexCount);
+					sceneMeshData.derivedIndices = reordered.subspan(meshPlan.indexCount);
+				}
+			}
+#endif
 			MeshHandle meshHandle = m_uploads.m_resourceBinding.mesh->uploadMesh(sceneMeshData, cmd, &meshBatchUpload);
 			if (meshHandle.isNull())
 			{
@@ -1552,7 +1577,7 @@ namespace demo
 			}
 
 			const GltfMeshData& meshData = model.meshes[meshIndex];
-			selectedVertexBytes += static_cast<uint64_t>(meshData.positions.size() / 3u) * 48ull;
+			selectedVertexBytes += static_cast<uint64_t>(meshData.positions.size() / 3u) * raster_vertex::stride;
 			selectedIndexBytes += static_cast<uint64_t>(meshData.indices.size()) * sizeof(uint32_t);
 		}
 		ASSERT(m_uploads.m_resourceBinding.mesh != nullptr,

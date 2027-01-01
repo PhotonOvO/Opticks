@@ -293,6 +293,7 @@ inline MTL::VertexFormat toMetalVertexFormat(VertexFormat format)
   case VertexFormat::r32g32b32Sfloat:    return MTL::VertexFormatFloat3;
   case VertexFormat::r32g32b32a32Sfloat: return MTL::VertexFormatFloat4;
   case VertexFormat::r8g8b8a8Unorm:      return MTL::VertexFormatUChar4Normalized;
+  case VertexFormat::r16g16Snorm: return MTL::VertexFormatShort2Normalized;
   case VertexFormat::undefined:          return MTL::VertexFormatInvalid;
   }
   return MTL::VertexFormatInvalid;

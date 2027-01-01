@@ -91,6 +91,7 @@ DXGI_FORMAT toVertexFormat(VertexFormat format)
   case VertexFormat::r32g32b32Sfloat: return DXGI_FORMAT_R32G32B32_FLOAT;
   case VertexFormat::r32g32b32a32Sfloat: return DXGI_FORMAT_R32G32B32A32_FLOAT;
   case VertexFormat::r8g8b8a8Unorm: return DXGI_FORMAT_R8G8B8A8_UNORM;
+  case VertexFormat::r16g16Snorm: return DXGI_FORMAT_R16G16_SNORM;
   default: return DXGI_FORMAT_UNKNOWN;
   }
 }

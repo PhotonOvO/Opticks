@@ -1,4 +1,5 @@
 #include "MeshPool.h"
+#include "RasterVertex.h"
 #include "../../core/ProfilerMarkers.h"
 #include "../resources/BatchUploadContext.h"
 #include "../../loader/GltfLoader.h"
@@ -16,7 +17,7 @@ namespace demo
 {
 	namespace
 	{
-		constexpr uint32_t kInterleavedVertexStride = 48;
+		constexpr uint32_t kInterleavedVertexStride = raster_vertex::sourceStride;
 		constexpr uint64_t kInitialSharedVertexCapacity = 4ull * 1024ull * 1024ull;
 		constexpr uint64_t kInitialSharedIndexCapacity = 2ull * 1024ull * 1024ull;
 
@@ -50,13 +51,12 @@ namespace demo
 
 		void buildInterleavedVertexData(const GltfMeshData& meshData, MeshRecord& record, std::span<uint8_t> vertexData)
 		{
-			ASSERT(vertexData.size() == static_cast<size_t>(record.vertexCount) * kInterleavedVertexStride,
+			ASSERT(vertexData.size() == static_cast<size_t>(record.vertexCount) * raster_vertex::stride,
 			       "Interleaved vertex buffer size mismatch");
 
 			for (uint32_t i = 0; i < record.vertexCount; ++i)
 			{
-				float* dst = reinterpret_cast<float*>(vertexData.data() + static_cast<size_t>(i) *
-					kInterleavedVertexStride);
+				float dst[12];
 
 				dst[0] = meshData.positions[i * 3 + 0];
 				dst[1] = meshData.positions[i * 3 + 1];
@@ -104,6 +104,8 @@ namespace demo
 					dst[10] = 0.0f;
 					dst[11] = 1.0f;
 				}
+				raster_vertex::copy(vertexData.data() + size_t(i) * raster_vertex::stride,
+				                    reinterpret_cast<const uint8_t*>(dst), 1);
 			}
 		}
 
@@ -242,17 +244,17 @@ namespace demo
 	void MeshPool::prepareGeometry(MeshRecord& record, uint64_t vertexBytes, uint64_t indexBytes,
 	                               rhi::CommandBuffer& cmd)
 	{
-		ASSERT(vertexBytes == uint64_t(record.vertexCount) * kInterleavedVertexStride
+		ASSERT(vertexBytes == uint64_t(record.vertexCount) * raster_vertex::stride
 		       && indexBytes % sizeof(uint32_t) == 0 && indexBytes >= uint64_t(record.indexCount) * sizeof(uint32_t),
 		       "MeshPool invalid geometry payload");
-		ASSERT(m_sharedVertexBuffer.bytesUsed / kInterleavedVertexStride <= std::numeric_limits<int32_t>::max()
+		ASSERT(m_sharedVertexBuffer.bytesUsed / raster_vertex::stride <= std::numeric_limits<int32_t>::max()
 		       && m_sharedIndexBuffer.bytesUsed / sizeof(uint32_t) <= std::numeric_limits<uint32_t>::max(),
 		       "MeshPool draw offsets exceed the indexed draw ABI");
 		// Growing either arena may replace its buffer. Capture handles only after reserve.
 		reserve(vertexBytes, indexBytes, cmd);
 		record.firstIndex = static_cast<uint32_t>(m_sharedIndexBuffer.bytesUsed / sizeof(uint32_t));
-		record.vertexOffset = static_cast<int32_t>(m_sharedVertexBuffer.bytesUsed / kInterleavedVertexStride);
-		record.vertexStride = kInterleavedVertexStride;
+		record.vertexOffset = static_cast<int32_t>(m_sharedVertexBuffer.bytesUsed / raster_vertex::stride);
+		record.vertexStride = raster_vertex::stride;
 		record.vertexBufferOffset = m_sharedVertexBuffer.bytesUsed;
 		record.indexBufferOffset = m_sharedIndexBuffer.bytesUsed;
 		record.vertexBuffer = m_sharedVertexBuffer.buffer;
@@ -296,7 +298,7 @@ namespace demo
 		record.localBoundsMin = glm::vec3(std::numeric_limits<float>::max());
 		record.localBoundsMax = glm::vec3(std::numeric_limits<float>::lowest());
 
-		const size_t vertexDataSize = static_cast<size_t>(record.vertexCount) * kInterleavedVertexStride;
+		const size_t vertexDataSize = static_cast<size_t>(record.vertexCount) * raster_vertex::stride;
         if(m_rhiDevice->queryCapabilities().rayQueryInCompute)
             record.triangleAreaVectors = triangleAreas(meshData.indices, record.vertexCount, meshData.positions.data(), 3*sizeof(float));
 		const size_t indexDataSize = static_cast<size_t>(record.indexCount) * sizeof(uint32_t);
@@ -370,8 +372,9 @@ namespace demo
 		record.localBoundsMin = glm::vec3(std::numeric_limits<float>::max());
 		record.localBoundsMax = glm::vec3(std::numeric_limits<float>::lowest());
 
-		const size_t vertexDataSize = meshData.interleavedVertexData.size();
-        if(vertexDataSize < size_t(record.vertexCount)*kInterleavedVertexStride) return kNullMeshHandle;
+		const size_t vertexDataSize = size_t(record.vertexCount) * raster_vertex::stride;
+		if (meshData.interleavedVertexData.size() != size_t(record.vertexCount) * kInterleavedVertexStride)
+			return kNullMeshHandle;
         if(m_rhiDevice->queryCapabilities().rayQueryInCompute)
             record.triangleAreaVectors = triangleAreas(meshData.indices, record.vertexCount, meshData.interleavedVertexData.data(), kInterleavedVertexStride);
 		const size_t sourceIndexBytes = meshData.indices.size_bytes();
@@ -386,7 +389,7 @@ namespace demo
 		if (batchUpload != nullptr)
 		{
 			const BatchUploadContext::Slice vertexSlice = batchUpload->allocate(vertexDataSize, alignof(float));
-			std::memcpy(vertexSlice.cpuPtr, meshData.interleavedVertexData.data(), vertexDataSize);
+			raster_vertex::copy(vertexSlice.cpuPtr, meshData.interleavedVertexData.data(), record.vertexCount);
 			batchUpload->recordBufferUpload(vertexSlice,
 			                                m_sharedVertexBuffer.buffer,
 			                                record.vertexBufferOffset,
@@ -407,8 +410,13 @@ namespace demo
 		}
 		else
 		{
-			const std::span<const std::byte> vertexBytes(
-				reinterpret_cast<const std::byte*>(meshData.interleavedVertexData.data()), vertexDataSize);
+			const uint8_t* source = meshData.interleavedVertexData.data();
+#ifdef MGIP_RASTER_LOD
+			std::vector<uint8_t> packed(vertexDataSize);
+			raster_vertex::copy(packed.data(), source, record.vertexCount);
+			source = packed.data();
+#endif
+			const std::span<const std::byte> vertexBytes(reinterpret_cast<const std::byte*>(source), vertexDataSize);
 			std::vector<uint8_t> packedIndices(indexDataSize);
 			std::memcpy(packedIndices.data(), meshData.indices.data(), sourceIndexBytes);
 			if (derivedIndexBytes > 0u)

@@ -2,6 +2,7 @@
 // Used for BLEND alpha mode materials
 
 #include "shader_io.h"
+#include "raster_vertex.h"
 
 //------------------------------------------------------------------------------
 // Specialization constant (consistent with GBuffer, but not used)
@@ -98,7 +99,7 @@ VertexOutput vertexMain(VertexInput input)
     output.uv = input.texCoord;
 
     // Transform normal to world space
-    output.worldNormal = normalize(mul(draw.modelMatrix, float4(input.normal, 0.0)).xyz);
+    output.worldNormal = normalize(mul(draw.modelMatrix, float4(rasterVertexNormal(input.normal), 0.0)).xyz);
 
     return output;
 }
@@ -118,7 +119,7 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
     output.position = mul(camera.viewProjection, worldPos);
     output.uv = input.texCoord;
-    output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(input.normal, 0.0)).xyz);
+    output.worldNormal = normalize(mul(mdiDraw.modelMatrix, float4(rasterVertexNormal(input.normal), 0.0)).xyz);
     output.drawIndex = drawIndex;
 
     return output;

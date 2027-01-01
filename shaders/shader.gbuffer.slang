@@ -1,8 +1,9 @@
 // GBuffer Pass Shader: Output PBR material properties to MRT
 // Uses modern descriptor bindings for camera and model matrices
-// Vertex format: Position(12) + Normal(12) + TexCoord(8) + Tangent(16) = 48 bytes
+// The raster LOD variant decodes a two-component octahedral normal.
 
 #include "shader_io.h"
+#include "raster_vertex.h"
 #include "material_surface.h"
 
 //------------------------------------------------------------------------------
@@ -105,7 +106,7 @@ VertexOutput vertexMain(VertexInput input)
     // Transform normal and tangent to world space
     // For normals/tangents (w=0), we use the same transform without translation
     // Use mul(matrix, vector) for correct M×v transformation
-    output.worldNormal = normalize(mul(draw.modelMatrix, float4(input.normal, 0.0)).xyz);
+    output.worldNormal = normalize(mul(draw.modelMatrix, float4(rasterVertexNormal(input.normal), 0.0)).xyz);
     output.worldTangent = normalize(mul(draw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
     output.tangentW = input.tangent.w;
 
@@ -172,6 +173,7 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     float3 previousLocal = input.position;
 #endif
 #endif
+    input.normal = rasterVertexNormal(input.normal);
 #ifdef MGIP_GPU_SKINNING
     skinVertex(input.position, input.normal, input.tangent);
 #endif
