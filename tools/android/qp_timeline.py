@@ -86,12 +86,26 @@ def identify(commands, windows):
         if error(commands[index], windows[0]) > MAX_EDGE_NS:
             continue
         cursor, worst, matched = index, 0, set()
-        for window in windows:
+        for ordinal, window in enumerate(windows):
             while cursor < len(commands) and commands[cursor] and commands[cursor][1] <= window[0]:
                 cursor += 1
-            if cursor >= len(commands) or error(commands[cursor], window) > MAX_EDGE_NS:
+            if cursor >= len(commands):
                 break
-            worst = max(worst, error(commands[cursor], window))
+            edge = error(commands[cursor], window)
+            if edge > MAX_EDGE_NS:
+                # The GPU can switch out after end_cmd_buffer and before KGSL
+                # retirement. Discard that whole frame only when both adjacent
+                # submissions match and this window encloses just this command.
+                if not (math.isfinite(edge) and commands[cursor][0] - window[0] <= MAX_EDGE_NS
+                        and cursor - 1 in matched and cursor + 1 < len(commands)
+                        and ordinal + 1 < len(windows)
+                        and windows[ordinal - 1][1] <= window[0]
+                        and window[1] <= windows[ordinal + 1][0]
+                        and error(commands[cursor + 1], windows[ordinal + 1]) <= MAX_EDGE_NS):
+                    break
+                cursor += 1
+                continue
+            worst = max(worst, edge)
             matched.add(cursor)
             cursor += 1
         else:
@@ -150,7 +164,7 @@ def align(folder, entries, sweep=None, guard_ns=30_000):
     if len(snapshots.frames) != len(commands) or None in scenes[first:stop]:
         raise ValueError("Expected one four-draw SYSMEM pass per command")
     overlap, rejected = snapshots.overlap(first, stop)
-    unanchored = stop - first - len(matched)
+    unanchored = [i + 1 for i in range(first, stop) if i not in matched]
     matched -= rejected
     programs = defaultdict(set)
     for exe in entries.values():
@@ -225,7 +239,8 @@ def align(folder, entries, sweep=None, guard_ns=30_000):
                      opaque_mhz=statistics.median(r[FREQ] for r in local) if local else None)
     if not counts["opaque"]:
         raise ValueError("No complete Opaque intervals. Reduce the poll interval or use a heavier view.")
-    report = dict(first=first + 1, last=stop, unanchored_frames=unanchored,
+    report = dict(first=first + 1, last=stop, unanchored_frames=len(unanchored),
+                  unanchored_frame_ids=unanchored,
                   snapshot_rejected_frames=sorted(i + 1 for i in rejected),
                   offset_ns=offset, max_clock_error_ns=uncertainty,
                   max_edge_error_ns=worst, guard_ns=guard_ns, samples=len(samples) - 1,

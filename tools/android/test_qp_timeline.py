@@ -71,6 +71,32 @@ class TimelineTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "clock epoch"):
             clock_window(calibration(1) + calibration(2, OFFSET + 500000), read_samples(self.samples))
 
+    def test_isolated_late_retirement_is_excluded_without_shifting_frames(self):
+        commands = [(1, 999), (2001, 2999), (2_000_001, 2_000_999)]
+        windows = [(0, 1000), (2000, 1_120_000), (2_000_000, 2_001_000)]
+        self.assertEqual(identify(commands, windows), (0, 3, {0, 2}, 1))
+        for invalid in (windows[:2], windows[1:], [windows[0], (2000, 2_000_010), windows[-1]]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "unique"):
+                identify(commands, invalid)
+        for bad in [(1999, 2999), (2001, 1_120_001), (120_000, 121_000)]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "unique"):
+                identify([commands[0], bad, commands[-1]], windows)
+
+    def test_late_retirement_removes_counter_rows_and_frame(self):
+        # One millisecond extra between command end and KGSL retirement.
+        self.log.write_text(calibration(1) + calibration(2).replace("499200 ", "518400 ") + calibration(3))
+        self.trace.write_text((sample(1) + sample(2) + sample(3)).replace("fs_sha1=2,", "vs_sha1=a, fs_sha1=2,"))
+        with self.samples.open("a") as out:
+            for us in (31400, 31600, 37000):
+                out.write(f"{OFFSET + us * 1000},{OFFSET + us * 1000 + 10000},645\n")
+        with (self.folder / "frame.log").open("a") as out:
+            out.write("frame_id=3 gpu_span_ms=5.0\n")
+        frames, rows, info = align(self.folder, self.entries)
+        self.assertEqual(info["unanchored_frames"], 1)
+        self.assertEqual(info["unanchored_frame_ids"], [2])
+        self.assertEqual([f["frame"] for f in frames], [1, 3])
+        self.assertEqual({r["frame"] for r in rows}, {1, 3})
+
     def test_reject_unknown_or_ambiguous_program_and_wrong_sweep(self):
         with self.assertRaisesRegex(ValueError, "mode"):
             align(self.folder, self.entries, 35)
