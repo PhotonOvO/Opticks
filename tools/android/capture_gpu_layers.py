@@ -87,17 +87,24 @@ class Device:
                 print(kind, pose, pid, flush=True)
                 remote = f"/sdcard/Android/data/{PACKAGE}/files/frame-{pid}.log"
                 deadline = time.monotonic() + end/25 + 45
+                log_command = f"logcat -d --pid={pid} -s MGIP:I GpuChoice:I OpticksISA:I"
+                startup = ""
                 while time.monotonic() < deadline:
                     time.sleep(1.2)
                     if PACKAGE not in self.focus():
                         raise RuntimeError("App left foreground")
                     tail = self.shell(f"tail -n 1500 {remote} 2>/dev/null || true")
                     ids = re.findall(r"frame_id=(\d+) gpu_span_ms=", tail)
+                    if pose == -1 and ids and not startup:
+                        # Retain startup configuration before logcat rolls over.
+                        startup = self.shell(log_command)
                     if ids and int(ids[-1]) > end + 10:
                         break
                 else:
                     raise TimeoutError("Missing frame data")
-                log = self.shell(f"logcat -d --pid={pid} -s MGIP:I GpuChoice:I OpticksISA:I")
+                log = self.shell(log_command)
+                if startup and "Driver selection PASS Mesa Turnip" not in log:
+                    log = startup + "\n" + log
                 (dest / "log.txt").write_text(log, encoding="utf-8")
                 required = ["Driver selection PASS Mesa Turnip", "adaptive=0", "resolve=sgsr2",
                             "grass_range=60.0", "raster=software", f"fixed_time={pose}.0",
@@ -135,21 +142,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
-    parser.add_argument("--frames", type=int, default=480)
+    scene = parser.add_mutually_exclusive_group()
+    scene.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
+    scene.add_argument("--route", action="store_true", help="Time moving playback only, default 7200 frames.")
+    parser.add_argument("--frames", type=int)
     parser.add_argument("--period", type=int, default=10)
     parser.add_argument("--kgsl", type=Path)
     parser.add_argument("--sdpcli", type=Path, metavar="DIR",
                         help="Extracted Android CLI directory. Adds a dedicated realtime counter run.")
     args = parser.parse_args()
-    if not 180 <= args.frames <= 3600 or not 1 <= args.period <= min(args.frames, 600):
-        parser.error("Choose 180–3600 measured frames and a sample period of 1–600 within the run")
+    if args.route and (args.sdpcli or args.kgsl):
+        parser.error("Collect hardware counters separately from route timing")
+    if args.frames is None:
+        args.frames = 7200 if args.route else 480
+    maximum = 7200 if args.route else 3600
+    if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
+        parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
     d = Device(args.serial)
     if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
         parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":
         parser.error("This test harness targets Android user 0")
     args.out.mkdir(parents=True)
+    if args.route:
+        dest = args.out / "route"
+        d.run(dest, "timing", -1, args.frames + 120, args.period)
+        _, l4 = gpu_layers.frame_stats(dest / "frame.log", 120, args.frames)
+        (dest / "data.json").write_text(json.dumps(dict(pose=-1, L4=l4), indent=2), encoding="utf-8")
+        print("Route GPU", l4["gpu_ms"], "peak", l4["slowest_frames"][0]["gpu_ms"],
+              "over budget", l4["gpu_over_budget"], "present >25 ms", l4["present_over_25ms"])
+        if l4["missing_intervals"]:
+            raise RuntimeError("Incomplete route presentation timing. Inspect route/data.json")
+        return
     for kind in ("isa", "detail", "timing"):
         d.run(args.out / kind, kind, args.pose, 300 if kind == "isa" else args.frames+120, args.period)
     counters = None

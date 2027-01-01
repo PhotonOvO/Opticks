@@ -41,6 +41,13 @@ def timings(rows):
                   for name, v in rows))
 
 
+def peak_table(l4):
+    keys = ["CSMShadow", "Culling", "TileDeferred", "AOPass", "TAAResolvePass"]
+    return table(["帧号", "GPU", "呈现间隔", *keys],
+                 ([frame["frame_id"], frame["gpu_ms"], frame["present_ms"],
+                   *(frame["pass_ms"].get(k) for k in keys)] for frame in l4["slowest_frames"]))
+
+
 def counter_tables(data):
     metrics = data["metrics"]
     period = data["period_ms"]
@@ -119,6 +126,8 @@ def section(report, number):
             f"<p>GPU 超过 16.67 ms 共 {l4['gpu_over_budget']} 帧。呈现间隔超过 25 ms 共 "
             f"{l4['present_over_25ms']} 次，缺失间隔 {l4['missing_intervals']} 个。"
             + ("计时来自独立运行。" if "timing" in report["sources"] else "与诊断共用同一轮计时。") + "</p>"]
+    if l4.get("slowest_frames"):
+        text += ["<details><summary>最慢帧与同帧阶段时间 · ms</summary>", peak_table(l4), "</details>"]
     passes = sorted(l4["pass_ms"].items(), key=lambda item: -item[1]["mean"])
     text += ["<details><summary>全部 Pass 和慢帧分布</summary>", timings(passes),
              "<p>仅看整帧 GPU 耗时达到 P95 的帧</p>", timings(l4["pass_at_slow_frames_ms"].items()), "</details>",

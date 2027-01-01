@@ -103,7 +103,15 @@ def frame_stats(path, warmup, frames):
                            for k, data in work.items()})
     gpu95 = distribution(gpu.values())["p95"]
     tail = [i for i in gpu if gpu[i] >= gpu95]
+    # A single static-shadow redraw can disappear even from P99. Retain
+    # same-frame pass times, without assigning causality or filling data gaps.
+    worst = sorted(gpu, key=lambda i: (-gpu[i], i))[:10]
+    peaks = [dict(frame_id=i, gpu_ms=gpu[i],
+                  present_ms=(present[i] - present[i-1])/1e6 if i in present and i-1 in present else None,
+                  pass_ms={name: samples[i] for name, samples in passes.items() if i in samples})
+             for i in worst]
     layers4 = dict(gpu_ms=distribution(gpu.values()), present_ms=distribution(intervals),
+                   slowest_frames=peaks,
                    missing_intervals=len(gpu)-len(intervals),
                    gpu_over_budget=sum(t > 1000/60 for t in gpu.values()),
                    present_over_25ms=sum(t > 25 for t in intervals),

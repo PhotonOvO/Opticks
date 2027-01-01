@@ -21,6 +21,16 @@ python tools/android/report_gpu_layers.py $out/pose0/layers.json $out/pose117/la
 
 未运行下面的探测时省略 `--kgsl`。每个镜头保存独立的 ISA、detail 和 timing 目录及 `layers.json`、`index.html`。两次运行之间只匹配相同镜头下的分布。Turnip 事件中的着色器标识与 IR3 汇编头的 BLAKE3 匹配。同一二进制可对应多个 pipeline，工具保留所有候选。仅把六附件主渲染过程识别为当前 TileDeferred 布局，改变附件数后应更新识别规则。
 
+### 完整移动路线
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/motion --route
+```
+
+`--route` 只启动一次独立计时，按实际时间移动相机，角色随场景时间播放。默认预热 120 帧后测 7200 帧，在 60 Hz 下约为一圈。可用 `--frames` 选择 180 到 7200 帧。实际播放时间以日志为准。硬件采样和固定机位另跑。
+
+检查 `motion/route/data.json` 中的 `L4.slowest_frames`，它列出整帧 GPU 耗时最长的十帧，含同一帧号的阶段耗时和呈现间隔。缺失的呈现间隔为 null，不会用前后帧插值。结合 `frame.log` 和 `log.txt` 中的静态 CSM 刷新计数排查低频尖峰。GPU 超预算与呈现掉帧分开统计。
+
 ## 采集 Adreno 硬件指标
 
 将 `$cli` 指向已解压的 Snapdragon Profiler CLI **Android** 目录，其中包含 `sdpcli` 和配套的 `libsysmon*.so`。这些文件由使用者从高通获得，不随代码分发。已在 2026.8 版验证。采集器通过 ADB 临时部署到独立目录，退出时清理，不安装分析 Layer。省略 `--sdpcli` 可保持三轮流程。

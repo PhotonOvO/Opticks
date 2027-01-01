@@ -1,7 +1,10 @@
 """Regression cases for the Android GPU analysis pipeline."""
+import json
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import capture_gpu_layers
 import report_gpu_layers
 from pathlib import Path
 
@@ -24,6 +27,24 @@ class LayersTests(unittest.TestCase):
         self.assertEqual((result["p50"], result["p95"], result["p99"]), (50.5, 95, 99))
         self.assertEqual(distribution([]), {"n": 0})
 
+    def test_route_is_a_single_timing_run(self):
+        dest = self.root / "motion"
+        def fake_run(path, *_):
+            path.mkdir()
+            lines = [f"frame_id={i} gpu_span_ms=13\npresent_id={i} actual_ns={i*16666667}"
+                     for i in range(1, 301)]
+            (path / "frame.log").write_text("\n".join(lines), encoding="utf-8")
+
+        args = ["capture", "--serial", "test", "--out", str(dest), "--route", "--frames", "180"]
+        with patch("sys.argv", args), patch.object(capture_gpu_layers, "Device") as device, patch("builtins.print"):
+            device.return_value.shell.return_value = "0"
+            device.return_value.run.side_effect = fake_run
+            capture_gpu_layers.main()
+            device.return_value.run.assert_called_once_with(dest / "route", "timing", -1, 300, 10)
+        data = json.loads((dest / "route" / "data.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["L4"]["gpu_ms"]["n"], 180)
+        self.assertEqual(data["L4"]["slowest_frames"][0]["frame_id"], 121)
+
     def test_no_bridge_across_missing_presents(self):
         log = self.file("frame.log", """frame_id=1 gpu_span_ms=80
 frame_id=2 gpu_span_ms=9
@@ -39,7 +60,21 @@ pass_gpu\t3\tTileDeferred\t14.0
         self.assertEqual(l4["present_ms"]["n"], 1)
         self.assertEqual(l4["missing_intervals"], 2)
         self.assertEqual(l4["gpu_over_budget"], 1)
+        self.assertEqual(l4["slowest_frames"][0], dict(
+            frame_id=3, gpu_ms=17.0, present_ms=None, pass_ms={"TileDeferred": 14.0}))
+        self.assertEqual(l4["slowest_frames"][-1]["present_ms"], 16.0)
+        self.assertIn("17.000", report_gpu_layers.peak_table(l4))
         self.assertEqual(l4["pass_at_slow_frames_ms"]["TileDeferred"]["p50"], 14.0)
+
+    def test_sparse_shadow_spike_survives_percentiles(self):
+        rows = [f"frame_id={i} gpu_span_ms={24 if i == 101 else 13}" for i in range(1, 201)]
+        rows += ["pass_gpu\t101\tCSMShadow\t11.5", "pass_gpu\t100\tCSMShadow\t0.05"]
+        _, stats = frame_stats(self.file("route.log", "\n".join(rows)), 0, 200)
+        self.assertEqual(stats["gpu_ms"]["p99"], 13)
+        self.assertEqual(len(stats["slowest_frames"]), 10)
+        self.assertEqual(stats["slowest_frames"][0]["pass_ms"], {"CSMShadow": 11.5})
+        self.assertEqual(stats["slowest_frames"][1]["frame_id"], 1)
+        self.assertEqual(stats["slowest_frames"][1]["pass_ms"], {})
 
     def test_reject_incomplete_and_duplicate_gpu_frames(self):
         with self.assertRaisesRegex(ValueError, "Missing"):
