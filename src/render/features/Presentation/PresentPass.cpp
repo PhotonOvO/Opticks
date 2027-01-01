@@ -28,6 +28,13 @@ namespace demo
 		return {dependencies.data(), static_cast<uint32_t>(dependencies.size())};
 	}
 
+#ifdef MGIP_DIRECT_PRESENT
+	bool PresentPass::shouldRecord(const PassContext& context) const
+	{
+		return !context.params || !context.params->directPresent;
+	}
+#endif
+
 	void PresentPass::execute(const PassContext& context) const
 	{
 		if (m_bindings.presentation == nullptr || context.commandBuffer == nullptr || context.params == nullptr

@@ -565,7 +565,7 @@ using namespace frame_detail;
 		return true;
 	}
 
-	bool FrameSubmission::acquireSwapchainImageForPresent()
+	bool FrameSubmission::acquireSwapchainImageForPresent(bool colorAttachment)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.Device.AcquireSwapchainImage");
 		if (m_headless)
@@ -574,7 +574,10 @@ using namespace frame_detail;
 		       "Swapchain must exist before late acquire");
 
 		// Presentation owns acquire/present state; it never blocks the GPU.
-		return m_presentation->acquire();
+		if (!m_presentation->acquire()) return false;
+		// The normal transfer wait does not cover the direct layout transition and render pass.
+		if (colorAttachment) m_presentation->acquireWaitPoint.stage = rhi::SubmitStage::allCommands;
+		return true;
 	}
 	void RasterDeviceState::waitForAllFrameSlots()
 	{

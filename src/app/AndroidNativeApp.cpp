@@ -420,6 +420,9 @@ public:
     params.grassPatches = m_grass;
 #endif
     params.renderUi=false;
+#ifdef MGIP_DIRECT_PRESENT
+    params.presentOnly=true;
+#endif
     params.timeSeconds=elapsed;
     params.deltaTime=dt;
     params.sceneLights=m_sceneModel->lights;

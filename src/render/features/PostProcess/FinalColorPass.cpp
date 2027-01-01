@@ -18,6 +18,27 @@ namespace demo
 	{
 	}
 
+#ifdef MGIP_DIRECT_PRESENT
+	bool FinalColorPass::selectPresentation(rhi::Extent2D dst, PipelineHandle pipeline)
+	{
+		m_directTarget = {};
+		m_directPipeline = {};
+		if (pipeline.isNull() || m_bindings.inputArgumentTable.isNull() ||
+		    m_bindings.target.image.isNull() || m_bindings.target.view.isNull())
+			return false;
+		const auto src = m_bindings.target.extent;
+		if (!src.width || !src.height || dst.width != src.width || dst.height < src.height)
+			return false;
+		// Match the existing aspect-fit blit exactly, including its integer truncation.
+		const float aspect = static_cast<float>(src.width) / static_cast<float>(src.height);
+		if (dst.height != src.height && static_cast<uint32_t>(dst.width / aspect) != src.height)
+			return false;
+		m_directTarget.extent = dst;
+		m_directPipeline = pipeline;
+		return true;
+	}
+#endif
+
 	PassNode::HandleSlice<PassResourceDependency> FinalColorPass::getDependencies() const
 	{
 		static const std::array<PassResourceDependency, 8> dependencies = {
@@ -38,6 +59,19 @@ namespace demo
 			PassResourceDependency::texture(kPassOutputHandle, ResourceAccess::write, rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,
 			                                rhi::ResourceState::ColorAttachment).required(),
 		};
+#ifdef MGIP_DIRECT_PRESENT
+		if (presentsDirectly())
+		{
+			// The image is acquired late and transitioned explicitly, just as in PresentPass.
+			static const auto direct = [] {
+				auto entries = dependencies;
+				entries.back() = PassResourceDependency::texture(kPassSwapchainHandle, ResourceAccess::write,
+					rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites, rhi::ResourceState::ColorAttachment).optional();
+				return entries;
+			}();
+			return {direct.data(), static_cast<uint32_t>(direct.size())};
+		}
+#endif
 		return {dependencies.data(), static_cast<uint32_t>(dependencies.size())};
 	}
 
@@ -52,13 +86,33 @@ namespace demo
 		const PassBindings& bindings = *context.passBindings;
 
 		const rhi::TextureHandle outputImage = m_bindings.target.image;
-		const rhi::TextureViewHandle outputView = m_bindings.target.view;
+		auto outputView = m_bindings.target.view;
 		const rhi::Extent2D outputExtent = m_bindings.target.extent;
 		if (outputImage.isNull() || outputView.isNull() || outputExtent.width == 0u || outputExtent.height == 0u)
 		{
 			return;
 		}
 
+		auto pipelineHandle = m_bindings.pipeline;
+		auto renderExtent = outputExtent;
+		int32_t offsetY = 0;
+#ifdef MGIP_DIRECT_PRESENT
+		rhi::TextureHandle swapImage{};
+		const rhi::TextureSubresourceRange colorRange{rhi::TextureAspect::color, 0, 1, 0, 1};
+		if (presentsDirectly())
+		{
+			if (m_directTarget.image.isNull()) return; // Late acquire requested a rebuild.
+			swapImage = m_directTarget.image;
+			outputView = m_directTarget.view;
+			pipelineHandle = m_directPipeline;
+			renderExtent = m_directTarget.extent;
+			offsetY = static_cast<int32_t>((renderExtent.height - outputExtent.height) / 2);
+			const std::array toColor{rhi::TextureBarrier{
+				.texture = swapImage, .before = rhi::ResourceState::Undefined,
+				.after = rhi::ResourceState::ColorAttachment, .range = colorRange}};
+			context.commandBuffer->resourceBarrier(toColor, {});
+		}
+#endif
 		context.commandBuffer->beginEvent("FinalColor");
 		rhi::RenderTargetDesc colorTarget{
 			.texture = {},
@@ -70,16 +124,15 @@ namespace demo
 		};
 
 		rhi::RenderEncoder* enc = context.commandBuffer->beginRenderPass(rhi::RenderPassDesc{
-			.renderArea = {{0, 0}, outputExtent},
+			.renderArea = {{0, 0}, renderExtent},
 			.colorTargets = std::span{&colorTarget, 1},
 			.depthTarget = nullptr,
 		});
 		enc->setViewport(rhi::Viewport{
-			0.0f, 0.0f, static_cast<float>(outputExtent.width), static_cast<float>(outputExtent.height), 0.0f, 1.0f
+			0.0f, static_cast<float>(offsetY), static_cast<float>(outputExtent.width), static_cast<float>(outputExtent.height), 0.0f, 1.0f
 		});
-		enc->setScissor(rhi::Rect2D{{0, 0}, outputExtent});
+		enc->setScissor(rhi::Rect2D{{0, offsetY}, outputExtent});
 
-		const PipelineHandle pipelineHandle = m_bindings.pipeline;
 		if (pipelineHandle.isNull())
 		{
 			context.commandBuffer->endEncoding();
@@ -176,6 +229,15 @@ namespace demo
 		}
 
 		context.commandBuffer->endEncoding();
+#ifdef MGIP_DIRECT_PRESENT
+		if (!swapImage.isNull())
+		{
+			const std::array toPresent{rhi::TextureBarrier{
+				.texture = swapImage, .before = rhi::ResourceState::ColorAttachment,
+				.after = rhi::ResourceState::Present, .range = colorRange}};
+			context.commandBuffer->resourceBarrier(toPresent, {});
+		}
+#endif
 		context.produced();
 		context.commandBuffer->endEvent();
 	}

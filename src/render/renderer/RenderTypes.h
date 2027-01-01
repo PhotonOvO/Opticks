@@ -370,6 +370,9 @@ namespace demo
 		uint32_t meshCount{};
 		float timeSeconds{};
 		bool renderUi{};
+#ifdef MGIP_DIRECT_PRESENT
+		bool directPresent{};
+#endif
 		float deltaTime{};
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
         std::span<const grass::Patch> grassPatches{};
@@ -390,6 +393,10 @@ namespace demo
 		rhi::ClearColorValue clearColor{0.2F, 0.2F, 0.3F, 1.0F};
 		std::function<void()> recordUi;
 		bool renderUi{false};
+#ifdef MGIP_DIRECT_PRESENT
+		// Playback only. The caller does not need a readable RenderOutput::color.
+		bool presentOnly{false};
+#endif
 		ImDrawData* preparedUi{nullptr}; // Frame-owned on the worker, borrowed only for inline replay.
 		glm::vec4 viewportImageRect{0.0f}; // x, y, width, height in ImGui screen space
 		// glTF model data for rendering

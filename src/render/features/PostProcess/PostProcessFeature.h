@@ -41,6 +41,10 @@ namespace demo
 		PipelineHandle bloomDownsamplePipeline{};
 		PipelineHandle bloomUpsamplePipeline{};
 		PipelineHandle finalColorPipeline{};
+#ifdef MGIP_DIRECT_PRESENT
+		PipelineHandle directColorPipeline{};
+		rhi::TextureFormat directColorFormat{rhi::TextureFormat::undefined};
+#endif
 		std::unique_ptr<BloomPrefilterPass> bloomPrefilterPass;
 		std::unique_ptr<BloomDownsamplePass> bloomDownsamplePass;
 		std::unique_ptr<FinalColorPass> finalColorPass;
@@ -99,6 +103,10 @@ namespace demo
 			bloomDownsamplePipeline = {};
 			bloomUpsamplePipeline = {};
 			finalColorPipeline = {};
+#ifdef MGIP_DIRECT_PRESENT
+			directColorPipeline = {};
+			directColorFormat = rhi::TextureFormat::undefined;
+#endif
 		}
 
 		ArgumentTableOwner bindings;

@@ -28,7 +28,8 @@ param(
   [switch]$FoldConstantGloss,
   [switch]$AlphaUniformBase,
   [switch]$EarlyTileInputs,
-  [switch]$ShadowGatherCompare
+  [switch]$ShadowGatherCompare,
+  [switch]$DirectPresent
 )
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot\..\..").Path
@@ -53,6 +54,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_ALPHA_UNIFORM_BASE=$($AlphaUniformBase.IsPresent)",
   "-DMGIP_EARLY_TILE_INPUTS=$($EarlyTileInputs.IsPresent)",
   "-DMGIP_SHADOW_GATHER_COMPARE=$($ShadowGatherCompare.IsPresent)",
+  "-DMGIP_DIRECT_PRESENT=$($DirectPresent.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
   "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",
   "-DMGIP_DEPTH_PYRAMID=$($Profile -notin 'frustum','none','tile','tilelod')")
@@ -188,6 +190,7 @@ try {
   if ($FoldConstantGloss) { $suffix="-FoldGloss$suffix" }
   if ($EarlyTileInputs) { $suffix="-EarlyTile$suffix" }
   if ($ShadowGatherCompare) { $suffix="-ShadowCmp$suffix" }
+  if ($DirectPresent) { $suffix="-DirectPresent$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }

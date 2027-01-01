@@ -254,7 +254,7 @@ namespace demo
 		[[nodiscard]] const char* getSwapchainPresentModeName() const;
 		void resize(rhi::Extent2D size);
 		void syncViewportSize(rhi::Extent2D viewportSize);
-		bool acquireSwapchainImageForPresent();
+		bool acquireSwapchainImageForPresent(bool colorAttachment = false);
 
 
 		[[nodiscard]] const Presentation* getPresentation() const noexcept { return m_presentation ? &*m_presentation : nullptr; }

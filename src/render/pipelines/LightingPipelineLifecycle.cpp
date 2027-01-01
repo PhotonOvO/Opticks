@@ -131,6 +131,18 @@ namespace demo
 		m_lightingFeature.buildLighting(createFullscreenPipeline, m_targets.getSceneColorHdrFormat());
 		m_reconstructionFeature.buildResolve(createFullscreenPipeline, m_targets.getSceneColorHdrFormat());
 		m_postProcessFeature.buildComposite(createFullscreenPipeline, SceneResources::kBloomFormat, m_targets.getOutputTextureFormat());
+#ifdef MGIP_DIRECT_PRESENT
+		// The intermediate is BGRA8. Android commonly negotiates RGBA8 instead.
+		const auto format = m_submission.getSwapchainImageFormat();
+		m_postProcessFeature.directColorFormat = format;
+		m_postProcessFeature.directColorPipeline = {};
+		if (format == rhi::TextureFormat::rgba8Unorm || format == rhi::TextureFormat::bgra8Unorm)
+		{
+			m_postProcessFeature.directColorPipeline = format == m_targets.getOutputTextureFormat()
+				? m_postProcessFeature.finalColorPipeline
+				: createFullscreenPipeline("fragmentFinalColorMain", format, false, 0x61f1u);
+		}
+#endif
 		m_surfaceFeature.buildVelocity(createFullscreenPipeline, m_targets.getVelocityFormat());
 
 		if (!m_lightingFeature.lightCoarseCullingArgumentLayout.isNull())

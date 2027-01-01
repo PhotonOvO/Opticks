@@ -172,6 +172,14 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 - 22 和 23 仅在 FS 调用一致时才适合估算深度只读的增量。24 与 23 的差值包含 ALWAYS 测试和写入。22 与 0 的差值反映前序遮挡带来的净收益，含着色和颜色写入变化。
 - `observed_switch_ms` 逐帧计算切出区间与 Opaque 的交集。参考模式另有 `opaque_switch_ms`。不可用两列 P95 相减代替切出时长，也不能把未匹配区间全归给 GPU 内部等待。单独查看 RenderPass 尾部的 `long_overlap_ms` 和 `long_unmatched_ms`。
 
+### Android 最终颜色直接输出
+
+在 `build_m60.ps1` 的 Android tile 回放配置中加 `-DirectPresent`，或配置 `-DMGIP_DIRECT_PRESENT=ON`。默认关闭，与旋转 blit 互斥。只有回放应用显式设置 `RenderParams::presentOnly` 并放弃离屏颜色读回时才尝试该路径。需要 UI、帧生成、缩放或没有匹配的 RGBA8/BGRA8 UNORM 管线时继续使用原流程。
+
+直写时在 FinalColor 之前取得图像，按整个交换链图像清成黑色，保持原分辨率的视口和裁剪范围。例如 1280×720 写入 1280×800 时，上下各留 40 行。FinalColor 完成后直接切换到呈现布局，图中跳过 Present，`RenderOutput` 仍提供提交信息和渲染尺寸，不发布离屏颜色句柄。获取失败时等待交换链重建，避免使用上一帧的图像。
+
+用同一镜头比较截图和黑边，确认 `pass_gpu` 中仍有 FinalColor 且没有 Present，并核对实际呈现间隔。比较原来的 FinalColor 与 Present 逐帧之和、直写的 FinalColor 和两者的整帧 GPU P95/P99。不要用消失的 Present 耗时估算整帧收益。
+
 ### Android 合成对照
 
 固定分辨率、无 UI 的 Android 回放可在配置时加入 `-DMGIP_ROTATED_PRESENT=ON`。默认关闭。仅当设备同时提供 `VK_KHR_copy_commands2` 和 `VK_QCOM_rotated_copy_commands`、交换链支持对应的 90° 或 270° 方向且尺寸合法时，最后一次 blit 才按面板方向旋转。保留原始逻辑尺寸和上下黑边。缺少扩展或函数入口时回到普通 blit。

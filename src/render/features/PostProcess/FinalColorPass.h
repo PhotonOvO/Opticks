@@ -24,11 +24,26 @@ namespace demo
 		void setTemporalView(PostProcessTemporalView temporal) { m_bindings.temporal = temporal; }
 
 		[[nodiscard]] const char* getName() const override { return "FinalColor"; }
+#ifdef MGIP_DIRECT_PRESENT
+		// Select before the graph builds its per-frame dependency plan.
+		bool selectPresentation(rhi::Extent2D extent, PipelineHandle pipeline);
+		bool presentsDirectly() const noexcept { return !m_directPipeline.isNull(); }
+		void bindAcquiredColor(rhi::TextureHandle image, rhi::TextureViewHandle view)
+		{
+			m_directTarget.image = image;
+			m_directTarget.view = view;
+		}
+#else
 		[[nodiscard]] bool staticDependencies() const noexcept override { return true; }
+#endif
 		[[nodiscard]] HandleSlice<PassResourceDependency> getDependencies() const override;
 		void execute(const PassContext& context) const override;
 
 	private:
 		Bindings m_bindings{};
+#ifdef MGIP_DIRECT_PRESENT
+		PostProcessTarget m_directTarget{};
+		PipelineHandle m_directPipeline{};
+#endif
 	};
 } // namespace demo

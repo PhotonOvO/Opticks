@@ -209,6 +209,22 @@ namespace demo
 		refreshPassBindings(currentFrameIndex);
 		PassRecordingStats recordingStats{.slot = currentFrameIndex, .frameNumber = frameNumber};
 		m_submission.resetRecordingStats(currentFrameIndex, frameNumber);
+		const PassNode* acquireBefore = m_data.presentation.present.get();
+		bool directPresent = false;
+#ifdef MGIP_DIRECT_PRESENT
+		if (auto* final = m_postProcessFeature.finalColorPass.get())
+		{
+			const auto* presentation = m_submission.getPresentation();
+			const bool eligible = params.presentOnly && !params.renderUi && !params.debugOptions.frameGeneration &&
+				presentation && presentation->swapchain &&
+				presentation->swapchain->getFormat() == m_postProcessFeature.directColorFormat &&
+				acquireBefore && executor().isPassEnabled(*acquireBefore) && executor().isPassEnabled(*final) &&
+				!m_passBindings.lightingSceneArgumentTable.isNull();
+			directPresent = final->selectPresentation(eligible ? presentation->swapchain->getExtent() : rhi::Extent2D{},
+				m_postProcessFeature.directColorPipeline);
+			if (directPresent) acquireBefore = final;
+		}
+#endif
 		const PassFrameData passFrame{
 			.cameraUniforms = params.cameraUniforms,
 			.lightSettings = params.lightSettings,
@@ -220,6 +236,9 @@ namespace demo
 			.meshCount = params.gltfModel ? static_cast<uint32_t>(params.gltfModel->meshes.size()) : 0u,
 			.timeSeconds = params.timeSeconds,
 			.renderUi = params.renderUi,
+#ifdef MGIP_DIRECT_PRESENT
+			.directPresent = directPresent,
+#endif
 			.deltaTime = params.deltaTime,
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
             .grassPatches = params.grassPatches,
@@ -264,7 +283,19 @@ namespace demo
 				casters.contentVersion = scene->shadowContentVersion;
 			}
 			m_shadowFeature.bindCasters(casters);
-			execution.record(context, *frame.queue, m_data.presentation.present.get(), [this] { m_submission.acquireSwapchainImageForPresent(); });
+			execution.record(context, *frame.queue, acquireBefore, [this, directPresent] {
+				if (!m_submission.acquireSwapchainImageForPresent(directPresent)) return;
+#ifdef MGIP_DIRECT_PRESENT
+				if (directPresent)
+				{
+					const auto& presentation = *m_submission.getPresentation();
+					auto image = presentation.swapchain->currentTexture();
+					auto view = presentation.swapchain->textureView(presentation.currentImageIndex);
+					if (image.isNull() || view.isNull()) throw std::logic_error("Invalid acquired color target");
+					m_postProcessFeature.finalColorPass->bindAcquiredColor(image, view);
+				}
+#endif
+			});
 		}
 
 		m_submission.setRecordingStats(recordingStats.slot,
@@ -861,6 +892,11 @@ namespace demo
 			output->submission = execution.submission;
 			output->frameNumber = execution.frameNumber;
 			output->renderExtent = m_sceneTargets.getSceneExtent();
+#ifdef MGIP_DIRECT_PRESENT
+			// The swapchain is already submitted. Never publish stale offscreen contents.
+			if (m_postProcessFeature.finalColorPass && m_postProcessFeature.finalColorPass->presentsDirectly())
+				return;
+#endif
 			output->color = executor().getTextureRHIHandle(kPassOutputHandle);
 			if (!output->color.isNull())
 			{
