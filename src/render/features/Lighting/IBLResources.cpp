@@ -212,6 +212,15 @@ namespace demo
 			{
 				return false;
 			}
+#if defined(__ANDROID__) && defined(MGIP_TILE_DEFERRED)
+			// Adreno 725 / Turnip can leave a cube mip partially clear when
+			// consecutive startup dispatches change face size. Order the cube
+			// kernels after the preceding dispatch, starting with the DFG LUT.
+			if (pipeline != m_dfgGenerationPipeline)
+			{
+				rhiCmd.barrier(rhi::StageFlags::compute, rhi::StageFlags::compute, rhi::HazardFlags::textureWrites);
+			}
+#endif
 			rhiCmd.beginEvent(eventName);
 			encoder->setPipeline(pipeline);
 			encoder->setArgumentTable(0, table);

@@ -21,6 +21,12 @@ python tools/android/report_gpu_layers.py $out/pose0/layers.json $out/pose117/la
 
 未运行下面的探测时省略 `--kgsl`。每个镜头保存独立的 ISA、detail 和 timing 目录及 `layers.json`、`index.html`。两次运行之间只匹配相同镜头下的分布。Turnip 事件中的着色器标识与 IR3 汇编头的 BLAKE3 匹配。同一二进制可对应多个 pipeline，工具保留所有候选。仅把六附件主渲染过程识别为当前 TileDeferred 布局，改变附件数后应更新识别规则。
 
+### 跨启动画质对照
+
+对照两种构建前，先在同一 APK 上独立启动多次，固定 117 秒镜头、关闭抖动，保留每次截图。单次亮度接近不能排除 IBL 初始化异常。恢复常规抖动后再测移动路线。
+
+Adreno 725 上曾观测到同包、同相机、相同环境贴图在不同启动中产生不同的漫反射辐照度，镜面预过滤的部分 mip 留有大块黑色。排查时分别展开环境原图、辐照度和各级镜面反射，逐层比较相同方向。Android TileDeferred 在初始化阶段的 DFG、辐照度与各级预过滤 dispatch 之间加了计算同步。该同步不在逐帧渲染路径上。
+
 ### 完整移动路线
 
 ```powershell
