@@ -229,6 +229,20 @@ python tools/android/tile_route.py $run --isa $isa/raw/index.tsv --frames 7200 -
 
 CSV 的 `cmd_gap_count` 记录间隔数，`cmd_gap_switch_ms` 为间隔与已知切出的交集，`cmd_gap_ms` 为扣除交集后的总时间。JSON 的 `command_gaps` 按相邻事件汇总，同一帧重复出现的间隔累加，未出现计零。慢帧由整帧 GPU 时间选取。以上间隔已包含在原时间线内，请勿重复累加。它们可能包含命令执行、同步或未记录的切出，无法直接测量硬件空闲率或推算移除屏障的收益。
 
+## Turnip 同步与缓存指令计数
+
+使用带有 `p13data` 标记的诊断驱动，在 M60 单主命令缓冲模式下同步采集 `print,indirects` 跟踪和应用帧日志。原版 Turnip 不提供此字段。使用同一次运行的 `trace.txt` 和 `frame.log`。
+
+```powershell
+python tools/android/turnip_packets.py $run --warmup 120 --frames 360
+```
+
+按包含六附件主通道的命令缓冲顺序对应帧号。预热帧计入序号，允许预热时缺少部分通道。测量帧要求前 34 个时间戳依次对应 17 个固定通道，最后一组为通道外录制的指令。命令缓冲时长比 GPU 帧时间短超过 0.1 微秒或长超过 0.25 ms 时，拒绝本次关联。这个经验阈值用于排查错帧，合法的长尾也可能触发。
+
+驱动在 `end_cmd_buffer` 写出 18 组以斜杠结尾的十进制数，每组以点分隔，顺序与脚本的 `FIELDS` 一致。`calls` 是屏障调用数，`global/images/buffers` 是三类屏障条目数，`broad` 统计两端均使用 ALL_COMMANDS 的图像屏障。`wfi` 是显式 CP_WAIT_FOR_IDLE 的录制次数，分为时间戳路径 `stamp`、缓存处理路径 `flush` 和其余 `other`。`cond` 是缓存处理路径中的条件子通道等待。`me` 和 `mem` 分别统计显式 CP_WAIT_FOR_ME 和 CP_WAIT_MEM_WRITES。`clean/inv` 为缓存清理和失效事件，C、D 后缀指颜色及深度 CCU。`descriptors` 统计无绑定描述符失效操作。
+
+`packet_frames.csv` 和 `packet_scopes.csv` 分别按整帧和通道输出，`packets.json` 比较全部帧与按整帧 GPU 时间选取的最慢 5%。驱动按 CPU 录制位置归类，包含条件包，未展开 GMEM 重放、二级命令缓冲和隐式等待。驱动可能推迟处理屏障，录制通道与请求通道可能不同。次数无法换算成 GPU 等待时间。性能结论需使用关闭诊断的独立安装包复核。
+
 ## 离线复算
 
 ```powershell
