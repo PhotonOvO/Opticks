@@ -1,6 +1,7 @@
 #include "PassProfiler.h"
 #ifdef MGIP_FRAME_TRACE
 #include "../../core/FrameTrace.h"
+#include "../../core/IsaRun.h"
 #endif
 #ifdef MGIP_FRAME_TRACE
 #include <android/log.h>
@@ -48,6 +49,9 @@ namespace demo
 		m_state.queryCount = static_cast<uint32_t>(graph.getPassCount() * 2);
 #if defined(MGIP_FRAME_TRACE) && defined(MGIP_TILE_DEFERRED)
         m_state.queryCount += static_cast<uint32_t>(graph.getPassCount());
+        m_state.statisticsPeriod = frame_trace::statisticsPeriod;
+        const auto passCount = static_cast<uint32_t>(graph.getPassCount());
+        m_state.counterCount = m_state.statisticsPeriod ? passCount + tileQueryCount : 2u * passCount;
 #endif
 		m_state.passNames.clear();
 		m_state.latestCpuPassDurationsMs.clear();
@@ -78,7 +82,12 @@ namespace demo
 		{
 			frame.queryPool = device.createQueryPool(m_state.queryCount);
 #if defined(MGIP_FRAME_TRACE) && defined(MGIP_TILE_DEFERRED)
-            frame.counterPool = device.createFragmentInvocationPool(2u * static_cast<uint32_t>(graph.getPassCount()));
+            frame.counterPool = m_state.statisticsPeriod
+                ? device.createPipelineStatisticsPool(m_state.counterCount)
+                : device.createFragmentInvocationPool(m_state.counterCount);
+            if (frame_trace::trace && &frame == &m_state.frames.front())
+                std::fprintf(frame_trace::trace, "[FrameTrace] pipeline_statistics=%u period=%u\n",
+                    unsigned(!frame.counterPool.isNull()), m_state.statisticsPeriod);
 #endif
 			frame.cpuPassDurationsMs.assign(graph.getPassCount(), 0.0);
 			frame.available.resize(graph.getPassCount());
@@ -136,6 +145,34 @@ namespace demo
 			return;
 		}
 
+#if defined(MGIP_FRAME_TRACE) && defined(MGIP_TILE_DEFERRED)
+        if (frame_trace::trace && !frame.counterPool.isNull() && m_state.statisticsPeriod &&
+            sampleWorkload(frame.identity.frameNumber)) {
+            static constexpr const char* regions[tileQueryCount] = {
+                "GrassCompute", "OpaqueMDI", "AlphaMDI", "GrassSurface", "Lighting"
+            };
+            std::vector<rhi::PipelineStatistics> rows(m_state.counterCount);
+            if (!frameContext.device->readPipelineStatistics(frame.counterPool, rows)) {
+                std::fprintf(frame_trace::trace, "[FrameTrace] workload_unavailable=%llu\n",
+                    static_cast<unsigned long long>(frame.identity.frameNumber));
+            } else {
+                const auto n = m_state.passNames.size();
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    const auto& r = rows[i];
+                    if (!r.available) continue;
+                    const char* name = i < n ? m_state.passNames[i].c_str() : regions[i - n];
+                    std::fprintf(frame_trace::trace,
+                        "[FrameTrace] workload=%llu scope=%s ia_vertices=%llu ia_primitives=%llu "
+                        "vs=%llu clip_in=%llu clip_out=%llu fs=%llu cs=%llu\n",
+                        static_cast<unsigned long long>(frame.identity.frameNumber), name,
+                        static_cast<unsigned long long>(r.vertices), static_cast<unsigned long long>(r.primitives),
+                        static_cast<unsigned long long>(r.vertexInvocations), static_cast<unsigned long long>(r.clipInvocations),
+                        static_cast<unsigned long long>(r.clipPrimitives), static_cast<unsigned long long>(r.fragmentInvocations),
+                        static_cast<unsigned long long>(r.computeInvocations));
+                }
+            }
+        }
+#endif
 		bool anyValidPass = false;
 		for (size_t passIndex = 0; passIndex < frame.passDurationsMs.size(); ++passIndex)
 		{
@@ -153,12 +190,19 @@ namespace demo
 			frame.passDurationsMs[passIndex] = static_cast<double>(delta) * static_cast<double>(m_state.
 				timestampPeriodNs) * 1e-6;
 			frame.available[passIndex] = 1;
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+            if ((opticks_isa::enabled || m_state.statisticsPeriod) && frame_trace::trace) {
+                std::fprintf(frame_trace::trace, "pass_gpu\t%llu\t%s\t%.7f\n",
+                    static_cast<unsigned long long>(frame.identity.frameNumber),
+                    m_state.passNames[passIndex].c_str(), frame.passDurationsMs[passIndex]);
+            }
+#endif
 #if defined(MGIP_FRAME_TRACE) && defined(MGIP_TILE_DEFERRED)
             const size_t pivot = 4 * frame.passDurationsMs.size() + 2 * passIndex;
             if (frame_trace::trace && queryData[pivot+1] && queryData[beginIndex] <= queryData[pivot]
                 && queryData[pivot] <= queryData[endIndex]) {
                 uint64_t counts[4]{};
-                if (!frame.counterPool.isNull() &&
+                if (!m_state.statisticsPeriod && !frame.counterPool.isNull() &&
                     frameContext.device->getQueryPoolResultsWithAvailability(frame.counterPool,
                         2u * static_cast<uint32_t>(passIndex), counts) && counts[1] && counts[3])
                     std::fprintf(frame_trace::trace,
@@ -221,23 +265,35 @@ namespace demo
 		std::fill(slot.cpuPassDurationsMs.begin(), slot.cpuPassDurationsMs.end(), 0.0);
 		frame.commandBuffer->resetQueryPool(queryPool, 0, m_state.queryCount);
         if (!slot.counterPool.isNull())
-            frame.commandBuffer->resetQueryPool(slot.counterPool, 0, 2u * static_cast<uint32_t>(m_state.passNames.size()));
+            frame.commandBuffer->resetQueryPool(slot.counterPool, 0, m_state.counterCount);
 		m_state.frames[frame.frameIndex].valid = false;
 		m_state.frames[frame.frameIndex].hasRecordedQueries = false;
 	}
+
+    bool PassProfiler::sampleWorkload(uint64_t frame) const
+    {
+        const auto stride = m_state.statisticsPeriod;
+        return stride && frame % stride == 17u % stride;
+    }
 
 	void PassProfiler::configurePhaseTiming(PassContext& context) const
     {
         context.phaseTimingPool = {};
         context.fragmentCounterPool = {};
+        context.workloadPool = {};
 #if defined(MGIP_FRAME_TRACE) && defined(MGIP_TILE_DEFERRED)
+        if (context.frameIndex >= m_state.frames.size()) return;
+        const auto counter = m_state.frames[context.frameIndex].counterPool;
+        if (sampleWorkload(context.frameNumber)) {
+            context.workloadPool = counter;
+            context.tileQueryBase = static_cast<uint32_t>(m_state.passNames.size());
+        }
         const auto phase = context.frameNumber % 60;
         const bool replay = frame_trace::measureLightingReplay;
-        if ((phase == 17 || (replay && (phase == 18 || phase == 19))) &&
-            context.frameIndex < m_state.frames.size()) {
+        if (phase == 17 || (replay && (phase == 18 || phase == 19))) {
             context.repeatLocalLighting = replay && phase == 18;
             context.phaseTimingPool = m_state.frames[context.frameIndex].queryPool;
-            context.fragmentCounterPool = m_state.frames[context.frameIndex].counterPool;
+            if (!m_state.statisticsPeriod) context.fragmentCounterPool = counter;
             context.phaseTimingBase = static_cast<uint32_t>(2 * m_state.passNames.size());
         }
 #endif
@@ -275,7 +331,14 @@ namespace demo
 			m_state.currentCpuPassStartNs[passIndex] =
 				static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
 		}
-		timestamp(context, passIndex, true);
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+        if (opticks_isa::enabled && opticks_isa::capture && passIndex < m_state.passNames.size())
+            opticks_isa::pass = m_state.passNames[passIndex];
+#endif
+        timestamp(context, passIndex, true);
+        // TileDeferred records non-overlapping queries for each constituent region.
+        if (!context.workloadPool.isNull() && !m_graph->getPass(passIndex)->recordsTileStatistics())
+            context.commandBuffer->beginPipelineStatistics(context.workloadPool, passIndex);
 	}
 
 	void PassProfiler::end(const PassContext& context, uint32_t passIndex)
@@ -302,6 +365,11 @@ namespace demo
 				}
 			}
 		}
+        if (!context.workloadPool.isNull() && !m_graph->getPass(passIndex)->recordsTileStatistics())
+            context.commandBuffer->endPipelineStatistics();
 		timestamp(context, passIndex, false);
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+        if (opticks_isa::enabled && opticks_isa::capture) opticks_isa::pass.clear();
+#endif
 	}
 }

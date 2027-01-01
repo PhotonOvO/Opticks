@@ -26,6 +26,14 @@
 namespace demo::rhi
 {
 
+    // Ordered by Vulkan statistic bit, with availability in the final word.
+    struct PipelineStatistics
+    {
+        uint64_t vertices{}, primitives{}, vertexInvocations{};
+        uint64_t clipInvocations{}, clipPrimitives{}, fragmentInvocations{}, computeInvocations{};
+        uint64_t available{};
+    };
+
 	// Vulkan-specific fields have been moved to VulkanDeviceCreateInfo (D-08).
 	// D3D12/Metal paths use only these backend-neutral fields.
 	struct DeviceCreateInfo
@@ -245,6 +253,8 @@ namespace demo::rhi
         // Optional diagnostic. One unsigned invocation count per query, read
         // using the same availability/lifetime contract as timestamp pools.
         virtual QueryPoolHandle createFragmentInvocationPool(uint32_t) { return {}; }
+        virtual QueryPoolHandle createPipelineStatisticsPool(uint32_t) { return {}; }
+        virtual bool readPipelineStatistics(QueryPoolHandle, std::span<PipelineStatistics>) { return false; }
 
 		virtual void destroyQueryPool(QueryPoolHandle) = 0;
 

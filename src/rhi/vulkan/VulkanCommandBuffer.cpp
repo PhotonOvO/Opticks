@@ -1,4 +1,5 @@
 #include "VulkanCommandBuffer.h"
+#include "ExecutableCapture.h"
 
 #include "internal/VulkanCommon.h"
 #include "VulkanBarrierConversions.h"
@@ -190,6 +191,9 @@ namespace demo::rhi::vulkan
 		m_layout = resolved.layout;
 		m_pipeline = pipeline;
 		vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, resolved.native);
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+        opticks_isa::bind(resolved.native);
+#endif
 #ifdef __ANDROID__
         if(lightingPhase)vkCmdBindDescriptorSets(m_cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,m_layout,2,1,&localSet,0,nullptr);
 #endif
@@ -295,20 +299,41 @@ namespace demo::rhi::vulkan
 	}
 
 	#ifdef __ANDROID__
-    void VulkanRenderEncoder::beginFragmentInvocations(QueryPoolHandle pool, uint32_t index) {
+    void VulkanCommandBuffer::beginPipelineStatistics(QueryPoolHandle pool, uint32_t index)
+    {
+        requireRecording("beginPipelineStatistics");
+        const auto& query = requireQueryPoolForRecording(m_table, pool, "beginPipelineStatistics");
+        if (m_active != EncoderKind::none || m_passCounter || !query.statistics || index >= query.count)
+            throw std::logic_error("Invalid pass statistics query");
+        trackQueryPool(pool);
+        m_passCounter = query.nativePool;
+        m_passCounterIndex = index;
+        vkCmdBeginQuery(m_cmd, m_passCounter, index, 0);
+    }
+
+    void VulkanCommandBuffer::endPipelineStatistics()
+    {
+        requireRecording("endPipelineStatistics");
+        if (m_active != EncoderKind::none || !m_passCounter)
+            throw std::logic_error("No matching pass statistics query");
+        vkCmdEndQuery(m_cmd, m_passCounter, m_passCounterIndex);
+        m_passCounter = {};
+    }
+
+    void VulkanRenderEncoder::beginPipelineStatistics(QueryPoolHandle pool, uint32_t index) {
         requireActive();
-        const auto& query = requireQueryPoolForRecording(m_table, pool, "beginFragmentInvocations");
-        if (!m_owner || activeCounter || !query.fragmentCounter || index >= query.count)
-            throw std::logic_error("Invalid fragment counter");
+        const auto& query = requireQueryPoolForRecording(m_table, pool, "beginPipelineStatistics");
+        if (!m_owner || m_owner->m_passCounter || activeCounter || !query.statistics || index >= query.count)
+            throw std::logic_error("Invalid pipeline statistics query");
         m_owner->trackQueryPool(pool);
         activeCounter = query.nativePool;
         counterIndex = index;
         vkCmdBeginQuery(m_cmd, activeCounter, index, 0);
     }
 
-    void VulkanRenderEncoder::endFragmentInvocations() {
+    void VulkanRenderEncoder::endPipelineStatistics() {
         requireActive();
-        if (!activeCounter) throw std::logic_error("No active fragment counter");
+        if (!activeCounter) throw std::logic_error("No active pipeline statistics query");
         vkCmdEndQuery(m_cmd, activeCounter, counterIndex);
         activeCounter = {};
     }
@@ -318,7 +343,7 @@ namespace demo::rhi::vulkan
         if(activeCounter || !localSet || lightingPhase)throw std::logic_error("Invalid local phase transition");
         if (!pool.isNull()) {
             const auto& query = requireQueryPoolForRecording(m_table, pool, "nextLocalPhase");
-            if (!m_owner || query.fragmentCounter || index >= query.count)
+            if (!m_owner || query.statistics || index >= query.count)
                 throw std::logic_error("Invalid local phase timestamp");
             m_owner->trackQueryPool(pool);
             androidDispatch(vkCmdWriteTimestamp2)(m_cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
@@ -460,6 +485,9 @@ namespace demo::rhi::vulkan
 		m_layout = resolved.layout;
 		m_pipeline = pipeline;
 		vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolved.native);
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+        opticks_isa::bind(resolved.native);
+#endif
 	}
 	void VulkanComputeEncoder::setArgumentTable(uint32_t slot, ArgumentTableHandle table)
 	{
@@ -693,12 +721,14 @@ namespace demo::rhi::vulkan
 		m_residencySetCount = 0;
 		m_submissionPlan = {};
 		m_resourceStates.reset();
+        m_passCounter = {};
 		m_state = CommandBufferState::recording;
 		incrementHotPathCounter(BackendType::vulkan, HotPathCounter::commandBufferBegins);
 	}
 
 	void VulkanCommandBuffer::end()
 	{
+        if (m_passCounter) throw std::logic_error("Unclosed pass statistics query");
 		if (m_state != CommandBufferState::recording || m_active != EncoderKind::none)
 			throw std::runtime_error(
 				"VulkanCommandBuffer::end requires recording state with no active encoder");
@@ -862,6 +892,7 @@ namespace demo::rhi::vulkan
 		m_residencySetCount = 0;
 		m_submissionPlan = {};
 		m_resourceStates.reset();
+        m_passCounter = {};
 		m_state = CommandBufferState::recording;
 	}
 	RenderEncoder* VulkanCommandBuffer::beginRenderPass(const RenderPassDesc& desc)
@@ -1016,7 +1047,7 @@ namespace demo::rhi::vulkan
 		{
 			#ifdef __ANDROID__
             if(m_renderEncoder.activeCounter)
-                throw std::logic_error("Unclosed fragment counter");
+                throw std::logic_error("Unclosed pipeline statistics query");
             if(m_renderEncoder.localSet && !m_renderEncoder.lightingPhase)
                 throw std::logic_error("Missing local lighting stage");
             vkCmdEndRenderPass(m_cmd);
@@ -1295,7 +1326,7 @@ namespace demo::rhi::vulkan
 			throw std::runtime_error("VulkanCommandBuffer::writeTimestamp requires no active encoder");
 		const QueryPoolRecord& record = requireQueryPoolForRecording(
 			m_table, pool, "VulkanCommandBuffer::writeTimestamp");
-		if(record.fragmentCounter || queryIndex >= record.count)
+		if(record.statistics || queryIndex >= record.count)
 			throw std::runtime_error(
 				"VulkanCommandBuffer::writeTimestamp index exceeds the pool");
 		trackQueryPool(pool);

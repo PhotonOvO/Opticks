@@ -40,6 +40,7 @@ public:
         }
     }
     const char* getName() const override {return "TileDeferred";}
+    bool recordsTileStatistics() const noexcept override { return true; }
     bool staticDependencies() const noexcept override {return true;}
     HandleSlice<PassResourceDependency> getDependencies() const override {
         return {edges.data(),uint32_t(edges.size())};

@@ -6,6 +6,7 @@
   }
 
 #include "VulkanDevice.h"
+#include "ExecutableCapture.h"
 
 #include <cstdlib>
 #include "../../core/ProfilerMarkers.h"
@@ -1182,6 +1183,16 @@ namespace demo::rhi::vulkan
 #ifdef MGIP_FRAME_TRACE
         if (extensionAvailable(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME, m_availableDeviceExtensions))
             pushUnique(m_enabledDeviceExtensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR exeFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+        if (opticks_isa::enabled) {
+            opticks_isa::feedback = extensionAvailable(VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME, m_availableDeviceExtensions);
+            if (opticks_isa::feedback) pushUnique(m_enabledDeviceExtensions,VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME);
+            if (opticks_isa::capture && extensionAvailable(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,m_availableDeviceExtensions)) {
+                pushUnique(m_enabledDeviceExtensions,VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+                appendFeatureNode(featureChain,&exeFeatures);
+            }
+        }
 #endif
         appendFeatureNode(featureChain,&timeline);
         appendFeatureNode(featureChain,&sync);
@@ -1301,6 +1312,9 @@ namespace demo::rhi::vulkan
 		checkVk(vkCreateDevice(m_physicalDevice, &deviceCreateInfo, nullptr, &m_device),
 		        "Failed to create logical device");
 #ifdef __ANDROID__
+#ifdef MGIP_FRAME_TRACE
+        opticks_isa::beginDevice(m_device, m_physicalDevice, exeFeatures.pipelineExecutableInfo);
+#endif
         m_deviceFeatures.pNext=nullptr;
         m_featuresChainHead=nullptr;
         ensure(vkCmdPipelineBarrier2KHR && vkQueueSubmit2KHR && vkCmdWriteTimestamp2KHR &&
@@ -2054,7 +2068,44 @@ namespace demo::rhi::vulkan
         };
         VkQueryPool pool{};
         VK_CHECK(vkCreateQueryPool(m_device, &info, nullptr, &pool));
-        return m_resourceTable->registerQueryPool(pool, count, true);
+        return m_resourceTable->registerQueryPool(pool, count, info.pipelineStatistics);
+    }
+
+    static constexpr VkQueryPipelineStatisticFlags workloadMask =
+        VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_VERTICES_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT |
+        VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
+
+    QueryPoolHandle VulkanDevice::createPipelineStatisticsPool(uint32_t count)
+    {
+        if (!m_deviceFeatures.features.pipelineStatisticsQuery || !count) return {};
+        const VkQueryPoolCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS,
+            .queryCount = count,
+            .pipelineStatistics = workloadMask,
+        };
+        VkQueryPool pool{};
+        VK_CHECK(vkCreateQueryPool(m_device, &info, nullptr, &pool));
+        return m_resourceTable->registerQueryPool(pool, count, workloadMask);
+    }
+
+    bool VulkanDevice::readPipelineStatistics(QueryPoolHandle handle, std::span<PipelineStatistics> out)
+    {
+        static_assert(sizeof(PipelineStatistics) == 8 * sizeof(uint64_t));
+        const auto* pool = m_resourceTable ? m_resourceTable->tryGetQueryPool(handle) : nullptr;
+        if (!pool || pool->statistics != workloadMask || out.empty() || out.size() > pool->count)
+            return false;
+        std::fill(out.begin(), out.end(), PipelineStatistics{});
+        const VkResult result = vkGetQueryPoolResults(m_device, pool->nativePool, 0,
+            static_cast<uint32_t>(out.size()), out.size_bytes(), out.data(), sizeof(PipelineStatistics),
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        // Skipped passes have reset but unwritten slots. Check availability per row.
+        return result == VK_SUCCESS || result == VK_NOT_READY;
     }
 #endif
 
@@ -2083,8 +2134,11 @@ namespace demo::rhi::vulkan
 		{
 			return 0;
 		}
-		const VkQueryPool nativePool = m_resourceTable->resolveQueryPool(handle);
-		if (nativePool == VK_NULL_HANDLE)
+		const auto* pool = m_resourceTable->tryGetQueryPool(handle);
+        if (!pool || (pool->statistics && pool->statistics != VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT))
+            return 0;
+        const VkQueryPool nativePool = pool->nativePool;
+		if (nativePool == VK_NULL_HANDLE || queryIndex >= pool->count)
 		{
 			return 0;
 		}
@@ -2105,15 +2159,15 @@ namespace demo::rhi::vulkan
 		{
 			return false;
 		}
-		const VkQueryPool nativePool = m_resourceTable->resolveQueryPool(handle);
-		if (nativePool == VK_NULL_HANDLE)
-		{
-			return false;
-		}
-		const uint32_t queryCount =
-			static_cast<uint32_t>(outValueAvailabilityPairs.size() / 2u);
+		const auto* pool = m_resourceTable->tryGetQueryPool(handle);
+        if (!pool || (pool->statistics && pool->statistics != VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT))
+            return false;
+        const VkQueryPool nativePool = pool->nativePool;
+        const auto queryCount = outValueAvailabilityPairs.size() / 2u;
+        if (!nativePool || firstQuery >= pool->count || queryCount > pool->count - firstQuery)
+            return false;
 		const VkResult result = vkGetQueryPoolResults(
-			m_device, nativePool, firstQuery, queryCount,
+			m_device, nativePool, firstQuery, static_cast<uint32_t>(queryCount),
 			outValueAvailabilityPairs.size_bytes(), outValueAvailabilityPairs.data(),
 			sizeof(uint64_t) * 2u,
 			VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
@@ -2547,6 +2601,9 @@ namespace demo::rhi::vulkan
 		const auto* words = reinterpret_cast<const uint32_t*>(desc.data.data());
 		const VkShaderModule module = utils::createShaderModule(
 			m_device, std::span<const uint32_t>{words, desc.data.size() / sizeof(uint32_t)});
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+        opticks_isa::module(module, desc.data.data(), desc.data.size(), desc.debugName);
+#endif
 		return m_resourceTable->registerShaderLibrary(module, desc.format);
 	}
 

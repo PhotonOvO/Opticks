@@ -40,8 +40,8 @@ namespace demo::rhi::vulkan
 		void bindIndexBuffer(BufferHandle buffer, uint64_t offset, IndexFormat format) override;
 		void readInputAttachment(uint32_t index) override;
 #ifdef __ANDROID__
-        void beginFragmentInvocations(QueryPoolHandle, uint32_t) override;
-        void endFragmentInvocations() override;
+        void beginPipelineStatistics(QueryPoolHandle, uint32_t) override;
+        void endPipelineStatistics() override;
         VkQueryPool activeCounter{};
         uint32_t counterIndex{};
         void nextLocalPhase(QueryPoolHandle = {}, uint32_t = 0) override;
@@ -129,6 +129,10 @@ namespace demo::rhi::vulkan
 		void beginEvent(const char* name) override;
 		void endEvent() override;
 
+#ifdef __ANDROID__
+        void beginPipelineStatistics(QueryPoolHandle, uint32_t) override;
+        void endPipelineStatistics() override;
+#endif
 		void resetQueryPool(QueryPoolHandle pool, uint32_t firstQuery, uint32_t queryCount) override;
 		void writeTimestamp(QueryPoolHandle pool, uint32_t queryIndex, bool afterAllCommands) override;
 
@@ -163,6 +167,9 @@ namespace demo::rhi::vulkan
 		VulkanRenderEncoder m_renderEncoder;
 		VulkanComputeEncoder m_computeEncoder;
 		EncoderKind m_active{EncoderKind::none};
+        friend class VulkanRenderEncoder;
+        VkQueryPool m_passCounter{};
+        uint32_t m_passCounterIndex{};
 		CommandBufferState m_state{CommandBufferState::idle};
 		SubmissionToken m_submission{};
 		VulkanSubmissionPlan m_submissionPlan{};

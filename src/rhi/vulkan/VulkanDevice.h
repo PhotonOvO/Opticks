@@ -84,6 +84,8 @@ public:
   QueryPoolHandle createQueryPool(uint32_t queryCount) override;
 #ifdef __ANDROID__
   QueryPoolHandle createFragmentInvocationPool(uint32_t) override;
+  QueryPoolHandle createPipelineStatisticsPool(uint32_t) override;
+  bool readPipelineStatistics(QueryPoolHandle, std::span<PipelineStatistics>) override;
 #endif
   void            destroyQueryPool(QueryPoolHandle handle) override;
   uint64_t        getQueryPoolResult(QueryPoolHandle handle, uint32_t queryIndex) override;

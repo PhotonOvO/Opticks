@@ -71,6 +71,9 @@ namespace demo::rhi
 		virtual void beginEvent(const char* name) = 0;
 		virtual void endEvent() = 0;
 
+        // For whole passes, both calls must be outside any active encoder.
+        virtual void beginPipelineStatistics(QueryPoolHandle, uint32_t) { throw std::logic_error("Pipeline statistics unsupported"); }
+        virtual void endPipelineStatistics() { throw std::logic_error("Pipeline statistics unsupported"); }
 		virtual void resetQueryPool(QueryPoolHandle pool, uint32_t firstQuery, uint32_t queryCount) = 0;
 		virtual void writeTimestamp(QueryPoolHandle pool, uint32_t queryIndex, bool afterAllCommands) = 0;
 	};

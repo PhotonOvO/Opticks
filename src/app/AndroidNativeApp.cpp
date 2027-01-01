@@ -2,6 +2,7 @@
 #include "../core/Common.h"
 #ifdef MGIP_FRAME_TRACE
 #include "../core/FrameTrace.h"
+#include "../core/IsaRun.h"
 #endif
 #include "../loader/GltfLoader.h"
 #include "../render/gpu_scene/AsyncLoadingCoordinator.h"
@@ -131,6 +132,9 @@ public:
     __system_property_get("debug.mgip.upscaler", upscaler);
     __system_property_get("debug.mgip.velocity", velocity);
     m_debugOptions.mobileSgsr2 = std::string_view(upscaler) != "taau";
+#ifdef MGIP_FRAME_TRACE
+    if(opticks_isa::enabled) m_debugOptions.mobileSgsr2 = !opticks_isa::taau;
+#endif
     m_debugOptions.showVelocity = std::string_view(velocity) == "1";
     LOGI("[FrameTrace] resolve=%s vectors=rg16f visualize=%d",
          m_debugOptions.mobileSgsr2 ? "sgsr2" : "taau", m_debugOptions.showVelocity);
@@ -187,6 +191,11 @@ public:
     char replay[PROP_VALUE_MAX]{};
     frame_trace::measureLightingReplay = __system_property_get("debug.mgip.lighting_replay", replay) &&
         std::string_view(replay) == "1";
+    char period[PROP_VALUE_MAX]{};
+    __system_property_get("debug.mgip.stats", period);
+    char* end = nullptr;
+    const long stride = std::strtol(period, &end, 10);
+    frame_trace::statisticsPeriod = *end == 0 && stride >= 1 && stride <= 600 ? unsigned(stride) : 0u;
     if (!frame_trace::openTrace(m_app->activity->externalDataPath))
     {
       LOGE("Cannot open Android timing trace");
@@ -858,6 +867,9 @@ void android_main(android_app* app)
   logger.setLogLevel(utils::Logger::LogLevel::eINFO);
 
   try {
+#ifdef MGIP_FRAME_TRACE
+  opticks_isa::init(app->activity->internalDataPath);
+#endif
   AndroidDemoApp demoApp(app);
   app->userData = &demoApp;
   app->onAppCmd = handleCommand;

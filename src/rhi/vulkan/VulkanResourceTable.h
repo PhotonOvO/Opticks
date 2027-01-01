@@ -113,7 +113,7 @@ struct SamplerRecord
 
 struct QueryPoolRecord
 {
-  bool fragmentCounter{false};
+  VkQueryPipelineStatisticFlags statistics{};
   VkQueryPool nativePool{VK_NULL_HANDLE};
   uint32_t count{0};
   SubmissionTokenSet pendingUses{};
@@ -285,7 +285,7 @@ public:
   }
 
   // --- Query pools ---
-  QueryPoolHandle                  registerQueryPool(VkQueryPool nativePool, uint32_t count, bool fragmentCounter = false);
+  QueryPoolHandle                  registerQueryPool(VkQueryPool nativePool, uint32_t count, VkQueryPipelineStatisticFlags statistics = 0);
   [[nodiscard]] VkQueryPool        resolveQueryPool(QueryPoolHandle handle) const;
   [[nodiscard]] const QueryPoolRecord* tryGetQueryPool(QueryPoolHandle handle) const;
   QueryPoolRecord                  removeQueryPool(QueryPoolHandle handle);

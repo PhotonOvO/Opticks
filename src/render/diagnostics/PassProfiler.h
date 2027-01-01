@@ -46,6 +46,8 @@ namespace demo
 		{
 			float timestampPeriodNs{0.0f};
 			uint32_t queryCount{0};
+            uint32_t statisticsPeriod{};
+            uint32_t counterCount{};
 			std::vector<std::string> passNames;
 			std::vector<double> latestCpuPassDurationsMs;
 			std::vector<double> latestPassDurationsMs;
@@ -57,6 +59,7 @@ namespace demo
 		};
 
 		PassGpuProfileState m_state;
+        bool sampleWorkload(uint64_t frame) const;
 		void timestamp(const PassContext&, uint32_t passIndex, bool isBegin) const;
 	};
 }

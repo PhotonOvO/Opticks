@@ -161,8 +161,8 @@ namespace demo::rhi
 
 		// Reserved for tile-resident deferred (input attachment / local read).
 		virtual void readInputAttachment(uint32_t index) = 0;
-        virtual void beginFragmentInvocations(QueryPoolHandle, uint32_t) { throw std::logic_error("Fragment counting unsupported"); }
-        virtual void endFragmentInvocations() { throw std::logic_error("Fragment counting unsupported"); }
+        virtual void beginPipelineStatistics(QueryPoolHandle, uint32_t) { throw std::logic_error("Pipeline statistics unsupported"); }
+        virtual void endPipelineStatistics() { throw std::logic_error("Pipeline statistics unsupported"); }
         // Optional diagnostic boundary in a reset timestamp pool. The result
         // is an ordered marker, not necessarily the sum of all tile work.
         virtual void nextLocalPhase(QueryPoolHandle = {}, uint32_t = 0) { throw std::logic_error("Local phases unsupported"); }

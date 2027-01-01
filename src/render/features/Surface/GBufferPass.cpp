@@ -190,7 +190,10 @@ namespace demo
                 fresh->init(extent, view.grassColors, view.grassDepth, view.grassHdr);
                 slot = std::move(fresh);
             }
+            if (!context.workloadPool.isNull())
+                context.commandBuffer->beginPipelineStatistics(context.workloadPool, context.tileQueryBase + grassCompute);
             if (slot->record(*context.commandBuffer, *context.params)) grass = slot.get();
+            if (!context.workloadPool.isNull()) context.commandBuffer->endPipelineStatistics();
         }
 #endif
 #ifdef DEMO_HAS_TVB2
@@ -318,23 +321,29 @@ namespace demo
 					context.recordingStats->gbufferIndirectLimit = currentIndirectObjectCount;
 			}
 		};
-		const bool countFragments = next && !context.fragmentCounterPool.isNull();
+        const bool countFragments = next && !context.fragmentCounterPool.isNull();
+        const bool detailed = next && !context.workloadPool.isNull();
+        const auto measure = [&](rhi::RenderEncoder& enc, TileQuery index, auto record) {
+            if (detailed) enc.beginPipelineStatistics(context.workloadPool, context.tileQueryBase + index);
+            record();
+            if (detailed) enc.endPipelineStatistics();
+        };
         scope.phase([&](rhi::RenderEncoder& encoder) {
-            if (countFragments) encoder.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex);
-            drawPhase(encoder, false);
+            if (countFragments) encoder.beginPipelineStatistics(context.fragmentCounterPool, 2 * context.passIndex);
+            measure(encoder, opaqueMdi, [&] { drawPhase(encoder, false); });
         });
 		scope.phase([&](rhi::RenderEncoder& encoder) {
-            drawPhase(encoder, true);
+            measure(encoder, alphaMdi, [&] { drawPhase(encoder, true); });
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
-            if (grass) grass->resolve(encoder);
+            if (grass) measure(encoder, grassSurface, [&] { grass->resolve(encoder); });
 #endif
         });
 		if(next) scope.phase([&](rhi::RenderEncoder& enc){
-            if (countFragments) enc.endFragmentInvocations();
+            if (countFragments) enc.endPipelineStatistics();
             enc.nextLocalPhase(context.phaseTimingPool, context.phaseTimingBase + context.passIndex);
-            if (countFragments) enc.beginFragmentInvocations(context.fragmentCounterPool, 2 * context.passIndex + 1);
-            next->recordLocal(context, enc);
-            if (countFragments) enc.endFragmentInvocations();
+            if (countFragments) enc.beginPipelineStatistics(context.fragmentCounterPool, 2 * context.passIndex + 1);
+            measure(enc, localLighting, [&] { next->recordLocal(context, enc); });
+            if (countFragments) enc.endPipelineStatistics();
         });
         scope.end();
 		// All MRTs and reverse-Z depth were cleared even for an empty draw list.

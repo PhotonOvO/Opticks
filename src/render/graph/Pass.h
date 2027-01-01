@@ -35,6 +35,9 @@ namespace demo
 
 	// Passes borrow shared frame inputs for execute() only. Inject additional
 	// module views through the consuming pass's own bindings.
+    // Separate regions avoid nesting statistics queries across subpasses.
+    enum TileQuery : uint32_t { grassCompute, opaqueMdi, alphaMdi, grassSurface, localLighting, tileQueryCount };
+
 	struct PassContext
 	{
 		TransientAllocator* transientAllocator{nullptr};
@@ -47,6 +50,8 @@ namespace demo
 		uint32_t passIndex{0};
         rhi::QueryPoolHandle phaseTimingPool{};
         rhi::QueryPoolHandle fragmentCounterPool{};
+        rhi::QueryPoolHandle workloadPool{};
+        uint32_t tileQueryBase{};
         uint32_t phaseTimingBase{};
         bool repeatLocalLighting{};
 		// Optional rendering parameters shared across the frame.
@@ -295,6 +300,8 @@ namespace demo
 		};
 
 		virtual ~PassNode() = default;
+        // Split passes must own their statistics queries to avoid overlapping query scopes.
+        virtual bool recordsTileStatistics() const noexcept { return false; }
 		// Only opt in when handles, access, content and discard requirements are invariant.
 		[[nodiscard]] virtual bool staticDependencies() const noexcept { return false; }
 

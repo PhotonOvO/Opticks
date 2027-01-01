@@ -252,10 +252,10 @@ SamplerRecord VulkanResourceTable::removeSampler(SamplerHandle handle)
   return copy;
 }
 
-QueryPoolHandle VulkanResourceTable::registerQueryPool(VkQueryPool nativePool, uint32_t count, bool fragmentCounter)
+QueryPoolHandle VulkanResourceTable::registerQueryPool(VkQueryPool nativePool, uint32_t count, VkQueryPipelineStatisticFlags statistics)
 {
   ASSERT(nativePool != 0, "Query pool registry entries require a valid native pool");
-  return m_queryPools.emplace(QueryPoolRecord{.fragmentCounter = fragmentCounter, .nativePool = nativePool, .count = count});
+  return m_queryPools.emplace(QueryPoolRecord{.statistics = statistics, .nativePool = nativePool, .count = count});
 }
 
 VkQueryPool VulkanResourceTable::resolveQueryPool(QueryPoolHandle handle) const

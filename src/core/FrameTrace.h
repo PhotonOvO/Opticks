@@ -12,6 +12,8 @@ namespace frame_trace
 inline std::FILE* trace = nullptr;
 inline double lastGpuMs = 0;
 inline bool measureLightingReplay = false;
+// Zero keeps the original low-overhead fragment-only diagnostic.
+inline unsigned statisticsPeriod = 0;
 
 inline bool openTrace(const char* directory)
 {

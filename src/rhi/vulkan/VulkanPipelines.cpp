@@ -1,4 +1,5 @@
 #include "VulkanPipelines.h"
+#include "ExecutableCapture.h"
 #include "AndroidRenderPass.h"
 
 #include "VulkanPipelineConversions.h"
@@ -223,7 +224,7 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineCreateI
       ~TemporaryPass(){vkDestroyRenderPass(device,pass,nullptr);}
   } compatible{device,key.create(device)};
 #endif
-  const VkGraphicsPipelineCreateInfo pipelineInfo{
+  VkGraphicsPipelineCreateInfo pipelineInfo{
       .sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
 #ifndef __ANDROID__
       .pNext               = &renderingInfo,
@@ -248,7 +249,14 @@ VkPipeline createGraphicsPipeline(VkDevice device, const GraphicsPipelineCreateI
   };
 
   VkPipeline pipeline = VK_NULL_HANDLE;
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+  opticks_isa::Trace trace;
+  trace.attach(pipelineInfo,pipelineInfo.stageCount);
+#endif
   const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+  trace.finish(result,device,pipeline,pipelineInfo.pStages,desc.specializationVariant,pipelineInfo.subpass);
+#endif
   if (result != VK_SUCCESS) {
     LOGE("vkCreateGraphicsPipelines failed entry=%s result=%d",shaderStages.back().pName,int(result));
     throw std::runtime_error(std::string("vkCreateGraphicsPipelines failed for ") + shaderStages.back().pName +
@@ -298,7 +306,7 @@ VkPipeline createComputePipeline(VkDevice device, const ComputePipelineCreateInf
       .flags = createInfo.pipelineFlags,
   };
 
-  const VkComputePipelineCreateInfo pipelineInfo{
+  VkComputePipelineCreateInfo pipelineInfo{
       .sType  = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
 #ifdef __ANDROID__
       .flags  = static_cast<VkPipelineCreateFlags>(createInfo.pipelineFlags),
@@ -310,7 +318,14 @@ VkPipeline createComputePipeline(VkDevice device, const ComputePipelineCreateInf
   };
 
   VkPipeline pipeline = VK_NULL_HANDLE;
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+  opticks_isa::Trace trace;
+  trace.attach(pipelineInfo,1);
+#endif
   const VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
+#if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
+  trace.finish(result,device,pipeline,&pipelineInfo.stage,desc.specializationVariant,0);
+#endif
   if (result != VK_SUCCESS) {
     throw std::runtime_error(std::string("vkCreateComputePipelines failed for ") + desc.shaderStage.entryPoint.data() +
                              " VkResult=" + std::to_string(result));
