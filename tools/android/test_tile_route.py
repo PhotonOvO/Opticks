@@ -30,6 +30,48 @@ def sample(ordinal, switch=(0, 0), order=(2, 3, 4, 5)):
 
 
 class TileRouteTest(unittest.TestCase):
+    def test_top_level_gaps_exclude_nested_draws_and_command_edges(self):
+        # The GPU is switched out from .85 to 1.15 ms across two gaps.
+        self.trace.write_text(sample(0, (16320, 22080)) + sample(1))
+        rows, stats = analyze(self.trace, self.log, self.programs, 0, 2, gaps=True)
+        self.assertEqual(rows[0]["cmd_gap_count"], 2)
+        self.assertAlmostEqual(rows[0]["cmd_gap_ms"], .1)
+        self.assertAlmostEqual(rows[0]["cmd_gap_switch_ms"], .1)
+        self.assertAlmostEqual(rows[1]["cmd_gap_ms"], .2)
+        transitions = stats["command_gaps"]
+        self.assertEqual(len(transitions), 2)
+        self.assertAlmostEqual(transitions["grassBlades -> TileDeferred"]["net_ms_per_frame"], .075)
+        self.assertAlmostEqual(transitions["grassClear -> grassBlades"]["slow_net_ms_per_frame"], .1)
+
+    def test_gap_collection_rejects_incomplete_or_overlapping_windows(self):
+        for before, after in (("900000 +1:", "790000 +1:"), ("end_compute", "missing")):
+            self.trace.write_text(sample(0).replace(before, after, 1))
+            with self.assertRaises(ValueError):
+                analyze(self.trace, self.log, self.programs, 0, 1, gaps=True)
+
+    def test_gap_collection_tracks_blit_after_render_pass(self):
+        self.trace.write_text(sample(0).replace("6000000 +1:", "5100000 +1: start_blit_image\n"
+                                               "5200000 +1: end_blit_image\n6000000 +1:"))
+        rows, stats = analyze(self.trace, self.log, self.programs, 0, 1, gaps=True)
+        self.assertAlmostEqual(rows[0]["cmd_gap_ms"], .5)
+        self.assertIn("TileDeferred -> blit_image", stats["command_gaps"])
+
+    def test_invalid_warmup_does_not_shift_gap_frames(self):
+        self.trace.write_text(sample(0).replace("start_cmd_buffer", "missing") + sample(1))
+        rows, _ = analyze(self.trace, self.log, self.programs, 1, 1, gaps=True)
+        self.assertEqual(rows[0]["frame"], 2)
+
+    def test_repeated_transitions_accumulate_and_missing_frames_count_as_zero(self):
+        fill = "".join(f"{tick}000 +1: start_fill_buffer\n{tick+50}000 +1: end_fill_buffer\n"
+                       for tick in (100, 200, 300))
+        self.trace.write_text(sample(0).replace("600000 +1:", fill + "600000 +1:", 1) + sample(1))
+        rows, stats = analyze(self.trace, self.log, self.programs, 0, 2, gaps=True)
+        entry = stats["command_gaps"]["fill_buffer -> fill_buffer"]
+        self.assertEqual(entry["count"], 2)
+        self.assertAlmostEqual(entry["net_ms_per_frame"], .05)
+        self.assertEqual(entry["slow_net_ms_per_frame"], 0)
+        self.assertEqual(rows[0]["cmd_gap_count"], 5)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

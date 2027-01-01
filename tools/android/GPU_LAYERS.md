@@ -213,6 +213,18 @@ python tools/android/tile_route.py "$run/route-switch" --isa "$run/isa/raw/index
 
 `tile_boundary_ms` 是 TileDeferred 计时中未被草地清理开始至主通道结束覆盖的部分。`outside_ms` 是其余帧时间减去主窗口之外可确认的切出。两项都可能包含未识别的等待。用它们加上 13 个阶段的剩余时间以及 `switch_min_ms` 可还原整帧 GPU 时间。此诊断影响执行节奏，最终收益以关闭跟踪后的独立运行判断。
 
+### 检查命令之间的间隔
+
+已有带切出快照的完整 SYSMEM 路线时，可以使用同一次构建的 ISA 索引离线复算。
+
+```powershell
+python tools/android/tile_route.py $run --isa $isa/raw/index.tsv --frames 7200 --gaps
+```
+
+`--gaps` 统计同一命令缓冲内相邻顶层事件之间的间隔。渲染通道按一个事件计算，忽略内部 IB 和绘制的打印顺序，排除命令缓冲首尾未覆盖的时间。计算着色器由哈希识别，主通道用 TileDeferred 标识。其他渲染通道如有已知片元程序，以第一个可识别入口标注。不同通道可能共用入口。
+
+CSV 的 `cmd_gap_count` 记录间隔数，`cmd_gap_switch_ms` 为间隔与已知切出的交集，`cmd_gap_ms` 为扣除交集后的总时间。JSON 的 `command_gaps` 按相邻事件汇总，同一帧重复出现的间隔累加，未出现计零。慢帧由整帧 GPU 时间选取。以上间隔已包含在原时间线内，请勿重复累加。它们可能包含命令执行、同步或未记录的切出，无法直接测量硬件空闲率或推算移除屏障的收益。
+
 ## 离线复算
 
 ```powershell

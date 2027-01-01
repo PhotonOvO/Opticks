@@ -94,13 +94,99 @@ def segments(bounds, overlap, grass_first=False):
     return row
 
 
-def analyze(trace, log, executables, warmup, frames):
+class CommandGaps:
+    """Intervals between top-level trace events, not a hardware idle-time metric."""
+
+    def __init__(self, markers):
+        self.markers = markers
+        self.frames = []
+        self.spans = None
+        self.open_event = None
+
+    def observe(self, stamp, event, args):
+        scene = event == "start_render_pass" and "attachment_count=6," in args
+        if scene:
+            # Retain the ordinal even for an incomplete warmup command.
+            self.frames.append(self.spans)
+        if event == "start_cmd_buffer":
+            self.spans = []
+            self.open_event = None
+        elif self.spans is None:
+            return
+        elif event == "end_cmd_buffer":
+            if self.open_event:
+                self.spans.append(None)
+            self.spans = None
+        elif scene:
+            if self.open_event:
+                self.spans.append(None)
+            self.open_event = ("render_pass", "TileDeferred", stamp)
+        elif self.open_event and event == "end_" + self.open_event[0]:
+            _, label, start = self.open_event
+            self.spans.append((label, start, stamp))
+            self.open_event = None
+        elif self.open_event and self.open_event[0] == "render_pass":
+            # Nested IB events can be printed out of timestamp order.
+            if event == "start_draw" and self.open_event[1] == "render_pass":
+                fragment = self.markers.program(args, "fs")
+                if fragment:
+                    self.open_event = ("render_pass", "render_pass/" + fragment, self.open_event[2])
+        elif event.startswith("start_"):
+            if self.open_event:
+                self.spans.append(None)
+            kind = event[6:]
+            label = self.markers.program(args, "cs") if kind == "compute" else None
+            self.open_event = (kind, label or kind, stamp)
+        elif event.startswith("end_"):
+            self.spans.append(None)
+
+    def summarize(self, rows, commands, window, overlap):
+        """Accumulate all occurrences of each transition per selected frame."""
+        totals = {}
+        slow_count = sum(r["slow"] for r in rows)
+        for row, spans, (first, last) in zip(rows, self.frames[window], commands, strict=True):
+            if not spans or None in spans:
+                raise ValueError(f"Incomplete command events at frame {row['frame']}")
+            previous, end = None, first
+            net = switched = 0
+            for name, begin, stop in spans:
+                if not end <= begin <= stop <= last:
+                    raise ValueError(f"Unordered command events at frame {row['frame']}")
+                if previous:
+                    off = overlap(end, begin)
+                    gap = begin - end - off
+                    net += gap
+                    switched += off
+                    key = previous + " -> " + name
+                    entry = totals.setdefault(key, [0, 0, 0, 0])
+                    entry[0] += 1
+                    entry[1] += gap
+                    entry[2] += off
+                    if row["slow"]:
+                        entry[3] += gap
+                previous, end = name, stop
+            row.update(cmd_gap_ms=net / 1e6, cmd_gap_switch_ms=switched / 1e6,
+                       cmd_gap_count=len(spans) - 1)
+        return {label: dict(count=n, net_ms_per_frame=net / (1e6 * len(rows)),
+                            switch_ms_per_frame=off / (1e6 * len(rows)),
+                            slow_net_ms_per_frame=slow / (1e6 * slow_count))
+                for label, (n, net, off, slow) in sorted(totals.items())}
+
+
+def analyze(trace, log, executables, warmup, frames, *, gaps=False):
     if frames <= 0 or warmup < 0:
         raise ValueError("Invalid frame range")
     markers = TileMarkers(executables)
+    timeline = CommandGaps(markers) if gaps else None
+
+    def observe(stamp, event, args):
+        markers.observe(stamp, event, args)
+        if timeline:
+            timeline.observe(stamp, event, args)
+
     draws, commands = [], []
     passes, pairs, _ = extract(trace, draw_windows=draws, command_windows=commands,
-                               on_event=markers.observe)
+                               on_event=observe)
     window = slice(warmup, warmup + frames)
     errors = markers.clock_errors[window]
     if len(errors) != frames or any(e is None or e > 100_000 for e in errors):
@@ -147,9 +233,12 @@ def analyze(trace, log, executables, warmup, frames):
     def stats(group):
         return {k: gpu_layers.distribution(row[k] for row in group) for k in rows[0] if k.endswith("_ms")}
 
-    return rows, dict(clock_error_ns=clock, observed_pairs=len(pairs),
-                      grass_first_frames=sum(row["grass_first"] for row in rows),
-                      all_frames=stats(rows), slowest_5pct=stats(slow))
+    report = dict(clock_error_ns=clock, observed_pairs=len(pairs),
+                  grass_first_frames=sum(row["grass_first"] for row in rows))
+    if timeline:
+        report["command_gaps"] = timeline.summarize(rows, commands[window], window, overlap)
+    report.update(all_frames=stats(rows), slowest_5pct=stats(slow))
+    return rows, report
 
 
 def main():
@@ -158,6 +247,7 @@ def main():
     parser.add_argument("--isa", type=Path, required=True, help="Matching raw/index.tsv from an ISA run")
     parser.add_argument("--serial", help="Capture a fresh route into a new folder on this device")
     parser.add_argument("--frames", default=7200, type=int)
+    parser.add_argument("--gaps", action="store_true", help="Include gaps between top-level trace events")
     args = parser.parse_args()
     if not 1 <= args.frames <= 7200:
         parser.error("Expected 1 to 7200 frames")
@@ -169,7 +259,8 @@ def main():
         if folder.exists():
             parser.error("Capture requires a new destination")
         RouteCapture(args.serial).run(folder, "detail", -1, args.frames + 120, 10)
-    rows, report = analyze(folder / "trace.txt", folder / "frame.log", isa["executables"], 120, args.frames)
+    rows, report = analyze(folder / "trace.txt", folder / "frame.log", isa["executables"],
+                           120, args.frames, gaps=args.gaps)
     with (folder / "tile_frames.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
