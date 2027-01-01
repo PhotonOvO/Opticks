@@ -134,6 +134,7 @@ def trace_stats(path, executables, warmup, frames):
     modes, reasons, layouts, lrz = Counter(), Counter(), Counter(), Counter()
     lrz_draws, lrz_states, draw_orders = Counter(), Counter(), Counter()
     paths = defaultdict(lambda: defaultdict(list))
+    cb_reasons = defaultdict(Counter)
     completed = 0
     rows = []
 
@@ -168,6 +169,10 @@ def trace_stats(path, executables, warmup, frames):
         path_key = (mode, int(count) if count.isdecimal() else None,
                     info.get("forceRenderModeReason") or "auto")
         group = paths[path_key]
+        # Vertex/primitive queries can inhibit concurrent binning on Turnip.
+        # An empty reason by itself does not prove that binning overlapped.
+        cb_reason = start.get("cbDisableReason", "unreported") or "unspecified"
+        cb_reasons[path_key][cb_reason] += 1
         group["draw_events"].append(len(draws))
         group["binning_passes"].append(start.get("binning_ib", 0))
         group["tile_passes"].append(start.get("draw_ib_gmem", 0))
@@ -192,7 +197,8 @@ def trace_stats(path, executables, warmup, frames):
             if not event:
                 continue
             stamp, action, name, args = event.groups()
-            if name not in ("render_pass", "draw", "compute", "binning_ib", "draw_ib_gmem",
+            if name not in ("render_pass", "draw", "compute", "binning_ib", "concurrent_binning_ib",
+                            "concurrent_binning_barrier", "draw_ib_gmem",
                             "draw_ib_sysmem", "gmem_load", "gmem_store", "cmd_buffer"):
                 continue
             info = dict(re.findall(r"(\w+)=([^,\n]*)", args))
@@ -215,6 +221,11 @@ def trace_stats(path, executables, warmup, frames):
                 flush()
                 if completed >= warmup + frames:
                     break
+                continue
+            # Concurrent binning can precede start_render_pass. Retain it at
+            # command-buffer scope without assigning it to a particular pass.
+            if name in ("concurrent_binning_ib", "concurrent_binning_barrier"):
+                rows.append((name, ms, None, None))
                 continue
             if name == "compute":
                 digest = start.get("cs_sha1")
@@ -242,6 +253,7 @@ def trace_stats(path, executables, warmup, frames):
                 rows.append((name, ms, None, None))
     matched = {k: sorted(v) for k, v in matched.items()}
     render_paths = [dict(mode=mode, draw_count=count, reason=reason, frames=len(group["render_pass_ms"]),
+                         concurrent_binning_disable_reasons=dict(cb_reasons[mode, count, reason]),
                          **{k: distribution(values) for k, values in group.items()})
                     for (mode, count, reason), group in paths.items()]
     return dict(scene_samples=sum(modes.values()), missing=frames-sum(modes.values()),

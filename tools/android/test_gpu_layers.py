@@ -27,6 +27,27 @@ class LayersTests(unittest.TestCase):
         self.assertEqual((result["p50"], result["p95"], result["p99"]), (50.5, 95, 99))
         self.assertEqual(distribution([]), {"n": 0})
 
+    def test_trace_only_disables_queries_for_fixed_pose_and_route(self):
+        for scene, pose in ((["--pose", "111"], 111), (["--route-start", "102"], -1)):
+            dest = self.root / str(pose)
+            args = ["capture", "--serial", "test", "--out", str(dest), "--trace-only",
+                    "--frames", "180", *scene]
+            def fake_run(path, *_):
+                path.mkdir()
+                lines = [f"frame_id={i} gpu_span_ms=13" for i in range(1, 301)]
+                (path / "frame.log").write_text("\n".join(lines), encoding="utf-8")
+                trace = ("0 +0: start_cmd_buffer\n1 +1: start_render_pass attachment_count=6\n"
+                         "2 +1: end_render_pass tiledRender=false, drawCount=4\n3 +1: end_cmd_buffer\n")
+                (path / "trace.txt").write_text(trace * 300, encoding="utf-8")
+
+            with patch("sys.argv", args), patch.object(capture_gpu_layers, "Device") as device, patch("builtins.print"):
+                device.return_value.shell.return_value = "0"
+                device.return_value.run.side_effect = fake_run
+                capture_gpu_layers.main()
+                out = dest / "traceOnly"
+                device.return_value.run.assert_called_once_with(out, "detail", pose, 300, 0)
+                self.assertEqual(json.loads((out / "paths.json").read_text())["modes"], {"SYSMEM": 180})
+
     def test_route_is_a_single_timing_run(self):
         dest = self.root / "motion"
         def fake_run(path, *_):
@@ -103,9 +124,23 @@ workload_unavailable=3
         self.assertIn("OpaqueMDI", html)
         self.assertNotIn("99.000", html)
 
+    def test_concurrent_binning_can_be_logged_before_the_render_pass(self):
+        trace = self.file("cb", """0 +0: start_cmd_buffer
+1 +1: start_concurrent_binning_ib
+1000001 +1000000: end_concurrent_binning_ib
+1000002 +1: start_render_pass attachment_count=6
+2000002 +1000000: end_render_pass tiledRender=true, drawCount=5
+2000003 +1: end_cmd_buffer""")
+        report = trace_stats(trace, {}, 0, 1)
+        self.assertEqual(report["event_ms"]["concurrent_binning_ib"]["p50"], 1)
+        self.assertEqual(report["render_paths"][0]["binning_passes"]["p50"], 0)
+        self.assertEqual(report["render_paths"][0]["render_pass_ms"]["p50"], 1)
+
     def test_draw_replays_are_grouped_by_render_path(self):
-        def frame(tiled, draws, tiles):
+        def frame(tiled, draws, tiles, cb_reason=None):
             trace = ["0 +0: start_cmd_buffer", "1 +1: start_render_pass attachment_count=6"]
+            if cb_reason is not None:
+                trace[-1] += f", cbDisableReason={cb_reason}, width=1280"
             for i in range(tiles + 1):
                 event = "draw_ib_sysmem" if not tiled else ("binning_ib" if i == 0 else "draw_ib_gmem")
                 trace.append(f"2 +1: start_{event}")
@@ -115,8 +150,9 @@ workload_unavailable=3
             trace.append("7 +1: end_cmd_buffer")
             return "\n".join(trace) + "\n"
 
-        trace = self.file("mixed", frame(False, 2, 0) + frame(False, 4, 0)
-                          + frame(True, 5, 14) + frame(False, 5, 0) + frame(True, 5, 14))
+        trace = self.file("mixed", frame(False, 2, 0, "warmup") + frame(False, 4, 0)
+                          + frame(True, 5, 14, "vtx-stats query is running")
+                          + frame(False, 5, 0) + frame(True, 5, 14, ""))
         report = trace_stats(trace, {}, 1, 4)
         paths = {(p["mode"], p["draw_count"]): p for p in report["render_paths"]}
         self.assertEqual(set(paths), {("SYSMEM", 4), ("SYSMEM", 5), ("GMEM", 5)})
@@ -125,6 +161,9 @@ workload_unavailable=3
         self.assertEqual(tiled["draw_events"]["p50"], 75)
         self.assertEqual(tiled["binning_passes"]["p50"], 1)
         self.assertEqual(tiled["tile_passes"]["p50"], 14)
+        self.assertEqual(tiled["concurrent_binning_disable_reasons"],
+                         {"vtx-stats query is running": 1, "unspecified": 1})
+        self.assertEqual(paths["SYSMEM", 4]["concurrent_binning_disable_reasons"], {"unreported": 1})
         self.assertEqual(paths["SYSMEM", 5]["draw_events"]["p50"], 5)
         self.assertEqual(paths["SYSMEM", 4]["tile_passes"]["p50"], 0)
 

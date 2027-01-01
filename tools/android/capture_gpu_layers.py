@@ -166,6 +166,8 @@ def main():
                        help="Start moving playback here, including warmup. Requires route_clock support.")
     parser.add_argument("--workload", action="store_true",
                         help="Collect pipeline statistics instead of clean timing on a moving route")
+    parser.add_argument("--trace-only", action="store_true",
+                        help="Capture only Turnip draw traces without pipeline statistics (default 180 frames)")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--period", type=int, default=10)
     parser.add_argument("--kgsl", type=Path)
@@ -173,12 +175,14 @@ def main():
                         help="Extracted Android CLI directory. Adds a dedicated realtime counter run.")
     args = parser.parse_args()
     args.route = args.route or args.route_start is not None
+    if args.trace_only and (args.workload or args.sdpcli or args.kgsl):
+        parser.error("--trace-only requires an independent run without queries or counters")
     if args.workload and not args.route:
         parser.error("--workload requires --route or --route-start")
     if args.route and (args.sdpcli or args.kgsl):
         parser.error("Collect hardware counters separately from route timing")
     if args.frames is None:
-        args.frames = 7200 if args.route else 480
+        args.frames = 180 if args.trace_only else (7200 if args.route else 480)
     maximum = 7200 if args.route else 3600
     if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
         parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
@@ -188,6 +192,19 @@ def main():
     if d.shell("am get-current-user") != "0":
         parser.error("This test harness targets Android user 0")
     args.out.mkdir(parents=True)
+    if args.trace_only:
+        dest = args.out / "traceOnly"
+        pose = -1 if args.route else args.pose
+        d.run(dest, "detail", pose, args.frames + 120, 0)
+        l2, l4 = gpu_layers.frame_stats(dest / "frame.log", 120, args.frames)
+        paths = gpu_layers.trace_stats(dest / "trace.txt", {}, 120, args.frames)
+        report = dict(pose=pose, route_start=args.route_start, L2=l2, L4=l4, trace_only=True)
+        (dest / "data.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        (dest / "paths.json").write_text(json.dumps(paths, indent=2), encoding="utf-8")
+        if l2["enabled"] or l2["scopes"] or l2["read_errors"] or paths["missing"]:
+            raise RuntimeError("Unexpected pipeline statistics or incomplete Turnip trace")
+        print("Render paths", paths["modes"], "Exclude this run from timing.")
+        return
     if args.route:
         dest = args.out / "route"
         d.run(dest, "workload" if args.workload else "timing", -1, args.frames + 120, args.period)

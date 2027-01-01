@@ -84,6 +84,9 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/pose0 --p
 - 驱动追踪轮使用 `debug.mesa.gpu.traces=print`、`debug.mesa.tu.gpu.tracepoint=+draw` 及私有文件路径 `debug.mesa.gpu.tracefile`。按成对 GPU 时间戳求差，打印顺序可能与时间顺序不同。绘制事件包含顶点处理、光栅、片元等阶段。GMEM 下单次绘制可能按 tile 重复，需检查样本数。
 - `trace_stats` 的 `render_paths` 按主通道的渲染模式、驱动记录的绘制次数和选择原因分组。`draw_count` 表示驱动记录的绘制调用数，一次 MDI 内可有多个子绘制。`draw_events`、`binning_passes` 和 `tile_passes` 分别统计每帧的绘制事件、分箱和分块执行次数。`render_pass_ms` 已包含这些事件，不能把子区间再次相加。
 - 对照实验需要先确认两档是否走同一渲染路径。例如一次测试从 4 次绘制增加到 5 次时，Turnip 从 SYSMEM 切换到 GMEM，跟踪记录了 1 次分箱、14 次分块和 75 个绘制事件。即使提交的几何完全一致，管线统计也可能改变。按设备和驱动版本核对实际跟踪，避免假定固定阈值。
+- `concurrent_binning_disable_reasons` 按路径统计主通道起点的 `cbDisableReason`。`unreported` 表示跟踪不含这个字段，`unspecified` 表示字段为空。两者都不能证明发生了并行执行。部分 Turnip 版本会在顶点或图元查询期间关闭并发分箱。用同一 APK 分别采集带查询与不带查询的跟踪，再关闭两者测整帧。
+- 在支持并发分箱的驱动上，分箱事件可能早于主通道的起点。`event_ms.concurrent_binning_ib` 和 `event_ms.concurrent_binning_barrier` 统计同一命令缓冲中的事件，不归到某个具体通道。`binning_passes` 只统计主通道区间内的普通分箱。比较两种模式时单看 `render_pass_ms` 可能漏掉前移的开销。
+- `python tools/android/capture_gpu_layers.py --serial SERIAL --out D:/captures/rp111 --pose 111 --trace-only` 单独采集 180 帧驱动跟踪，关闭工作量查询，输出 `traceOnly/paths.json`。移动镜头可把 `--pose 111` 换成 `--route-start 102`。跟踪本身有额外开销，验收 P95 时使用独立计时轮。
 - 计时轮关闭完整统计和 u_trace，保留原有帧时间戳及低频诊断。排除前 120 帧。P95、P99 采用最近秩，跨缺失 ID 的呈现间隔不计。短测不能替代热稳定性长测。
 
 ## KGSL 权限探测
