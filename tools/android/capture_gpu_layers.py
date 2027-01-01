@@ -155,7 +155,9 @@ def main():
     counters = None
     if args.sdpcli:
         counters = args.out / "counters"
-        d.run(counters, "counters", args.pose, 180, args.period, args.sdpcli)
+        # Startup can lose the first viewport log during asset load. Wait for
+        # the next resolution report before validating the counter run.
+        d.run(counters, "counters", args.pose, 301, args.period, args.sdpcli)
     report = gpu_layers.analyze(args.out / "isa/raw/index.tsv", args.out / "detail/frame.log",
                                 args.out / "detail/trace.txt", args.out / "timing/frame.log",
                                 args.kgsl, 120, args.frames, counters)
