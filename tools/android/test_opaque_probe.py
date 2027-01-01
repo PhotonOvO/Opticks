@@ -33,6 +33,23 @@ class ProbeTest(unittest.TestCase):
         self.assertAlmostEqual(result["long_unmatched_ms"]["p50"], .2)
         self.assertAlmostEqual(result["after_ib_ms"]["p95"], .999)
 
+    def test_frame_switches_rank_by_whole_frame_not_pass_duration(self):
+        self.path.write_text(sample(2_000_000, 21120, 36480)
+                             + sample(4_001_000, draw=4_000_000, ib=4_000_300))
+        log = self.path.with_name("frame.log")
+        a = "frame_id=1 gpu_span_ms=6.2\npass_gpu 1 TileDeferred 3.0\n"
+        b = "frame_id=2 gpu_span_ms=8.0\npass_gpu 2 TileDeferred 2.0\n"
+        log.write_text(b + a)
+        stats = analyze_switches(self.path, 0, 2, frame_log=log)["frame_switches"]
+        self.assertEqual(stats["all_frames"]["with_switch"], 1)
+        self.assertEqual(stats["slowest_5pct"]["with_switch"], 0)
+        self.assertAlmostEqual(stats["rows"][0]["tail_ms"], .8)
+        for content, message in ((b, "Incomplete"), (a + a + b, "Duplicate"),
+                                 (a.replace("3.0", "0.2") + b, "disagree")):
+            log.write_text(content)
+            with self.assertRaisesRegex(ValueError, message):
+                analyze_switches(self.path, 0, 2, frame_log=log)
+
     def test_clipped_overlap_and_clock_reset(self):
         self.path.write_text(sample(2_000_000, 9600, 28800) +
                              sample(4_000_000, 66000, 64000, 3_000_000, 3_001_000))

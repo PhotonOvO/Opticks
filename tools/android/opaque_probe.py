@@ -82,7 +82,8 @@ class Probe(Device):
         elif kind == "switch":
             report["switch"] = analyze_switches(dest / "trace.txt", 120, frames,
                                                  dest / "frame.log" if mode in SWEEPS else None,
-                                                 SWEEPS.get(mode, GEOMETRY_MODES))
+                                                 SWEEPS.get(mode, GEOMETRY_MODES),
+                                                 frame_log=dest / "frame.log")
         (dest / "data.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
@@ -228,7 +229,44 @@ def paired_deltas(warmup, unmatched, modes, comparisons):
     return result
 
 
-def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES):
+def frame_switches(frame_log, warmup, intervals):
+    """Pair the measured draw window with the same run's GPU spans by frame ordinal."""
+    text = frame_log.read_text(encoding="utf8")
+    last = warmup + len(intervals)
+
+    def samples(pattern):
+        rows = {}
+        for key, value in re.findall(pattern, text):
+            fid = int(key)
+            if 1 <= fid <= last:
+                if fid in rows:
+                    raise ValueError(f"Duplicate GPU timing for frame {fid}")
+                rows[fid] = float(value)
+        if len(rows) != last:
+            raise ValueError("Incomplete frame sequence for switch correlation")
+        return rows
+
+    gpu = samples(r"frame_id=(\d+) gpu_span_ms=([\d.]+)")
+    tile = samples(r"pass_gpu\s+(\d+)\s+TileDeferred\s+([\d.]+)")
+    rows = []
+    for fid, (window, opaque, remaining, tail) in enumerate(intervals, warmup + 1):
+        # Allow only rounding at the frame logger's four-decimal precision.
+        if window > tile[fid] + .0001 or tile[fid] > gpu[fid] + .0001:
+            raise ValueError(f"Draw window and frame timers disagree at frame {fid}")
+        rows.append(dict(frame=fid, gpu_ms=gpu[fid], tile_ms=tile[fid], window_ms=window,
+                         opaque_ms=opaque, remaining_draws_ms=remaining, tail_ms=tail,
+                         switch_ms=opaque + remaining + tail))
+    slow = sorted(rows, key=lambda row: -row["gpu_ms"])[:(len(rows) + 19) // 20]
+
+    def summarize(group):
+        return dict(frames=len(group), with_switch=sum(row["switch_ms"] > 0 for row in group),
+                    switch_ms=gpu_layers.distribution(row["switch_ms"] for row in group),
+                    gpu_ms=gpu_layers.distribution(row["gpu_ms"] for row in group))
+
+    return dict(all_frames=summarize(rows), slowest_5pct=summarize(slow), rows=rows)
+
+
+def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES, *, frame_log=None):
     # Prefix and full-depth sweeps require matched live programs.
     shaders = [] if modes in (SWEEPS[25], SWEEPS[33]) else None
     passes, pairs, clocks = extract(path, shaders)
@@ -252,6 +290,7 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
 
     gaps, after_ib, overlaps, residuals = [], [], [], []
     opaque_gross, opaque_net = [], []
+    intervals = []
     opaque_hits = hits = long_count = short_hits = 0
     for start, stop, draw, ib, end in selected:
         if not start <= stop <= draw <= ib <= end:
@@ -261,6 +300,8 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
         opaque_gross.append((stop - start) / 1e6)
         opaque_net.append((stop - start - off) / 1e6)
         covered = overlap(draw, end)
+        if frame_log is not None:
+            intervals.append(((end - start) / 1e6, off / 1e6, overlap(stop, draw) / 1e6, covered / 1e6))
         gap = end - draw
         gaps.append(gap / 1e6)
         after_ib.append((end - ib) / 1e6)
@@ -282,6 +323,8 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
                   long_with_switch=hits, short_with_switch=short_hits,
                   long_overlap_ms=gpu_layers.distribution(overlaps),
                   long_unmatched_ms=gpu_layers.distribution(residuals))
+    if frame_log is not None:
+        result["frame_switches"] = frame_switches(frame_log, warmup, intervals)
     if geometry_log is not None:
         result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net, modes, shaders)
         if modes == SWEEPS[25]:

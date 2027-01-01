@@ -106,6 +106,8 @@ python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 
 
 ### 间接绘制与几何量对照
 
+`--kind switch` 的 `switch.frame_switches` 按同一次采集的帧号关联整帧 GPU 时间和时间戳区间。按整帧耗时降序取前 5%（向上取整），与全体比较。各帧的 `opaque_ms`、`remaining_draws_ms`、`tail_ms` 只统计已观测的上下文切出交集，范围依次为首个 Opaque 绘制、其后到最后一次光照绘制结束、以及 RenderPass 尾部。没有覆盖整帧，也不能把扣减后的数值当作无抢占时的实际 P95。用独立的计时轮验收。
+
 ```powershell
 python tools/android/opaque_probe.py --serial $serial --out $out/front-counts --pose 0 --frames 180 --kind workload --modes 33 --freeze-jitter
 python tools/android/opaque_probe.py --serial $serial --out $out/front-time --pose 0 --frames 900 --kind switch --modes 33 --freeze-jitter
