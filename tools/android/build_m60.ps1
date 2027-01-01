@@ -25,7 +25,8 @@ param(
   [ValidateSet("full","frustum","hiz","none","tile","tilehiz","tilehizlod","tilelod")] [string]$Profile="frustum",
   [ValidateSet("Bistro","Sponza")] [string]$SceneName="Bistro",
   [int]$Jobs=10,
-  [switch]$FoldConstantGloss
+  [switch]$FoldConstantGloss,
+  [switch]$AlphaUniformBase
 )
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot\..\..").Path
@@ -47,6 +48,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_DISABLE_FRUSTUM=$($Profile -eq 'none')",
   "-DMGIP_TILE_DEFERRED=$($Profile.StartsWith('tile'))",
   "-DMGIP_DRAW_UNIFORM_TEXTURES=$($DrawUniformTextures.IsPresent)",
+  "-DMGIP_ALPHA_UNIFORM_BASE=$($AlphaUniformBase.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",
   "-DMGIP_RASTER_LOD=$($Profile -in 'tilelod','tilehizlod')",
   "-DMGIP_DEPTH_PYRAMID=$($Profile -notin 'frustum','none','tile','tilelod')")

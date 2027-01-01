@@ -182,6 +182,10 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 在 Android tile 配置中，用 `build_m60.ps1 -DrawUniformTextures` 或 CMake 的 `-DMGIP_DRAW_UNIFORM_TEXTURES=ON` 测试。默认关闭。需要设备支持并启用 `shaderSampledImageArrayDynamicIndexing`。Vulkan 后端创建逻辑设备时沿用已查询的核心特性。
 
+要单独测试 Alpha MDI 的底色纹理，用 `build_m60.ps1 -AlphaUniformBase` 或 `-DMGIP_ALPHA_UNIFORM_BASE=ON`。该选项也默认关闭，使用相同的设备特性检查。同时开启时，全部纹理选项优先。仅开启底色选项时，特殊化常量 0 控制的 Alpha 测试分支对同一纹理槽使用统一寻址。Opaque、法线、金属粗糙度、AO 与自发光仍保留原来的非一致寻址。Alpha 阈值、纹理过滤、采样次数和深度写入保持不变。
+
+复核时，先用 `check_m60_spirv.py` 检查两个精度版本中该分支的纹理槽，再比较独立运行包的 Turnip ISA。只有 Alpha 的底色采样应改变寻址方式。不要用只写深度或跳过法线的诊断结果替代画质一致的整帧测试。
+
 每条间接绘制从 `BaseInstance` 读取一条材质记录。五种纹理的索引均来自这条记录，UV 仍按片元插值。Vulkan 将间接绘制中的每个子绘制分别划入[命令作用域](https://docs.vulkan.org/spec/latest/chapters/shaders.html#shaders-scope-command)。仅凭 flat 插值无法保证整条绘制的索引一致。若改用逐实例或逐图元材质，需要重新使用非一致索引。
 
 `check_m60_spirv.py` 分别验证混合精度和全精度模块中的 BaseInstance 读取及三个片元入口的纹理访问。实机对照时检查 Opaque 和 Alpha 的采样指令、管线统计、关闭采集的整帧 P95 和固定镜头截图。保留独立绘制入口的非一致索引。

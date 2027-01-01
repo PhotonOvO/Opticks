@@ -10,10 +10,11 @@ option(MGIP_FRAMEBUFFER_UV "Recover current motion UV from Vulkan fragment coord
 option(MGIP_WELD_OCCLUDERS "Reuse positions in static opaque Hi-Z depth indices" OFF)
 option(MGIP_PACK_GBUFFER_DRAWS "Prepack mobile GBuffer MDI material slots on draw updates" OFF)
 option(MGIP_DRAW_UNIFORM_TEXTURES "Use draw-uniform indexing for Android tile GBuffer MDI textures" OFF)
+option(MGIP_ALPHA_UNIFORM_BASE "Use draw-uniform indexing just for the Android tile MDI cutout base texture" OFF)
 option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile shadow maps" OFF)
 option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws after LOD selection" OFF)
 
-if(MGIP_DRAW_UNIFORM_TEXTURES)
+if(MGIP_DRAW_UNIFORM_TEXTURES OR MGIP_ALPHA_UNIFORM_BASE)
   if(NOT (ANDROID AND MGIP_TILE_DEFERRED))
     message(FATAL_ERROR "Draw-uniform MDI textures require Android tile deferred")
   endif()

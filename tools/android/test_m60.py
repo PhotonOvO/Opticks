@@ -29,6 +29,34 @@ class PrecisionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, message):
                 check_mdi_textures(change, uniform=True)
 
+    def test_alpha_base_only_keeps_other_texture_lookups_nonuniform(self):
+        asm = ("OpDecorate %base BuiltIn BaseInstance\n"
+               "OpDecorate %alpha SpecId 0\n"
+               "%vertexMdiMain = OpFunction %void None %type\n"
+               "%id = OpLoad %int %base\nOpFunctionEnd\n")
+        for name, slots in (("fragmentMain", ["legacy"]), ("fragmentOpaqueMain", ["opaque"])):
+            asm += f"%{name} = OpFunction %void None %type\n"
+            for slot in slots:
+                asm += f"%{slot} = OpAccessChain %type %inTexture %index\n"
+            asm += "OpFunctionEnd\n"
+        asm += ("%fragmentMdiMain = OpFunction %void None %type\n"
+                "OpBranchConditional %alpha %cutout %other\n"
+                "%other = OpLabel\n%fallback = OpAccessChain %type %inTexture %baseIndex\nOpBranch %join\n"
+                "%cutout = OpLabel\n%diffuse = OpAccessChain %type %inTexture %baseIndex\nOpBranch %join\n"
+                "%join = OpLabel\n%normal = OpAccessChain %type %inTexture %normalIndex\nOpFunctionEnd\n")
+        for slot in ("legacy", "opaque", "fallback", "normal"):
+            asm += f"OpDecorate %{slot} NonUniform\n"
+        check_mdi_textures(asm, uniform=False, alpha_base=True)
+        for change, entry in ((asm.replace("BaseInstance", "InstanceIndex"), "BaseInstance"),
+                              (asm.replace("%opaque NonUniform", "%other NonUniform"), "fragmentOpaqueMain"),
+                              (asm.replace("%normal NonUniform", "%other NonUniform"), "fragmentMdiMain"),
+                              (asm.replace("%cutout %other", "%other %cutout"), "fragmentMdiMain"),
+                              (asm.replace("%baseIndex", "%wrong", 1), "fragmentMdiMain"),
+                              (asm.replace("%normal NonUniform", "%diffuse NonUniform"), "fragmentMdiMain"),
+                              (asm + "OpDecorate %diffuse NonUniform\n", "fragmentMdiMain")):
+            with self.assertRaisesRegex(ValueError, entry):
+                check_mdi_textures(change, uniform=False, alpha_base=True)
+
     def test_index_ranges(self):
         base = ("%objects = OpTypeRuntimeArray %GPUCullObject_natural\n"
                 "OpDecorate %objects ArrayStride 96\n")

@@ -65,7 +65,26 @@ def check_gbuffer_draws(asm, *, packed):
             raise ValueError("GBufferDraw offsets do not match the packed upload")
 
 
-def check_mdi_textures(asm, *, uniform):
+def check_alpha_base(asm, body, nonuniform):
+    """Only the true arm of the alpha specialization may skip NonUniform."""
+    spec = re.search(r"OpDecorate (%\w+) SpecId 0\b", asm)
+    branch = spec and re.search(rf"OpBranchConditional {spec[1]}\s+(%\w+)\s+(%\w+)", body)
+    access = r"(%\w+)\s*=\s*OpAccessChain %\w+ %inTexture\s+(%\w+)"
+
+    def lookup(label):
+        block = re.search(rf"{label}\s*=\s*OpLabel\b(.*?)\bOpBranch\b", body, re.S)
+        reads = re.findall(access, block[1]) if block else []
+        return reads[0] if len(reads) == 1 else None
+
+    if branch:
+        cutout, fallback = lookup(branch[1]), lookup(branch[2])
+        dynamic = [p for p, _ in re.findall(access, body) if p not in nonuniform]
+        if cutout and fallback and cutout[1] == fallback[1] and dynamic == [cutout[0]]:
+            return
+    raise ValueError("Unexpected cutout texture indexing in fragmentMdiMain")
+
+
+def check_mdi_textures(asm, *, uniform, alpha_base=False):
     """Check the actual array pointers, not just module-wide NonUniform capability."""
     nonuniform = set(re.findall(r"OpDecorate (%\w+) NonUniform(?:EXT)?\b", asm))
 
@@ -75,12 +94,16 @@ def check_mdi_textures(asm, *, uniform):
             raise ValueError(f"Missing GBuffer entry {name}")
         return body[1]
 
-    if uniform:
+    if uniform or alpha_base:
         base = re.search(r"OpDecorate (%\w+) BuiltIn BaseInstance\b", asm)
         if not base or not re.search(rf"OpLoad %\w+ {base[1]}\b", entry("vertexMdiMain")):
             raise ValueError("Draw-uniform MDI textures require BaseInstance")
     for name in ("fragmentMain", "fragmentMdiMain", "fragmentOpaqueMain"):
-        pointers = re.findall(r"(%\w+)\s*=\s*OpAccessChain %\w+ %inTexture\b", entry(name))
+        body = entry(name)
+        if alpha_base and not uniform and name == "fragmentMdiMain":
+            check_alpha_base(asm, body, nonuniform)
+            continue
+        pointers = re.findall(r"(%\w+)\s*=\s*OpAccessChain %\w+ %inTexture\b", body)
         expected_nonuniform = not uniform or name == "fragmentMain"
         if not pointers or any((p in nonuniform) != expected_nonuniform for p in pointers):
             raise ValueError(f"Unexpected texture indexing in {name}")
@@ -104,6 +127,7 @@ def check(build, sdk, tile, hiz=False):
     framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
     packed_draws = bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
     uniform = bool(re.search(r"(?mi)^MGIP_DRAW_UNIFORM_TEXTURES:\w+=(?:on|true|1|yes|y)$", cache))
+    alpha_base = bool(re.search(r"(?mi)^MGIP_ALPHA_UNIFORM_BASE:\w+=(?:on|true|1|yes|y)$", cache))
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
@@ -168,7 +192,7 @@ def check(build, sdk, tile, hiz=False):
         if module == "shader.gbuffer":
             if tile:
                 check_gbuffer_draws(asm, packed=packed_draws)
-                check_mdi_textures(asm, uniform=uniform)
+                check_mdi_textures(asm, uniform=uniform, alpha_base=alpha_base)
                 check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv)
                 mapping = re.search(r'OpMemberName (%\w+) (\d+) "framebufferToUnjitteredUv"', asm)
                 if bool(mapping) != framebuffer_uv or (mapping and

@@ -484,8 +484,15 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     float alpha = draw.baseColorFactor.a;
     if(draw.baseColorTextureIndex >= 0)
     {
-        uint baseColorTextureIndex = MDI_TEXTURE_INDEX(uint(draw.baseColorTextureIndex));
-        float4 texColor = sampleBindlessTexture(baseColorTextureIndex, input.uv);
+        const uint slot = uint(draw.baseColorTextureIndex);
+        float4 texColor;
+#if defined(MGIP_ALPHA_UNIFORM_BASE) && defined(MGIP_TILE_DEFERRED) && !defined(DEMO_D3D12) && !defined(DEMO_METAL)
+        // The cutout test and color read use the same subdraw-wide material slot.
+        if (maskAlpha)
+            texColor = sampleBindlessTexture(slot, input.uv);
+        else
+#endif
+            texColor = sampleBindlessTexture(MDI_TEXTURE_INDEX(slot), input.uv);
         color *= SurfaceRGB(texColor.rgb);
         alpha *= texColor.a;
     }
