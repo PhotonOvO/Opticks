@@ -30,8 +30,10 @@ namespace demo
 #else
                 .cascadeCount = 4,
 #endif
-#if defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
-				.cascadeResolution = 2048,
+#if defined(MGIP_TRACK_SHADOW_CACHE)
+				.cascadeResolution = CSMShadowResources::paddedResolution,
+#elif defined(MGIP_RASTER_LOD) && defined(MGIP_TILE_DEPTH)
+				.cascadeResolution = CSMShadowResources::mobileResolution,
 #else
 				.cascadeResolution = 1024,
 #endif
@@ -156,13 +158,18 @@ namespace demo
 #else
             makeUnjitteredShadowFitCamera(camera);
 #endif
+		std::span<const glm::mat4> shadowCameraPath{};
+#ifdef MGIP_TRACK_SHADOW_CACHE
+		shadowCameraPath = params.shadowCameraPath;
+#endif
 		csmShadowResources.updateCascadeMatrices(shadowFitCamera,
 		                                           params.lightSettings.direction,
 		                                           params.lightSettings.shadowDistance,
 		                                           minimum,
 		                                           maximum,
 		                                           valid,
-		                                           params.lightSettings.normalBias, params.dynamicCasterBounds);
+		                                           params.lightSettings.normalBias, params.dynamicCasterBounds,
+		                                           shadowCameraPath);
 		publishShadowLightingSnapshot(renderer);
 	}
 }

@@ -405,6 +405,10 @@ namespace demo
 		const shaderio::CameraUniforms* cullingCameraUniforms{nullptr};
 		// True when the caller has already prepared the CSM matrices for this frame.
 		bool csmCascadeMatricesPrepared{false};
+#ifdef MGIP_TRACK_SHADOW_CACHE
+		// Immutable camera-to-world transforms for prerecorded playback, owned by the app.
+		std::span<const glm::mat4> shadowCameraPath{};
+#endif
 		DirectionalLightSettings lightSettings{};
 		std::span<const SceneLight> sceneLights{};
 		std::span<const SceneNode> sceneLightSceneNodes{};

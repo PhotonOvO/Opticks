@@ -426,6 +426,9 @@ public:
     params.sceneLightGltfNodes=m_sceneModel->nodes;
     params.lightSettings=m_lightSettings;
     params.lightSettings.shadowDistance=30;
+#ifdef MGIP_TRACK_SHADOW_CACHE
+    params.shadowCameraPath = m_shadowCameraPath;
+#endif
     params.debugOptions=m_debugOptions;
 #ifdef MGIP_NO_HIZ
     params.debugOptions.enableGPUOcclusionCulling=false;
@@ -563,6 +566,9 @@ private:
 
     AAsset* bistro = AAssetManager_open(assetManager, "Bistro/bistro.gltf", AASSET_MODE_STREAMING);
     m_bistro = bistro != nullptr;
+#ifdef MGIP_TRACK_SHADOW_CACHE
+    m_shadowCameraPath.clear();
+#endif
     if (bistro) AAsset_close(bistro);
 #ifdef MGIP_PLAYBACK_HEIGHT
     if (m_bistro)
@@ -574,6 +580,18 @@ private:
       if (!track || AAsset_getLength(track.get()) != static_cast<off_t>(bytes)
           || AAsset_read(track.get(), m_track.data(), bytes) != static_cast<int>(bytes))
         throw std::runtime_error("Invalid Bistro camera track");
+#ifdef MGIP_TRACK_SHADOW_CACHE
+      // Reuse playback's yaw/pitch convention. Only the poses are immutable,
+      // the renderer fits its actual projection, split and light direction.
+      m_shadowCameraPath.reserve(m_track.size());
+      auto camera = m_camera;
+      for (const auto& pose : m_track)
+      {
+        camera.setPosition(glm::vec3(pose[0], pose[1], pose[2]));
+        camera.setYawPitch(pose[3], pose[4]);
+        m_shadowCameraPath.push_back(glm::inverse(camera.getViewMatrix()));
+      }
+#endif
       LOGI("[FrameTrace] Bistro camera samples=%zu", m_track.size());
     }
 #endif
@@ -799,6 +817,9 @@ private:
 #ifdef MGIP_PLAYBACK_HEIGHT
   // Baked little-endian XYZ, yaw, pitch at 60 Hz. Indexed by time, never by frame count.
   std::vector<std::array<float, 5>> m_track;
+#ifdef MGIP_TRACK_SHADOW_CACHE
+  std::vector<glm::mat4> m_shadowCameraPath;
+#endif
 #endif
 #ifdef MGIP_GPU_SKINNING
   std::unique_ptr<demo::animation::AnimationPlayer> m_actor;

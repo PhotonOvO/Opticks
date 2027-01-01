@@ -1,4 +1,7 @@
 #include "CSMShadowResources.h"
+#ifdef MGIP_TRACK_SHADOW_CACHE
+#include "CSMTrackFit.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -166,6 +169,9 @@ namespace demo
 		struct FrustumSlice
 		{
 			std::array<glm::vec3, 8> corners{};
+#ifdef MGIP_TRACK_SHADOW_CACHE
+			std::array<glm::vec3, 8> viewCorners{};
+#endif
 			BoundingSphere boundingSphere{};
 		};
 
@@ -235,6 +241,9 @@ namespace demo
 			}
 
 			FrustumSlice result{};
+#ifdef MGIP_TRACK_SHADOW_CACHE
+			result.viewCorners = viewCorners;
+#endif
 			for (size_t cornerIndex = 0; cornerIndex < viewCorners.size(); ++cornerIndex)
 			{
 				result.corners[cornerIndex] = glm::vec3(
@@ -626,7 +635,8 @@ namespace demo
 	                                               const glm::vec3& casterBoundsMin,
 	                                               const glm::vec3& casterBoundsMax,
 	                                               bool casterBoundsValid,
-	                                               float requestedNormalBiasWorld, [[maybe_unused]] glm::vec4 dynamicBounds)
+	                                               float requestedNormalBiasWorld, [[maybe_unused]] glm::vec4 dynamicBounds,
+	                                               [[maybe_unused]] std::span<const glm::mat4> shadowCameraPath)
 	{
 		const float cameraFar = std::max(1.0f, extractCameraFarPlane(camera.projection, m_projectionConvention));
 		const float cameraNear = std::max(0.01f, extractCameraNearPlane(camera.projection, m_projectionConvention));
@@ -749,8 +759,13 @@ namespace demo
 				}
 			}
 #endif
-			const StableProjectionGrid projectionGrid =
-				makeStableProjectionGrid(diameter, m_cascadeResolution);
+			uint32_t referenceResolution = m_cascadeResolution;
+#ifdef MGIP_TRACK_SHADOW_CACHE
+			if (m_cascadeResolution == paddedResolution)
+				referenceResolution = mobileResolution;
+#endif
+			auto projectionGrid = makeStableProjectionGrid(diameter, referenceResolution);
+			projectionGrid.halfExtent = projectionGrid.texelSize * (0.5f * m_cascadeResolution);
 
 			// Snap the center to keep static shadows stable under sub-texel motion.
 			const glm::vec2 snappedCenterXY =
@@ -837,7 +852,21 @@ namespace demo
 					}
 					else
 					{
-						const auto shift = snapCenterToTexelGrid((low + high) * 0.5f, projectionGrid.texelSize);
+						auto shift = snapCenterToTexelGrid((low + high) * 0.5f, projectionGrid.texelSize);
+#ifdef MGIP_TRACK_SHADOW_CACHE
+						if (cascadeIndex == 0 && m_cascadeResolution == paddedResolution)
+						{
+							const auto center = fitShadowTrack(shadowCameraPath, frustumSlice.viewCorners,
+							                                   lightRotationView, inner, projectionGrid.texelSize);
+							if (center)
+							{
+								const glm::vec2 candidate = *center + glm::vec2(lightView[3]);
+								if (glm::all(glm::greaterThanEqual(candidate, low)) &&
+								    glm::all(glm::lessThanEqual(candidate, high)))
+									shift = candidate;
+							}
+						}
+#endif
 						if (glm::all(glm::greaterThanEqual(shift, low)) && glm::all(glm::lessThanEqual(shift, high)))
 						{
 							lightView[3].x -= shift.x;
@@ -918,7 +947,11 @@ namespace demo
 		// receiver cascade selection or the static shadow cache identity.
 		const uint32_t layer = m_cascadeCount;
 		const glm::vec3 anchor(dynamicBounds);
-		const float extent = std::max(dynamicBounds.w + 0.5f, 2.f);
+		float extent = std::max(dynamicBounds.w + 0.5f, 2.f);
+#ifdef MGIP_TRACK_SHADOW_CACHE
+		if (m_cascadeResolution == paddedResolution)
+			extent *= float(paddedResolution) / float(mobileResolution);
+#endif
 		const auto actorView = glm::lookAt(anchor - lightDirection * 12.f, anchor, lightUp);
 		const auto actorProjection = clipspace::makeOrthographicProjection(
 			-extent, extent, -extent, extent, 0.1f, 24.f, m_projectionConvention);

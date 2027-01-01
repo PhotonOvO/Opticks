@@ -11,6 +11,7 @@ param(
   [switch]$BistroML,
   [switch]$BistroDusk,
   [switch]$BistroGrass,
+  [switch]$TrackShadowCache,
   [ValidateSet("Performance","Balanced","Quality")] [string]$Quality="Quality",
   [string]$BakePython="python",
   [string]$OzzSource,
@@ -50,6 +51,13 @@ if ($BistroML -and $Profile -in 'tile','tilehiz','tilehizlod' -and !$PSBoundPara
   $Dance = $true
 }
 $opts+="-DMGIP_GPU_SKINNING=$($Dance.IsPresent)"
+if (!$PSBoundParameters.ContainsKey('TrackShadowCache')) {
+  $TrackShadowCache = $BistroML -and $BistroDusk -and $Height -eq 720 -and $Profile -eq 'tilehizlod'
+}
+if ($TrackShadowCache -and ($SceneName -ne 'Bistro' -or $Profile -ne 'tilehizlod')) {
+  throw "TrackShadowCache requires Bistro playback with tilehizlod"
+}
+$opts+="-DMGIP_TRACK_SHADOW_CACHE=$($TrackShadowCache.IsPresent)"
 if ($BistroML -and $SceneName -ne "Bistro") { throw "BistroML requires Bistro" }
 if ($BistroDusk -and (!$BistroML -or $Profile -notlike 'tile*')) { throw "BistroDusk requires BistroML and a Tile profile" }
 if ($BistroML -and $BistroDusk -and $Profile -eq 'tilehizlod' -and !$PSBoundParameters.ContainsKey('BistroGrass')) {

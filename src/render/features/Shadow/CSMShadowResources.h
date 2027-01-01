@@ -10,6 +10,7 @@
 #include <exception>
 #include <array>
 #include <cassert>
+#include <span>
 #include <glm/glm.hpp>
 
 namespace demo
@@ -17,6 +18,11 @@ namespace demo
 	class CSMShadowResources
 	{
 	public:
+		static constexpr uint32_t mobileResolution = 2048u;
+#ifdef MGIP_TRACK_SHADOW_CACHE
+		// Add 256 texels on each edge. Keep the original projection's texel density.
+		static constexpr uint32_t paddedResolution = mobileResolution + 512u;
+#endif
 		struct CascadeData
 		{
 			float splitNear{0.0f};
@@ -95,7 +101,8 @@ namespace demo
 		                           const glm::vec3& casterBoundsMin,
 		                           const glm::vec3& casterBoundsMax,
 		                           bool casterBoundsValid,
-		                           float normalBiasWorld = 0.0f, glm::vec4 dynamicBounds = {});
+		                           float normalBiasWorld = 0.0f, glm::vec4 dynamicBounds = {},
+		                           std::span<const glm::mat4> shadowCameraPath = {});
 
 		// Texture2DArray image access (all cascades). The sampling array view + per-cascade
 		// render-target views are owned by the RHI texture-view registry, not here.
