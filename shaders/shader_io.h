@@ -196,6 +196,9 @@ struct CameraUniforms
   vec3 cameraPosition;
   float shadowConstantBias;
   vec4 shadowDirectionAndSlopeBias; // Main tile view only: xy hold current and previous grass range.
+#if defined(MGIP_TILE_DEFERRED) && defined(MGIP_FRAMEBUFFER_UV)
+  vec4 framebufferToUnjitteredUv; // xy = inverse render extent, zw = UV offset undoing jitter.
+#endif
 };
 
 STATIC_CONST int LBindSkinning = 5;

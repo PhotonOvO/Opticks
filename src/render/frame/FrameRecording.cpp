@@ -536,6 +536,16 @@ namespace demo
 					.view;
 				m_reconstructionFeature.history.frame.temporalCameraUniforms.inverseViewProjection = glm::inverse(m_reconstructionFeature.history.frame.temporalCameraUniforms.viewProjection);
 			}
+#ifdef MGIP_FRAMEBUFFER_UV
+			// The perspective offset multiplies view Z, with clip W = -Z.
+			// Orthographic jitter adds a translation instead, so undo it with the opposite sign.
+			static_assert(offsetof(shaderio::CameraUniforms, framebufferToUnjitteredUv) == 800);
+			auto& temporalCamera = m_reconstructionFeature.history.frame.temporalCameraUniforms;
+			const float unjitterSign = clipspace::isOrthographicProjection(temporalCamera.projection) ? -1.0f : 1.0f;
+			temporalCamera.framebufferToUnjitteredUv = glm::vec4(
+				1.0f / std::max(1u, temporalExtent.width), 1.0f / std::max(1u, temporalExtent.height),
+				unjitterSign * m_reconstructionFeature.history.frame.currentTAAJitterUv);
+#endif
 			gpuParams.cameraUniforms = &m_reconstructionFeature.history.frame.temporalCameraUniforms;
 
 			// MetalFX frame generation: interpolate an extra frame between rendered

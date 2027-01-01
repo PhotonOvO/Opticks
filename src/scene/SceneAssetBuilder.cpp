@@ -507,6 +507,16 @@ void SceneAssetBuilder::buildMeshLodChains(SceneAsset& asset, const GltfModel& m
           payload.indexData.insert(payload.indexData.end(), src+i, src+i+3);
       }
       payload.occluderIndexCount = static_cast<uint32_t>(payload.indexData.size() - offset);
+#ifdef MGIP_WELD_OCCLUDERS
+      // Only static opaque depth consumes this suffix. Vertices split by
+      // UVs or normals can share the same bit-identical position here.
+      if (payload.occluderIndexCount != 0) {
+        auto* depth = payload.indexData.data() + offset;
+        meshopt_generateShadowIndexBuffer(depth, depth, payload.occluderIndexCount,
+                                          base, mesh.vertexCount, 3 * sizeof(float), kInterleavedVertexStride);
+        meshopt_optimizeVertexCache(depth, depth, payload.occluderIndexCount, mesh.vertexCount);
+      }
+#endif
     }
 #endif
     sourceIndexCount += mesh.indexCount;

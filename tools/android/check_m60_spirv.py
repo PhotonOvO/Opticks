@@ -27,7 +27,7 @@ def check_precision(variant, asm, *, mixed):
         raise ValueError(f"{variant}: unexpected storage or integer capability {sorted(forbidden)}")
 
 
-def check_tile_varyings(asm, *, mixed=False):
+def check_tile_varyings(asm, *, mixed=False, framebuffer_uv=False):
     """Budget the MDI user outputs in 32-bit components, excluding SV_Position."""
     outputs = re.findall(r"(%entryPointParam_vertexMdiMain_\w+)\s*=\s*OpVariable %(\w+) Output\b", asm)
     flat = set(re.findall(r"OpDecorate (%\w+) Flat\b", asm))
@@ -43,7 +43,8 @@ def check_tile_varyings(asm, *, mixed=False):
         if name in flat:
             material += components
     flat_budget = 8 if mixed else 10
-    total_budget = 14 + flat_budget  # UV, normal, tangent, handedness and motion
+    # UV, normal, tangent, handedness, previous clip XYW, optional current clip XY.
+    total_budget = (12 if framebuffer_uv else 14) + flat_budget
     if total > total_budget or material > flat_budget:
         raise ValueError(f"Tile MDI varying budget exceeded: {total}/{total_budget} components, "
                          f"{material}/{flat_budget} flat")
@@ -52,6 +53,7 @@ def check_tile_varyings(asm, *, mixed=False):
 def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
     cache = (build / "CMakeCache.txt").read_text()
+    framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -114,7 +116,11 @@ def check(build, sdk, tile, hiz=False):
             raise ValueError(f"{module}: local input leaked into standalone module")
         if module == "shader.gbuffer":
             if tile:
-                check_tile_varyings(asm, mixed=mixed)
+                check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv)
+                mapping = re.search(r'OpMemberName (%\w+) (\d+) "framebufferToUnjitteredUv"', asm)
+                if bool(mapping) != framebuffer_uv or (mapping and
+                        f"OpMemberDecorate {mapping[1]} {mapping[2]} Offset 800" not in asm):
+                    raise ValueError("Tile motion-vector mapping does not match CameraUniforms")
                 early = re.findall(r"OpExecutionMode %(\w+) EarlyFragmentTests", asm)
                 if early != ["fragmentOpaqueMain"]:
                     raise ValueError(f"Expected early depth only on opaque geometry: {early}")

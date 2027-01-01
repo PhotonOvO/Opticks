@@ -807,6 +807,11 @@ using namespace frame_detail;
 			cameraData.unjitteredInverseViewProjection = cameraData.inverseViewProjection;
 			cameraData.prevUnjitteredViewProjection = cameraData.viewProjection;
 			cameraData.prevJitteredViewProjection = cameraData.viewProjection;
+#ifdef MGIP_FRAMEBUFFER_UV
+			const auto extent = m_peerTargets.getSceneExtent();
+			cameraData.framebufferToUnjitteredUv = glm::vec4(
+				1.0f / std::max(1u, extent.width), 1.0f / std::max(1u, extent.height), 0.0f, 0.0f);
+#endif
 		}
 		// Derived here so every pass sees the inverse of the previous frame's *rendered* (jittered)
 		// projection: `temporalPrevDepth` was rendered with `prevJitteredViewProjection`, so using

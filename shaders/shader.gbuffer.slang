@@ -151,7 +151,9 @@ struct VertexOutputMdi
     nointerpolation float4 surface : TEXCOORD8;
     nointerpolation uint extraDraw : TEXCOORD9;
     float3 previousClip : TEXCOORD5;
+#ifndef MGIP_FRAMEBUFFER_UV
     float2 currentClip : TEXCOORD6;
+#endif
 #else
     nointerpolation uint drawIndex : TEXCOORD4;
 #endif
@@ -215,7 +217,9 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
         previousWorld.y -= height * smoothstep(range.y * .5, range.y, prevD);
     }
     output.previousClip = mul(camera.prevUnjitteredViewProjection, previousWorld).xyw;
+#ifndef MGIP_FRAMEBUFFER_UV
     output.currentClip = mul(camera.unjitteredViewProjection, worldPos).xy;
+#endif
 #endif
     output.position = mul(camera.viewProjection, worldPos);
     output.uv = input.texCoord;
@@ -566,9 +570,16 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, float(ao));
     output.gbuffer2 = float4(emissive, 0.0);
 #ifdef MGIP_TILE_DEFERRED
+#ifdef MGIP_FRAMEBUFFER_UV
+    // The Vulkan tile viewport covers the render target at (0,0). The
+    // fragment position already includes the pixel-center offset.
+    float2 currentUv = input.position.xy * camera.framebufferToUnjitteredUv.xy
+                     + camera.framebufferToUnjitteredUv.zw;
+#else
     // Perspective-correct interpolation, then divide. SV_Position.w is
     // reciprocal clip W. Projection jitter never contributes to motion.
     float2 currentUv = demoNdcToFramebufferUv(input.currentClip * input.position.w);
+#endif
     float2 previousUv = demoNdcToFramebufferUv(input.previousClip.xy / max(1e-5, input.previousClip.z));
     output.velocity = input.previousClip.z > 1e-5 ? clamp(currentUv - previousUv, -2.0, 2.0) : float2(2.0);
 #endif

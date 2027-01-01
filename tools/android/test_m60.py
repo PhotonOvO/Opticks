@@ -39,6 +39,11 @@ class GBufferTests(unittest.TestCase):
         check_tile_varyings(material + surface + "%gl_Position = OpVariable %_ptr_Output_v4float Output\n")
         packed = material.replace("_ptr_Output_v4float", "_ptr_Output_v2uint", 1)
         check_tile_varyings(packed + surface, mixed=True)
+        compact = surface.replace(varying("smooth5", "v2float"), "")
+        check_tile_varyings(material + compact, framebuffer_uv=True)
+        check_tile_varyings(packed + compact, mixed=True, framebuffer_uv=True)
+        with self.assertRaisesRegex(ValueError, "22/20"):
+            check_tile_varyings(packed + surface, mixed=True, framebuffer_uv=True)
         with self.assertRaisesRegex(ValueError, "24/22"):
             check_tile_varyings(material + surface, mixed=True)
         with self.assertRaisesRegex(ValueError, "25/24"):

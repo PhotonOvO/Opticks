@@ -106,6 +106,15 @@ python tools/android/opaque_probe.py --serial $serial --out $out/sweep --pose 0 
 
 ### 间接绘制与几何量对照
 
+Android Tile Deferred 构建提供两个独立的实验开关，均默认关闭。先测默认包，再分别只开一个，最后测组合。切换后重新配置、构建并运行 `check_m60_spirv.py`。正式计时保持 `MGIP_OPAQUE_PROBE=OFF`。
+
+| CMake 参数 | 工作范围 | 核对项 |
+|---|---|---|
+| `-DMGIP_FRAMEBUFFER_UV=ON` | 当前帧 UV 从像素中心和投影抖动恢复，保留上一帧裁剪坐标 | 混合精度顶点输出最多 20 个分量，检查运动、抖动和镂空边缘 |
+| `-DMGIP_WELD_OCCLUDERS=ON` | 静态不透明 Hi-Z 遮挡索引按位置去重并重排缓存，需启用深度金字塔与光栅 LOD | 预通道图元数不变，核对 VS 调用及主绘制可见性 |
+
+固定镜头与移动路线的整帧 P95 分开报告。设置每个选项为 `OFF` 可以恢复原路径。
+
 `--kind switch` 的 `switch.frame_switches` 按同一次采集的帧号关联整帧 GPU 时间和时间戳区间。按整帧耗时降序取前 5%（向上取整），与全体比较。各帧的 `opaque_ms`、`remaining_draws_ms`、`tail_ms` 只统计已观测的上下文切出交集，范围依次为首个 Opaque 绘制、其后到最后一次光照绘制结束、以及 RenderPass 尾部。没有覆盖整帧，也不能把扣减后的数值当作无抢占时的实际 P95。用独立的计时轮验收。
 
 ```powershell
