@@ -69,6 +69,11 @@ typealias GBufferDraw = DrawUniformsStorage;
 #endif
 [[vk::binding(LBindDrawModelMdi, LSetDraw)]]
 StructuredBuffer<GBufferDraw> drawData;
+#ifdef MGIP_OPAQUE_INSTANCING
+[[vk::binding(LBindOpaqueInstances, LSetDraw)]]
+StructuredBuffer<GPUCullIndirectCommand> instanceMap;
+[[vk::constant_id(21)]] const uint groupedOpaque = 0;
+#endif
 
 #ifdef DEMO_D3D12
 [[vk::push_constant]]
@@ -174,6 +179,12 @@ const uint geometryProbe = 0;
 VertexOutputMdi vertexMdiMain(VertexInput input)
 {
     const uint drawIndex = mdiDrawIndex.drawIndex;
+#elif defined(MGIP_OPAQUE_INSTANCING)
+VertexOutputMdi vertexMdiMain(VertexInput input, uint packed : SV_StartInstanceLocation,
+                             uint logical : SV_InstanceID)
+{
+    const bool grouped = groupedOpaque != 0u && (packed & 0x40000000u) != 0u;
+    const uint drawIndex = grouped ? packed & 0x7fffu : packed;
 #else
 VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INSTANCE_SEMANTIC)
 {
@@ -203,7 +214,19 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 #ifdef MGIP_GPU_SKINNING
     skinVertex(input.position, input.normal, input.tangent);
 #endif
+#ifdef MGIP_OPAQUE_INSTANCING
+    // The entire subdraw uses one material, including extraDraw. Only transforms vary.
+    GBufferDraw mdiDraw = drawData[drawIndex];
+    if (grouped && logical != 0u)
+    {
+        const uint mapping = (packed >> 15u) & 0x7fffu;
+        const uint object = instanceMap[mapping + logical].firstInstance;
+        mdiDraw.modelMatrix = drawData[object].modelMatrix;
+        mdiDraw.prevModelMatrix = drawData[object].prevModelMatrix;
+    }
+#else
     const GBufferDraw mdiDraw = drawData[drawIndex];
+#endif
     VertexOutputMdi output;
 
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));

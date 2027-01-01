@@ -124,6 +124,11 @@ using namespace frame_detail;
 		shadowMdiDrawLayoutEntries.push_back(makeArgumentBinding(
 			shaderio::LBindDrawModelMdi, rhi::BindlessResourceType::storageBuffer, 1,
 			rhi::ResourceVisibility::vertex | rhi::ResourceVisibility::fragment));
+#ifdef MGIP_OPAQUE_INSTANCING
+		shadowMdiDrawLayoutEntries.push_back(makeArgumentBinding(
+			shaderio::LBindOpaqueInstances, rhi::BindlessResourceType::storageBuffer, 1,
+			rhi::ResourceVisibility::vertex));
+#endif
 		const rhi::ArgumentLayoutHandle mdiDrawLayout = m_frames.m_rasterBindings.layout(m_runtime.device(),
 			shadowMdiDrawLayoutEntries, "mdi-draw");
 		const auto makeMdiTable = [&](const char* name, rhi::BufferHandle dummyBuffer)

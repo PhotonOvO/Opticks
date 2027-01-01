@@ -120,7 +120,11 @@ namespace demo
 				// consume them directly as command input; transparent draws may first read
 				// them from the visibility-patch compute shader.
 				cmdBuffer->barrier(rhi::StageFlags::compute,
+#ifdef MGIP_OPAQUE_INSTANCING
+				                   rhi::StageFlags::compute | rhi::StageFlags::commandInput | rhi::StageFlags::vertexShader,
+#else
 				                   rhi::StageFlags::compute | rhi::StageFlags::commandInput,
+#endif
 				                   rhi::HazardFlags::drawArguments | rhi::HazardFlags::bufferWrites);
 
 				// Snapshot the culling outputs for CPU readback. The compute writes above are made

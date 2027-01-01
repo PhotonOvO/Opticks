@@ -1,4 +1,5 @@
 #include "../../src/render/gpu_scene/RasterVertexOrder.h"
+#include "../../src/render/gpu_scene/OpaqueGroups.h"
 
 #include <array>
 #include <cstdio>
@@ -63,5 +64,20 @@ int main()
     const uint32_t bad[] = {6, 1, 2};
     if (order.build(src, 6, base, bad, 3) || order.build(src, 6, base, derived, 12) ||
         order.build(src, 6, base, derived, 0)) return 6;
+
+    OpaqueGroups groups;
+    auto alternate = src;
+    alternate[17] ^= 1;
+    const uint32_t differentLod[] = {4, 2, 1, 0, 2, 1, 3, 2, 1};
+    const uint32_t differentOrder[] = {0, 2, 1, 3, 4, 1};
+    const auto group = groups.find(7, src, std::as_bytes(std::span(base)), derived);
+    const auto duplicate = src;
+    if (!group || groups.find(7, duplicate, std::as_bytes(std::span(base)), derived) != group ||
+        groups.find(8, src, std::as_bytes(std::span(base)), derived) == group ||
+        groups.find(7, alternate, std::as_bytes(std::span(base)), derived) == group ||
+        groups.find(7, src, std::as_bytes(std::span(differentOrder)), derived) == group ||
+        groups.find(7, src, std::as_bytes(std::span(base)), differentLod) == group ||
+        groups.find(7, {}, std::as_bytes(std::span(base)), derived) != 0 ||
+        groups.find(7, src, {}, derived) != 0) return 7;
     return 0;
 }

@@ -598,7 +598,17 @@ namespace demo
             outPipelines.gbufferOpaqueMDI = makeProbe(sweep ? 0 : probe);
 #else
             gbufferMdiGraphicsDesc.specializationVariant = 15;
+#ifdef MGIP_OPAQUE_INSTANCING
+            const auto originalVertex = gbufferMdiShaderStages[0];
+            const uint32_t enable = 1;
+            const rhi::SpecializationConstant grouped(21, 0, sizeof(enable), rhi::SpecializationConstantType::unsignedInteger);
+            gbufferMdiShaderStages[0].specializationConstants = std::span{&grouped, 1};
+            gbufferMdiShaderStages[0].specializationData = rhi::SpecializationData{std::as_bytes(std::span{&enable, 1})};
+#endif
             outPipelines.gbufferOpaqueMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
+#ifdef MGIP_OPAQUE_INSTANCING
+            gbufferMdiShaderStages[0] = originalVertex;
+#endif
 #endif
 			gbufferMdiShaderStages[1].entryPoint = "fragmentMdiMain";
             gbufferMdiShaderStages[1].specializationData = specDataTrue;

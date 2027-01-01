@@ -834,6 +834,120 @@ groupshared uint binCounts[kOpaqueBins];
 groupshared uint binOffsets[kOpaqueBins];
 groupshared uint opaqueKeys[kOpaqueCapacity];
 
+#ifdef MGIP_OPAQUE_INSTANCING
+// The complete workgroup, including the distance bins, uses 30,980 bytes.
+static const uint kGroupSlots = 1792u;
+groupshared uint groupHeads[kGroupSlots];
+groupshared uint groupCounts[kGroupSlots];
+groupshared uint groupSlots[kOpaqueCapacity];
+groupshared uint mapSize;
+
+uint opaqueSlot(uint key)
+{
+    return binOffsets[(key >> 11u) & (kOpaqueBins - 1u)] + (key & (kOpaqueCapacity - 1u));
+}
+
+void groupOpaque(uint lane, uint count, uint base)
+{
+    if (lane == 0u) mapSize = 0u;
+    for (uint h = lane; h < kGroupSlots; h += kOrderThreads)
+    {
+        groupHeads[h] = 0xffffffffu;
+        groupCounts[h] = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // The nearest distance bin owns the draw. Keep each source command intact
+    // until its final slot is known, including the original index/vertex bases.
+    for (uint i = lane; i < count; i += kOrderThreads)
+    {
+        const uint key = opaqueKeys[i];
+        const uint id = key >> 16u;
+        const uint tag = gpuCullObjects[id].lodLevels[2]._padding;
+        if (tag == 0u)
+        {
+            groupSlots[i] = kGroupSlots;
+            continue;
+        }
+        const uint offset = indirectCommands[id].firstIndex - gpuCullObjects[id].firstIndex;
+        const uint slot = (tag + offset * 173u) % kGroupSlots;
+        groupSlots[i] = slot;
+        InterlockedMin(groupHeads[slot], (key & 0xf800u) | i);
+        InterlockedAdd(groupCounts[slot], 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // Reserve at most one mapping entry per visible object, even on a collision.
+    for (uint h = lane; h < kGroupSlots; h += kOrderThreads)
+    {
+        const uint capacity = groupCounts[h];
+        groupHeads[h] &= kOpaqueCapacity - 1u;
+        if (capacity > 1u)
+        {
+            uint start;
+            InterlockedAdd(mapSize, capacity, start);
+            groupHeads[h] |= (5u * base + start) << 16u;
+            groupCounts[h] = 1u;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint i = lane; i < count; i += kOrderThreads)
+    {
+        const uint key = opaqueKeys[i];
+        const uint id = key >> 16u;
+        const uint h = groupSlots[i];
+        if (h == kGroupSlots)
+        {
+            indirectCommands[base + opaqueSlot(key)] = indirectCommands[id];
+            continue;
+        }
+        const uint head = groupHeads[h];
+        const uint mapping = head >> 16u;
+        const uint leader = head & 65535u;
+        if (mapping != 0u && leader == i) continue;
+        GPUCullIndirectCommand draw = indirectCommands[id];
+        if (mapping != 0u)
+        {
+            const uint other = opaqueKeys[leader] >> 16u;
+            const GPUCullIndirectCommand first = indirectCommands[other];
+            // Tags certify the complete source buffers and material. Two
+            // instances may still select different slices of the LOD chain.
+            if (gpuCullObjects[id].lodLevels[2]._padding == gpuCullObjects[other].lodLevels[2]._padding &&
+                draw.firstIndex - gpuCullObjects[id].firstIndex == first.firstIndex - gpuCullObjects[other].firstIndex &&
+                draw.indexCount == first.indexCount && draw.indexCount != 0u &&
+                draw.instanceCount == 1u && first.instanceCount == 1u)
+            {
+                uint rank;
+                InterlockedAdd(groupCounts[h], 1u, rank);
+                indirectCommands[mapping + rank].firstInstance = id;
+                draw.indexCount = 0u;
+            }
+        }
+        indirectCommands[base + opaqueSlot(key)] = draw;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint i = lane; i < count; i += kOrderThreads)
+    {
+        const uint h = groupSlots[i];
+        if (h == kGroupSlots) continue;
+        const uint head = groupHeads[h];
+        if ((head & 65535u) != i || (head >> 16u) == 0u) continue;
+        const uint key = opaqueKeys[i];
+        GPUCullIndirectCommand draw = indirectCommands[key >> 16u];
+        if (groupCounts[h] > 1u)
+        {
+            // Bit 30 marks a group. The lower 15 bits identify the first
+            // object, and bits 15..29 address the secondary instance list.
+            draw.firstInstance |= 0x40000000u | ((head >> 16u) << 15u);
+            draw.instanceCount = groupCounts[h];
+        }
+        indirectCommands[base + opaqueSlot(key)] = draw;
+    }
+}
+#endif
+
 [numthreads(kOrderThreads, 1, 1)]
 [shader("compute")]
 void orderOpaqueMain(uint lane : SV_GroupIndex)
@@ -886,6 +1000,15 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
     // The dense command at [id] already holds the exact chosen LOD and draw
     // identity. Alpha, transparent and bootstrap streams are disjoint.
     AllMemoryBarrierWithGroupSync();
+#ifdef MGIP_OPAQUE_INSTANCING
+    // The six segments must fit a 15-bit mapping index. Small lists rarely
+    // recover the cost of building a second set of workgroup bins.
+    if (count >= 256u && base <= 32768u / 6u)
+    {
+        groupOpaque(lane, count, base);
+        return;
+    }
+#endif
     for(uint i = lane; i < count; i += kOrderThreads)
     {
         const uint key = opaqueKeys[i];

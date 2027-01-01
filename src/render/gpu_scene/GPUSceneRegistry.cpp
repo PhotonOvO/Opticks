@@ -299,6 +299,10 @@ namespace demo
 		    desc.flags == delta.flags)
 			return true;
 		m_totalsDirty |= desc.materialIndex != delta.materialIndex;
+#ifdef MGIP_OPAQUE_INSTANCING
+		if (desc.materialIndex != delta.materialIndex || desc.flags != delta.flags)
+			desc.opaqueGroup = 0;
+#endif
 #ifdef MGIP_TILE_DEFERRED
 		if (desc.transform != delta.transform || desc.boundsSphere != delta.boundsSphere)
 			desc.cullExtent = glm::vec3(0.f);
@@ -792,6 +796,10 @@ namespace demo
 		// of lodLevelCount, including meshes without derived levels.
 		object.lodLevels[0]._padding = derivedBase + desc.occluderOffset;
 		object.lodLevels[1]._padding = desc.visible ? desc.occluderCount : 0u;
+#ifdef MGIP_OPAQUE_INSTANCING
+		static_assert(shaderio::LGPUCullDerivedLodCount >= 3);
+		object.lodLevels[2]._padding = desc.visible ? desc.opaqueGroup : 0u;
+#endif
 #ifdef MGIP_SPATIAL_BOUNDS
 		static_assert(sizeof(shaderio::GPUCullObject) == 112);
 		static_assert(offsetof(shaderio::GPUCullObject, spatialBounds) == 96);

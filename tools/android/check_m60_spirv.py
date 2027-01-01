@@ -128,6 +128,23 @@ def check_mdi_textures(asm, *, uniform, alpha_base=False):
             raise ValueError(f"Unexpected texture indexing in {name}")
 
 
+def check_opaque_instances(asm, *, enabled):
+    """The packed firstInstance contains a table offset, never a logical instance number."""
+    if not enabled:
+        if "%instanceMap" in asm:
+            raise ValueError("Unexpected instance mapping in the standard GBuffer")
+        return
+    users = re.findall(r'OpEntryPoint (\w+) %\w+ "(\w+)"[^\n]* %instanceMap\b', asm)
+    if users != [("Vertex", "vertexMdiMain")] or not all(re.search(pattern, asm) for pattern in (
+            r"OpDecorate %instanceMap DescriptorSet 2\b", r"OpDecorate %instanceMap Binding 2\b",
+            r"OpDecorate %groupedOpaque SpecId 21\b")):
+        raise ValueError("Opaque instance mapping does not match the vertex pipeline layout")
+    first = re.search(r"(%\w+)\s*=\s*OpLoad %int %gl_BaseInstance\b", asm)
+    instance = re.search(r"(%\w+)\s*=\s*OpLoad %int %gl_InstanceIndex\b", asm)
+    if not first or not instance or not re.search(rf"OpISub %int {instance[1]} {first[1]}\b", asm):
+        raise ValueError("Expected logical instance relative to BaseInstance")
+
+
 def check_index_ranges(asm, *, enabled, spatial=False):
     """Keep the culling record in sync with GPUSceneRegistry, including the no-range build."""
     array = re.search(r"(%\w+)\s*=\s*OpTypeRuntimeArray (%GPUCullObject\w*)\b", asm)
@@ -154,6 +171,7 @@ def check(build, sdk, tile, hiz=False):
     shadow_compare = bool(re.search(r"(?mi)^MGIP_SHADOW_GATHER_COMPARE:\w+=(?:on|true|1|yes|y)$", cache))
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     spatial = bool(re.search(r"(?mi)^MGIP_SPATIAL_BOUNDS:\w+=(?:on|true|1|yes|y)$", cache))
+    instancing = bool(re.search(r"(?mi)^MGIP_OPAQUE_INSTANCING:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -216,6 +234,7 @@ def check(build, sdk, tile, hiz=False):
         if module == "shader.gbuffer":
             if tile:
                 check_gbuffer_draws(asm, packed=packed_draws)
+                check_opaque_instances(asm, enabled=instancing)
                 check_mdi_textures(asm, uniform=uniform, alpha_base=alpha_base)
                 check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv)
                 mapping = re.search(r'OpMemberName (%\w+) (\d+) "framebufferToUnjitteredUv"', asm)

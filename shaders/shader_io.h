@@ -169,6 +169,9 @@ STATIC_CONST int LBindPostProcess = 4;    // Per-pass post-process uniforms
 STATIC_CONST int LSetDraw       = 2;
 STATIC_CONST int LBindDrawModel = 0;      // Per-draw model matrix
 STATIC_CONST int LBindDrawModelMdi = 1;   // Per-draw model data for MDI / indexed via draw ID
+#ifdef MGIP_OPAQUE_INSTANCING
+STATIC_CONST int LBindOpaqueInstances = 2;
+#endif
 
 // Vertex layout
 STATIC_CONST int LVPosition = 0;

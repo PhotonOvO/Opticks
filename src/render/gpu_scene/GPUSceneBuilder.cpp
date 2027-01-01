@@ -1,4 +1,8 @@
 #include "GPUSceneBuilder.h"
+#ifdef MGIP_OPAQUE_INSTANCING
+#include "OpaqueGroups.h"
+#include "RasterVertex.h"
+#endif
 #ifdef MGIP_SPATIAL_BOUNDS
 #include "RasterSpatialBounds.h"
 #endif
@@ -314,6 +318,27 @@ namespace demo
 	                                              const SceneUploadResult& uploadResult)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.RebuildAssetScene");
+#ifdef MGIP_OPAQUE_INSTANCING
+		raster_vertex::OpaqueGroups groups;
+		const auto classify = [&](GPUSceneRegistrationDesc& desc)
+		{
+			const auto id = desc.meshIndex;
+			if (!asset.meshletPayloads.empty() || id >= asset.meshes.size() || id >= asset.meshLodPayloads.size()
+			    || desc.materialIndex >= asset.materials.size() || desc.vertexOffset < 0
+			    || (desc.flags & (shaderio::LGPUCullFlagGrass | shaderio::LGPUCullFlagTransparent |
+			                      shaderio::LGPUCullFlagAlphaMask)) != 0)
+				return;
+			const auto& mesh = asset.meshes[id];
+			const size_t vb = size_t(mesh.vertexCount) * raster_vertex::sourceStride;
+			const size_t ib = size_t(mesh.indexCount) * sizeof(uint32_t);
+			if (!vb || !ib || mesh.skinned || mesh.dynamicShadowCaster || mesh.indexCount != desc.indexCount
+			    || mesh.vertexOffset + vb > asset.vertexPayload.size() || mesh.indexOffset + ib > asset.indexPayload.size())
+				return;
+			desc.opaqueGroup = groups.find(desc.materialIndex, {asset.vertexDataPtr() + mesh.vertexOffset, vb},
+			                               std::as_bytes(std::span(asset.indexDataPtr() + mesh.indexOffset, ib)),
+			                               asset.meshLodPayloads[id].indexData);
+		};
+#endif
 
 		bool appendedObjects = false;
 		bool appendedMeshlets = false;
@@ -404,6 +429,9 @@ namespace demo
 #endif
 #ifdef MGIP_RASTER_LOD
 				setRasterLods(desc, asset);
+#ifdef MGIP_OPAQUE_INSTANCING
+				classify(desc);
+#endif
 #endif
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
@@ -504,6 +532,9 @@ namespace demo
 #endif
 #ifdef MGIP_RASTER_LOD
 				setRasterLods(desc, asset);
+#ifdef MGIP_OPAQUE_INSTANCING
+				classify(desc);
+#endif
 #endif
 #endif
 				const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);
@@ -622,6 +653,9 @@ namespace demo
 #endif
 #ifdef MGIP_RASTER_LOD
 			setRasterLods(desc, asset);
+#ifdef MGIP_OPAQUE_INSTANCING
+			classify(desc);
+#endif
 #endif
 #endif
 			const GPUSceneObjectHandle objectHandle = m_sceneRegistry.registerObject(desc);

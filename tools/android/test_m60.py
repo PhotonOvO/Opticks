@@ -5,13 +5,32 @@ import unittest
 from pathlib import Path
 
 from check_m60_spirv import (check_gbuffer_draws, check_index_ranges, check_mdi_textures,
-                             check_precision, check_tile_lighting, check_tile_varyings)
+                             check_opaque_instances, check_precision, check_tile_lighting, check_tile_varyings)
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_instance_lookup_is_vertex_only_and_relative_to_base(self):
+        shader = """OpEntryPoint Vertex %main "vertexMdiMain" %instanceMap
+OpEntryPoint Fragment %frag "fragmentOpaqueMain" %textures
+OpDecorate %instanceMap DescriptorSet 2
+OpDecorate %instanceMap Binding 2
+OpDecorate %groupedOpaque SpecId 21
+%first = OpLoad %int %gl_BaseInstance
+%current = OpLoad %int %gl_InstanceIndex
+%index = OpISub %int %current %first
+"""
+        check_opaque_instances(shader, enabled=True)
+        check_opaque_instances("", enabled=False)
+        for source, target in (("Binding 2", "Binding 3"), ("SpecId 21", "SpecId 11"),
+                               ("%current %first", "%first %current"), ("%textures", "%instanceMap")):
+            with self.assertRaises(ValueError):
+                check_opaque_instances(shader.replace(source, target), enabled=True)
+        with self.assertRaises(ValueError):
+            check_opaque_instances(shader, enabled=False)
+
     def test_lighting_gather_type_and_attachment_order(self):
         load = "OpImageRead %type %image %coord\n"
         branch = "OpBranchConditional %sky %yes %no\n"

@@ -139,7 +139,10 @@ using namespace frame_detail;
 			.debugName = "gpuCullingObjectBuffer",
 		});
 		frameUserData.visibility.indirectBuffer = m_runtime.device().createBuffer(rhi::BufferDesc{
-#ifdef MGIP_TILE_DEPTH
+#if defined(MGIP_OPAQUE_INSTANCING)
+			// The sixth segment maps secondary instances to the original per-object transforms.
+			.size = static_cast<uint64_t>(getGPUCullingIndirectCommandStride()) * requiredCapacity * 6u,
+#elif defined(MGIP_TILE_DEPTH)
 			// Segment four is the depth-only subset, indexed by the opaque compact slot.
 			.size = static_cast<uint64_t>(getGPUCullingIndirectCommandStride()) * requiredCapacity * 5u,
 #else
@@ -205,6 +208,16 @@ using namespace frame_detail;
 		frameUserData.gpuCullingObjectBufferRHI = frameUserData.gpuCullingObjectBuffer;
 		frameUserData.visibility.statsBufferRHI = frameUserData.visibility.statsBuffer;
 		frameUserData.visibility.resultBufferRHI = frameUserData.visibility.resultBuffer;
+#ifdef MGIP_OPAQUE_INSTANCING
+		if (!frameUserData.gbufferMdiDrawArgumentTable.isNull() && !frameUserData.visibility.indirectBufferRHI.isNull())
+		{
+			const rhi::ArgumentWrite instances{
+				.binding = shaderio::LBindOpaqueInstances, .type = rhi::ArgumentType::storageBuffer,
+				.buffer = frameUserData.visibility.indirectBufferRHI
+			};
+			m_state.updateArgumentTable(frameUserData.gbufferMdiDrawArgumentTable, &instances, 1);
+		}
+#endif
 	}
 
 	void CullingStreams::updateGPUCullingBuffers(const FrameContext& frame, const RenderParams& params)
@@ -578,6 +591,15 @@ using namespace frame_detail;
 			.offset = 0,
 			.size = 0,
 		};
+#ifdef MGIP_OPAQUE_INSTANCING
+		// Table creation can also follow buffer creation on a scene rebuild.
+		const rhi::ArgumentWrite instances{
+			.binding = shaderio::LBindOpaqueInstances, .type = rhi::ArgumentType::storageBuffer,
+			.buffer = frameUserData.visibility.indirectBufferRHI.isNull()
+				? frameUserData.gbufferMdiDrawDataBufferRHI : frameUserData.visibility.indirectBufferRHI
+		};
+		m_state.updateArgumentTable(drawArgumentTableHandle, &instances, 1);
+#endif
 		m_state.updateArgumentTable(drawArgumentTableHandle, &drawDataWrite, 1);
 	}
 

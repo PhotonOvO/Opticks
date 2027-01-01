@@ -36,7 +36,12 @@ namespace demo
 			PassResourceDependency::buffer(kPassVertexBufferHandle, ResourceAccess::read, rhi::StageFlags::vertexShader, rhi::HazardFlags::bufferWrites).optional(),
 			// Transaction draws use per-mesh geometry and no indirect command stream.
 			PassResourceDependency::buffer(kPassGPUCullIndirectBufferHandle, ResourceAccess::read,
+#ifdef MGIP_OPAQUE_INSTANCING
+				rhi::StageFlags::commandInput | rhi::StageFlags::vertexShader,
+				rhi::HazardFlags::drawArguments | rhi::HazardFlags::bufferWrites).optional(),
+#else
 				rhi::StageFlags::commandInput, rhi::HazardFlags::drawArguments).optional(),
+#endif
 			PassResourceDependency::buffer(kPassGPUCullDrawCountHandle, ResourceAccess::read,
 				rhi::StageFlags::commandInput, rhi::HazardFlags::drawArguments).optional(),
 			PassResourceDependency::texture(kPassGBuffer0Handle, ResourceAccess::write, rhi::StageFlags::rasterColorOut, rhi::HazardFlags::textureWrites,

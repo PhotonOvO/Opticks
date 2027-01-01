@@ -17,6 +17,15 @@ option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile s
 option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws after LOD selection" OFF)
 option(MGIP_SPATIAL_BOUNDS "Refine large static Android MDI draws with four spatial boxes" OFF)
 option(MGIP_COMPACT_INDICES "Use 16-bit local indices for compatible Android playback scenes" OFF)
+option(MGIP_OPAQUE_INSTANCING "Group identical visible static meshes inside the Android opaque MDI" OFF)
+
+if(MGIP_OPAQUE_INSTANCING)
+  if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD AND MGIP_DEPTH_PYRAMID)
+      OR MGIP_OPAQUE_PROBE)
+    message(FATAL_ERROR "Opaque instancing requires Android tile depth playback with raster LOD and no draw probes")
+  endif()
+  add_compile_definitions(MGIP_OPAQUE_INSTANCING=1)
+endif()
 
 if(MGIP_COMPACT_INDICES)
   if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))
