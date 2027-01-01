@@ -169,7 +169,7 @@ namespace demo
 				.draw = transparentDraw,
 				.indexBuffer = indexBuffer,
 				.indexBufferOffset = 0,
-				.indexFormat = rhi::IndexFormat::uint32,
+				.indexFormat = m_bindings.draw.indexFormat,
 				.topology = rhi::PrimitiveTopology::triangleList,
 			});
 		}
@@ -201,7 +201,7 @@ namespace demo
 		if (drawReady)
 		{
 			enc->bindVertexBuffer(0, vertexBuffer, 0);
-			enc->bindIndexBuffer(indexBuffer, 0, rhi::IndexFormat::uint32);
+			enc->bindIndexBuffer(indexBuffer, 0, m_bindings.draw.indexFormat);
 
 			// Transparent pass uses the current-frame persistent indirect stream + culling counts.
 			DrawStreamRecorder::recordIndexedIndirectCount(*enc, transparentDraw);

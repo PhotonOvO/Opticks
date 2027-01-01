@@ -1,5 +1,6 @@
 #include "MeshPool.h"
 #include "RasterVertex.h"
+#include "RasterIndices.h"
 #include "../../core/ProfilerMarkers.h"
 #include "../resources/BatchUploadContext.h"
 #include "../../loader/GltfLoader.h"
@@ -225,6 +226,17 @@ namespace demo
 		}
 	}
 
+	bool MeshPool::selectCompactIndices(bool compatible)
+	{
+		// A complete playback scene is selected before the first allocation.
+		// Do not reinterpret previously published indices if another batch arrives.
+		if (m_sharedIndexBuffer.buffer.isNull())
+			m_compactIndices = compatible;
+		else if (m_compactIndices && !compatible)
+			throw std::invalid_argument("Cannot append wide geometry to a compact playback arena");
+		return m_compactIndices;
+	}
+
 	void MeshPool::reserve(uint64_t additionalVertexBytes, uint64_t additionalIndexBytes, rhi::CommandBuffer& cmd)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.MeshPool.Reserve");
@@ -244,15 +256,16 @@ namespace demo
 	void MeshPool::prepareGeometry(MeshRecord& record, uint64_t vertexBytes, uint64_t indexBytes,
 	                               rhi::CommandBuffer& cmd)
 	{
+		const uint64_t indexStride = m_compactIndices ? sizeof(uint16_t) : sizeof(uint32_t);
 		ASSERT(vertexBytes == uint64_t(record.vertexCount) * raster_vertex::stride
-		       && indexBytes % sizeof(uint32_t) == 0 && indexBytes >= uint64_t(record.indexCount) * sizeof(uint32_t),
+		       && indexBytes % sizeof(uint32_t) == 0 && indexBytes >= uint64_t(record.indexCount) * indexStride,
 		       "MeshPool invalid geometry payload");
 		ASSERT(m_sharedVertexBuffer.bytesUsed / raster_vertex::stride <= std::numeric_limits<int32_t>::max()
-		       && m_sharedIndexBuffer.bytesUsed / sizeof(uint32_t) <= std::numeric_limits<uint32_t>::max(),
+		       && m_sharedIndexBuffer.bytesUsed / indexStride <= std::numeric_limits<uint32_t>::max(),
 		       "MeshPool draw offsets exceed the indexed draw ABI");
 		// Growing either arena may replace its buffer. Capture handles only after reserve.
 		reserve(vertexBytes, indexBytes, cmd);
-		record.firstIndex = static_cast<uint32_t>(m_sharedIndexBuffer.bytesUsed / sizeof(uint32_t));
+		record.firstIndex = static_cast<uint32_t>(m_sharedIndexBuffer.bytesUsed / indexStride);
 		record.vertexOffset = static_cast<int32_t>(m_sharedVertexBuffer.bytesUsed / raster_vertex::stride);
 		record.vertexStride = raster_vertex::stride;
 		record.vertexBufferOffset = m_sharedVertexBuffer.bytesUsed;
@@ -301,7 +314,8 @@ namespace demo
 		const size_t vertexDataSize = static_cast<size_t>(record.vertexCount) * raster_vertex::stride;
         if(m_rhiDevice->queryCapabilities().rayQueryInCompute)
             record.triangleAreaVectors = triangleAreas(meshData.indices, record.vertexCount, meshData.positions.data(), 3*sizeof(float));
-		const size_t indexDataSize = static_cast<size_t>(record.indexCount) * sizeof(uint32_t);
+		const raster_indices::Packet packet{meshData.indices, {}, record.vertexCount, m_compactIndices};
+		const size_t indexDataSize = packet.size();
 
 		prepareGeometry(record, vertexDataSize, indexDataSize, cmd);
 
@@ -317,7 +331,7 @@ namespace demo
 			                                vertexDataSize);
 
 			const BatchUploadContext::Slice indexSlice = batchUpload->allocate(indexDataSize, alignof(uint32_t));
-			std::memcpy(indexSlice.cpuPtr, meshData.indices.data(), indexDataSize);
+			packet.write(indexSlice.cpuPtr);
 			batchUpload->recordBufferUpload(indexSlice,
 			                                m_sharedIndexBuffer.buffer,
 			                                record.indexBufferOffset,
@@ -330,8 +344,14 @@ namespace demo
 
 			const std::span<const std::byte> vertexBytes(reinterpret_cast<const std::byte*>(vertexData.data()),
 			                                             vertexData.size());
-			const std::span<const std::byte> indexBytes(reinterpret_cast<const std::byte*>(meshData.indices.data()),
-			                                            indexDataSize);
+			std::vector<std::byte> compact;
+			auto indexBytes = std::as_bytes(std::span(meshData.indices));
+			if (m_compactIndices)
+			{
+				compact.resize(indexDataSize);
+				packet.write(compact.data());
+				indexBytes = compact;
+			}
 
 			ASSERT(m_rhiDevice != nullptr, "MeshPool RHI device is required for non-batched upload");
 			rhi::BufferHandle vertexStagingBuffer = upload::createUploadStagingBuffer(*m_rhiDevice, vertexBytes);
@@ -377,11 +397,10 @@ namespace demo
 			return kNullMeshHandle;
         if(m_rhiDevice->queryCapabilities().rayQueryInCompute)
             record.triangleAreaVectors = triangleAreas(meshData.indices, record.vertexCount, meshData.interleavedVertexData.data(), kInterleavedVertexStride);
-		const size_t sourceIndexBytes = meshData.indices.size_bytes();
-		const size_t derivedIndexBytes = meshData.derivedIndices.size_bytes();
 		// The derived levels are written directly after the source range so a LOD draw can
 		// address them through the same index buffer, at firstIndex + indexCount + levelOffset.
-		const size_t indexDataSize = sourceIndexBytes + derivedIndexBytes;
+		const raster_indices::Packet packet{meshData.indices, meshData.derivedIndices, record.vertexCount, m_compactIndices};
+		const size_t indexDataSize = packet.size();
 
 		prepareGeometry(record, vertexDataSize, indexDataSize, cmd);
 		updateLocalBoundsFromInterleavedVertices(record, meshData.interleavedVertexData);
@@ -396,13 +415,7 @@ namespace demo
 			                                vertexDataSize);
 
 			const BatchUploadContext::Slice indexSlice = batchUpload->allocate(indexDataSize, alignof(uint32_t));
-			std::memcpy(indexSlice.cpuPtr, meshData.indices.data(), sourceIndexBytes);
-			if (derivedIndexBytes > 0u)
-			{
-				std::memcpy(static_cast<uint8_t*>(indexSlice.cpuPtr) + sourceIndexBytes,
-				            meshData.derivedIndices.data(),
-				            derivedIndexBytes);
-			}
+			packet.write(indexSlice.cpuPtr);
 			batchUpload->recordBufferUpload(indexSlice,
 			                                m_sharedIndexBuffer.buffer,
 			                                record.indexBufferOffset,
@@ -418,13 +431,7 @@ namespace demo
 #endif
 			const std::span<const std::byte> vertexBytes(reinterpret_cast<const std::byte*>(source), vertexDataSize);
 			std::vector<uint8_t> packedIndices(indexDataSize);
-			std::memcpy(packedIndices.data(), meshData.indices.data(), sourceIndexBytes);
-			if (derivedIndexBytes > 0u)
-			{
-				std::memcpy(packedIndices.data() + sourceIndexBytes,
-				            meshData.derivedIndices.data(),
-				            derivedIndexBytes);
-			}
+			packet.write(packedIndices.data());
 			const std::span<const std::byte> indexBytes(
 				reinterpret_cast<const std::byte*>(packedIndices.data()), indexDataSize);
 
@@ -550,6 +557,7 @@ namespace demo
 		}
 		m_sharedVertexBuffer = {};
 		m_sharedIndexBuffer = {};
+		m_compactIndices = false;
 	}
 
 	void MeshPool::deferStagingBuffer(rhi::BufferHandle buffer, uint64_t bytes)

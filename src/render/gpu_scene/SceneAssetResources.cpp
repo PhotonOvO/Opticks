@@ -15,6 +15,7 @@
 #include "../features/Presentation/ScreenOverlay.h"
 #include "../../core/ProfilerMarkers.h"
 #include "RasterVertex.h"
+#include "RasterIndices.h"
 #ifdef MGIP_RASTER_LOD
 #include "RasterVertexOrder.h"
 #endif
@@ -876,20 +877,39 @@ namespace demo
 			estimatedTextureUploadBytes = sliceEnd;
 			preparedTextureUploads.push_back(std::move(prepared));
 		}
+		[[maybe_unused]] uint64_t compactIndexBytes = 0;
 		for (const MeshUploadPlan& meshPlan : plan.meshes)
 		{
 			estimatedVertexUploadBytes += uint64_t(meshPlan.vertexCount) * raster_vertex::stride;
-			estimatedIndexUploadBytes += meshPlan.indexByteSize;
+			uint64_t meshBytes = meshPlan.indexByteSize;
 			// An asset built with buildMeshLod carries a derived LOD index chain per mesh.
 			// The mesh storage stages those levels right after the source indices in the same batch
 			// context, so leaving them out under-sizes the staging buffer and aborts the upload.
 			if (meshPlan.meshIndex < asset.meshLodPayloads.size())
 			{
-				estimatedIndexUploadBytes +=
+				meshBytes +=
 					static_cast<uint64_t>(asset.meshLodPayloads[meshPlan.meshIndex].indexData.size())
 					* sizeof(uint32_t);
 			}
+			estimatedIndexUploadBytes += meshBytes;
+			compactIndexBytes += raster_indices::bytes(meshBytes / sizeof(uint32_t), true);
 		}
+		ASSERT(m_uploads.m_resourceBinding.mesh != nullptr,
+		       "SceneTransfers::commitSceneUploadPlan requires an installed mesh resource binding");
+#ifdef MGIP_COMPACT_INDICES
+		const bool eligible = !plan.meshes.empty() && asset.meshletPayloads.empty()
+		                      && !m_deviceState.m_runtime.device().queryCapabilities().rayQueryInCompute
+		                      && std::all_of(plan.meshes.begin(), plan.meshes.end(), [](const MeshUploadPlan& mesh) {
+			                      return raster_indices::fits16(mesh.vertexCount);
+		                      });
+		if (!plan.meshes.empty() && m_uploads.m_resourceBinding.mesh->selectCompactIndices(eligible))
+		{
+			LOGI("[RasterIndices] uint16 meshes=%zu original=%llu packed=%llu", plan.meshes.size(),
+			     static_cast<unsigned long long>(estimatedIndexUploadBytes),
+			     static_cast<unsigned long long>(compactIndexBytes));
+			estimatedIndexUploadBytes = compactIndexBytes;
+		}
+#endif
 
 		struct PendingTextureUploadState
 		{
@@ -903,8 +923,6 @@ namespace demo
 		BatchUploadContext meshBatchUpload;
 		meshBatchUpload.init(m_deviceState.m_runtime.device(),
 		                     static_cast<uint64_t>(estimatedVertexUploadBytes + estimatedIndexUploadBytes));
-		ASSERT(m_uploads.m_resourceBinding.mesh != nullptr,
-		       "SceneTransfers::commitSceneUploadPlan requires an installed mesh resource binding");
 		m_uploads.m_resourceBinding.mesh->reserve(estimatedVertexUploadBytes, estimatedIndexUploadBytes, cmd);
 
 		for (PreparedSceneTextureUpload& prepared : preparedTextureUploads)

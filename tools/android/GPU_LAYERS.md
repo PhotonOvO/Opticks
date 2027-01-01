@@ -164,6 +164,14 @@ Android Tile Deferred 构建提供两个独立的实验开关，均默认关闭�
 
 固定镜头与移动路线的整帧 P95 分开报告。设置每个选项为 `OFF` 可以恢复原路径。
 
+### Android 回放的紧凑索引
+
+在 `tilehizlod` 或 `tilelod` 下向 `build_m60.ps1` 传入 `-CompactIndices`，也可单独设置 `-DMGIP_COMPACT_INDICES=ON`。默认关闭。完整场景首次分配前统一选择格式。存在网格超过 65,536 个顶点、包含 meshlet 或设备启用计算光线查询能力时，使用原来的 32 位格式。此选项用于单场景回放，已分配的 16 位缓冲不支持随后追加超限网格。
+
+在日志中查找 `[RasterIndices] uint16`，核对原始和紧凑字节数。位置、切线、着色器、三角形顺序和 LOD 保持不变。基础、简化和遮挡索引在每个网格内连续存放，仅在整块尾部补齐到 4 字节。深度、GBuffer 和透明绘制使用同一格式，阴影保留独立缓冲。
+
+分别测量整帧 GPU P95、P99、超时帧和实际呈现间隔。计数器独立采集，比较同频率、同镜头下的总读带宽和顶点速率。索引存储减半并不代表帧时间或整机功耗按相同比例下降。
+
 ### 预录相机的静态阴影缓存
 
 `build_m60.ps1` 在 `-BistroML -BistroDusk -Height 720 -Profile tilehizlod` 下默认开启 `-TrackShadowCache`。传入 `-TrackShadowCache:$false` 可对照原先的 2048² 方案。直接调用 CMake 时用 `-DMGIP_TRACK_SHADOW_CACHE=ON` 启用。

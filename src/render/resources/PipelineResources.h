@@ -185,6 +185,8 @@ namespace demo
 		[[nodiscard]] virtual uint64_t nextRetirementId() const noexcept = 0;
 		virtual void markUploadSubmitted(uint64_t firstId, rhi::SubmissionToken token) = 0;
 		virtual void collectCompletedUploads() = 0;
+		// The whole shared arena uses one index format. Other backends keep uint32.
+		[[nodiscard]] virtual bool selectCompactIndices(bool) { return false; }
 		virtual void reserve(uint64_t additionalVertexBytes, uint64_t additionalIndexBytes,
 		                     rhi::CommandBuffer& cmd) = 0;
 		virtual MeshHandle uploadMesh(const GltfMeshData& meshData, rhi::CommandBuffer& cmd,

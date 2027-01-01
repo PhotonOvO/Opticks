@@ -59,6 +59,11 @@ namespace demo
 		// RenderEncoder-based passes must fetch them each frame.
 		[[nodiscard]] rhi::BufferHandle getSharedVertexBufferRHIHandle() const { return m_sharedVertexBuffer.buffer; }
 		[[nodiscard]] rhi::BufferHandle getSharedIndexBufferRHIHandle() const { return m_sharedIndexBuffer.buffer; }
+		[[nodiscard]] bool selectCompactIndices(bool compatible);
+		[[nodiscard]] rhi::IndexFormat indexFormat() const
+		{
+			return m_compactIndices ? rhi::IndexFormat::uint16 : rhi::IndexFormat::uint32;
+		}
 		[[nodiscard]] size_t getDeferredStagingBufferCount() const;
 		[[nodiscard]] uint64_t getDeferredStagingBufferBytes() const;
 
@@ -96,6 +101,7 @@ namespace demo
 		HandlePool<MeshHandle, MeshRecord> m_pool;
 		SharedBufferArena m_sharedVertexBuffer{};
 		SharedBufferArena m_sharedIndexBuffer{};
+		bool m_compactIndices{false};
 		struct DeferredBuffer
 		{
 			rhi::BufferHandle buffer;

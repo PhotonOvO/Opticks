@@ -15,6 +15,15 @@ option(MGIP_EARLY_TILE_INPUTS "Read tile GBuffer attachments before the backgrou
 option(MGIP_SHADOW_GATHER_COMPARE "Compare the Android tile CSM depth taps in the texture unit" OFF)
 option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile shadow maps" OFF)
 option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws after LOD selection" OFF)
+option(MGIP_COMPACT_INDICES "Use 16-bit local indices for compatible Android playback scenes" OFF)
+
+if(MGIP_COMPACT_INDICES)
+  if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))
+    message(FATAL_ERROR "Compact indices require Android tile playback with raster LOD")
+  endif()
+  set_property(SOURCE src/render/gpu_scene/SceneAssetResources.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS MGIP_COMPACT_INDICES=1)
+endif()
 
 if((MGIP_EARLY_TILE_INPUTS OR MGIP_SHADOW_GATHER_COMPARE) AND NOT (ANDROID AND MGIP_TILE_DEFERRED))
   message(FATAL_ERROR "Tile lighting options require Android tile deferred")

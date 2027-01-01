@@ -146,6 +146,11 @@ namespace demo
 		m_resources.collectCompletedUploads();
 	}
 
+	bool MeshResourceBindingAdapter::selectCompactIndices(bool compatible)
+	{
+		return m_resources.selectCompactIndices(compatible);
+	}
+
 	void MeshResourceBindingAdapter::reserve(
 		uint64_t additionalVertexBytes, uint64_t additionalIndexBytes, rhi::CommandBuffer& cmd)
 	{

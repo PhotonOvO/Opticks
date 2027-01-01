@@ -141,6 +141,7 @@ namespace demo
 		rhi::ArgumentTableHandle mdiDrawArgumentTable{};
 		rhi::BufferHandle vertexBuffer{};
 		rhi::BufferHandle indexBuffer{};
+		rhi::IndexFormat indexFormat{rhi::IndexFormat::uint32};
 		bool hasRepresentativeMesh{false};
 		rhi::PipelineHandle opaquePipeline{};
 		rhi::PipelineHandle alphaTestPipeline{};
@@ -156,6 +157,7 @@ namespace demo
 		rhi::ArgumentTableHandle mdiDrawArgumentTable{};
 		rhi::BufferHandle vertexBuffer{};
 		rhi::BufferHandle indexBuffer{};
+		rhi::IndexFormat indexFormat{rhi::IndexFormat::uint32};
 		bool hasRepresentativeMesh{false};
 		rhi::PipelineHandle opaquePipeline{};
 		rhi::PipelineHandle alphaTestPipeline{};
@@ -180,6 +182,7 @@ namespace demo
 		rhi::BufferHandle persistentIndirectBuffer{};
 		rhi::BufferHandle vertexBuffer{};
 		rhi::BufferHandle indexBuffer{};
+		rhi::IndexFormat indexFormat{rhi::IndexFormat::uint32};
 		uint32_t opaqueCapacity{0};
 		uint32_t alphaCapacity{0};
 		uint32_t transparentCapacity{0};

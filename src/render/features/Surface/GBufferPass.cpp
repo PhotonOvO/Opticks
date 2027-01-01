@@ -251,14 +251,14 @@ namespace demo
 						.draw = opaqueDraw,
 						.indexBuffer = indexBuffer,
 						.indexBufferOffset = 0,
-						.indexFormat = rhi::IndexFormat::uint32,
+						.indexFormat = view.indexFormat,
 						.topology = rhi::PrimitiveTopology::triangleList,
 					});
 					context.commandBuffer->prepareIndexedIndirectCount(rhi::PrepareIndexedIndirectCountDesc{
 						.draw = alphaDraw,
 						.indexBuffer = indexBuffer,
 						.indexBufferOffset = 0,
-						.indexFormat = rhi::IndexFormat::uint32,
+						.indexFormat = view.indexFormat,
 						.topology = rhi::PrimitiveTopology::triangleList,
 					});
 					drawReady = true;
@@ -322,7 +322,7 @@ namespace demo
 #endif
 				enc->setPipeline(pipeline);
 				enc->bindVertexBuffer(0, vertexBuffer, 0);
-				enc->bindIndexBuffer(indexBuffer, 0, rhi::IndexFormat::uint32);
+				enc->bindIndexBuffer(indexBuffer, 0, view.indexFormat);
 				enc->setArgumentTable(rhi::ShaderStage::fragment, shaderio::LSetTextures,
 				                      bindings.materialArgumentTable);
 				if (!cameraTable.isNull())

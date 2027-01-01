@@ -33,6 +33,7 @@ namespace demo
 		[[nodiscard]] uint64_t nextRetirementId() const noexcept override;
 		void markUploadSubmitted(uint64_t firstId, rhi::SubmissionToken token) override;
 		void collectCompletedUploads() override;
+		[[nodiscard]] bool selectCompactIndices(bool compatible) override;
 		void reserve(uint64_t additionalVertexBytes, uint64_t additionalIndexBytes,
 		             rhi::CommandBuffer& cmd) override;
 		MeshHandle uploadMesh(const GltfMeshData& meshData, rhi::CommandBuffer& cmd,
