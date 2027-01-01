@@ -7,6 +7,15 @@ option(MGIP_COMPACT_RASTER "Use compact lighting and two static cascades" OFF)
 option(MGIP_RASTER_LOD "Use packed opaque mesh LODs" OFF)
 option(MGIP_FRAME_TRACE "Record Android presentation and pass timings" OFF)
 
+option(MGIP_OPAQUE_PROBE "Enable Opaque MDI cost probes in Android profiling builds" OFF)
+if(MGIP_OPAQUE_PROBE)
+  if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_FRAME_TRACE))
+    message(FATAL_ERROR "Opaque probes require Android tile deferred and frame tracing")
+  endif()
+  set_property(SOURCE src/render/pipelines/RendererPipelines.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS MGIP_OPAQUE_PROBE=1)
+endif()
+
 if(ANDROID)
   if(MGIP_TILE_DEFERRED)
     set(MGIP_COMPACT_RASTER ON)

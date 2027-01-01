@@ -6,6 +6,12 @@
 #include "../../core/ProfilerMarkers.h"
 #include "../../rhi/RHIPipeline.h"
 
+#ifdef MGIP_OPAQUE_PROBE
+#include <android/log.h>
+#include <charconv>
+#include <sys/system_properties.h>
+#endif
+
 #ifdef USE_SLANG
 #include "_autogen/shader.comp.slang.h"
 #include "_autogen/shader.debug.slang.h"
@@ -517,9 +523,35 @@ namespace demo
 			#ifdef MGIP_TILE_DEFERRED
             gbufferMdiShaderStages[1].entryPoint = "fragmentOpaqueMain";
 #endif
+#ifdef MGIP_OPAQUE_PROBE
+            // Only this pipeline sees ID 9. Reuse the same draw stream and depth state.
+            char value[PROP_VALUE_MAX]{};
+            const auto length = __system_property_get("debug.mgip.p0", value);
+            uint32_t probe = 0;
+            const auto parsed = std::from_chars(value, value + length, probe);
+            if (parsed.ec != std::errc{} || parsed.ptr != value + length || probe > 10)
+                probe = 0;
+            __android_log_print(ANDROID_LOG_INFO, "MGIP", "OpaqueProbe mode=%u", probe);
+            const rhi::SpecializationConstant probeId(9, 0, sizeof(probe),
+                rhi::SpecializationConstantType::unsignedInteger);
+            gbufferMdiShaderStages[1].specializationConstants = std::span{&probeId, 1};
+            gbufferMdiShaderStages[1].specializationData = rhi::SpecializationData{
+                std::as_bytes(std::span{&probe, 1})};
+            auto masked = gbufferBlendStates;
+            if (probe == 8)
+            {
+                for (auto& target : masked)
+                    target.colorWriteMask = rhi::ColorComponentFlags::none;
+                gbufferMdiGraphicsDesc.blendStates = masked;
+            }
+#endif
             gbufferMdiGraphicsDesc.specializationVariant = 15;
 			outPipelines.gbufferOpaqueMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
 
+#ifdef MGIP_OPAQUE_PROBE
+            gbufferMdiGraphicsDesc.blendStates = gbufferBlendStates;
+            gbufferMdiShaderStages[1].specializationConstants = std::span{&specConstantAlphaTest, 1};
+#endif
 			gbufferMdiShaderStages[1].entryPoint = "fragmentMdiMain";
             gbufferMdiShaderStages[1].specializationData = specDataTrue;
 			gbufferMdiGraphicsDesc.specializationVariant = 16;

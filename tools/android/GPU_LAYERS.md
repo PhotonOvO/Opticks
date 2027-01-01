@@ -58,6 +58,29 @@ try {
 
 探测器先枚举 SP 槽位并申请一个计数器。读取失败就释放资源并记录失败阶段和 errno。若允许读取，则对 SP、TP、UCHE 采集约 100 ms 的**全设备**增量。独立探测不能归因到单帧或某次绘制。Android KGSL 上的权限和 Linux DRM 后端不同，不能以枚举成功推断可读。
 
+## Opaque MDI 成本实验
+
+在独立 Android GPU Test 的 tile deferred 与 frame trace 配置上加 `-DMGIP_OPAQUE_PROBE=ON`。此开关默认关闭。专用包在创建不透明管线时读取 `debug.mgip.p0`，脚本在每次冷启动后恢复原属性。非零模式会改变画面，完成诊断后用普通包复核。固定场景、分辨率、驱动和抖动，在首尾穿插模式 0。每轮跳过前 120 帧。
+
+```powershell
+python tools/android/opaque_probe.py --serial $serial --out $out/timing0 --pose 0 --frames 480 --kind timing --modes 0 2 7 8 6 0 1 3 4 5 9 10 0
+python tools/android/opaque_probe.py --serial $serial --out $out/timing117 --pose 117 --frames 420 --kind timing --modes 0 8 7 2 9 6 0 5 4 3 1 10 0
+python tools/android/opaque_probe.py --serial $serial --out $out/shaders --pose 0 --frames 180 --kind diagnostic --modes 0 1 2 3 4 5 6 7 8 9 10
+```
+
+| 模式 | 相对原始材质的变化 |
+| --- | --- |
+| 0 | 参考 |
+| 1 / 3 / 4 | 分别跳过底色纹理、金属度与粗糙度纹理、附加 AO 和自发光 |
+| 2 / 9 | 分别跳过法线贴图与重建、保留采样但省去切线空间变换。保留草地的颜色采样 |
+| 5 / 10 | 跳过粗糙度抗锯齿，或将运动向量写零 |
+| 6 | 跳过全部材质纹理路径，包括草地颜色层，仍计算几何法线和运动向量 |
+| 7 / 8 | 输出常量到 4 个目标，或同时屏蔽全部颜色写入。对比这两档可观测驱动消除写入及相关着色工作的合计影响 |
+
+只用 `timing` 的整帧分布评估 P95。`diagnostic` 在同一次启动关联 ISA、工作量和 Turnip 绘制事件。各模式可能改变编译器消除的顶点输出、附件压缩率和后续光照成本，耗时差不能相加。
+
+`--kind switch --modes 0` 另需带上下文切出和切回时间戳的测试版 Turnip。它要求 `end_render_pass` 记录同一 19.2 MHz 计时器的 `p0Away`、`p0Back` 及校验用的 `p0Now`。脚本启用 `print,indirects`，关闭查询，按 GPU 时间戳计算切换区间与光照最后一次绘制结束至主 RenderPass 结束之间的交集。多次快照会去重，0.8 ms 以上计为长间隔。快照只保留最近的切换，漏记不能证明没有抢占。未采到有效时钟时应丢弃结果。
+
 ## 离线复算
 
 ```powershell

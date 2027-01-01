@@ -389,7 +389,7 @@ typedef float3 SurfaceRGB;
 typedef float SurfaceScalar;
 #endif
 
-GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha)
+GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool maskAlpha, uint probe)
 {
 #ifdef MGIP_TILE_DEFERRED
     DrawUniformsStorage draw = (DrawUniformsStorage)0;
@@ -411,6 +411,26 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
     draw.alphaCutoff = input.surface.w;
 #else
     const DrawUniformsStorage draw = drawData[input.drawIndex];
+#endif
+#ifdef MGIP_OPAQUE_PROBE
+    // Specialize only the opaque entry point. Mode zero is the reference.
+    if (probe == 7u || probe == 8u)
+    {
+        GBufferOutput constantOutput;
+        constantOutput.gbuffer0 = float4(0.5, 0.5, 0.5, 0.6);
+        constantOutput.gbuffer1 = float4(0.5, 0.5, 0.0, 1.0);
+        constantOutput.gbuffer2 = 0.0;
+        constantOutput.velocity = 0.0;
+        return constantOutput;
+    }
+    if (probe == 1u || probe == 6u) draw.baseColorTextureIndex = -1;
+    if (probe == 3u || probe == 6u) draw.metallicRoughnessTextureIndex = -1;
+    if (probe == 4u || probe == 6u) input.extraDraw = 0u;
+    // On grass beds the normal slot is a color texture. Preserve it for mode 2.
+    if (probe == 6u || (probe == 2u && uint(draw.materialWorkflow) != LGrassBedWorkflow))
+        draw.normalTextureIndex = -1;
+    if (probe == 6u && uint(draw.materialWorkflow) == LGrassBedWorkflow)
+        draw.materialWorkflow = 0;
 #endif
     uint workflow = uint(draw.materialWorkflow);
     // LDR RGB can be evaluated at half precision. Keep the alpha test
@@ -445,6 +465,13 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
             color = lerp(SurfaceRGB(layer), color, SurfaceScalar(.18));
             workflow = 0u;
         }
+#ifdef MGIP_OPAQUE_PROBE
+        else if (probe == 9u)
+        {
+            // Keep the texture fetch live while bypassing tangent-space reconstruction.
+            worldNormal = float3(layer.rg * 2.0 - 1.0, 1.0);
+        }
+#endif
         else
 #endif
         {
@@ -514,6 +541,9 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 
     GBufferOutput output;
     output.gbuffer0 = float4(float3(color), filterRoughness(roughness, worldNormal));
+#ifdef MGIP_OPAQUE_PROBE
+    if (probe == 5u) output.gbuffer0.a = max(roughness, .045);
+#endif
     output.gbuffer1 = float4(encodeNormalOct(worldNormal), metallic, float(ao));
     output.gbuffer2 = float4(emissive, 0.0);
 #ifdef MGIP_TILE_DEFERRED
@@ -529,15 +559,25 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 [shader("fragment")]
 GBufferOutput fragmentMdiMain(VertexOutputMdi input, bool isFrontFace : SV_IsFrontFace)
 {
-    return shadeMdiSurface(input, isFrontFace, alphaTestEnabled);
+    return shadeMdiSurface(input, isFrontFace, alphaTestEnabled, 0u);
 }
 
 #ifdef MGIP_TILE_DEFERRED
+#ifdef MGIP_OPAQUE_PROBE
+[[vk::constant_id(9)]]
+const uint opaqueProbe = 0;
+#endif
 // Only opaque draws may commit depth before the material lookup.
 [shader("fragment")]
 [earlydepthstencil]
 GBufferOutput fragmentOpaqueMain(VertexOutputMdi input, bool isFrontFace : SV_IsFrontFace)
 {
-    return shadeMdiSurface(input, isFrontFace, false);
+#ifdef MGIP_OPAQUE_PROBE
+    GBufferOutput result = shadeMdiSurface(input, isFrontFace, false, opaqueProbe);
+    if (opaqueProbe == 10u) result.velocity = 0.0;
+    return result;
+#else
+    return shadeMdiSurface(input, isFrontFace, false, 0u);
+#endif
 }
 #endif
