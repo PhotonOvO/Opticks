@@ -4,13 +4,28 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
-from check_m60_spirv import check_precision, check_tile_varyings
+from check_m60_spirv import check_gbuffer_draws, check_precision, check_tile_varyings
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_gbuffer_draw_layout(self):
+        fallback = ("%arr = OpTypeRuntimeArray %DrawUniformsStorage_natural\n"
+                    "OpDecorate %arr ArrayStride 208\n")
+        check_gbuffer_draws(fallback, packed=False)
+        with self.assertRaisesRegex(ValueError, "stride 192"):
+            check_gbuffer_draws(fallback, packed=True)
+        packed = fallback.replace("DrawUniformsStorage", "GBufferDraw").replace("208", "192")
+        packed += "".join(f"OpMemberDecorate %GBufferDraw_natural {i} Offset {offset}\n"
+                          for i, offset in enumerate([0, 64, 80, 84, 88, 92, 96, 100, 104, 108, 112, 124, 128]))
+        check_gbuffer_draws(packed, packed=True)
+        with self.assertRaisesRegex(ValueError, "offsets"):
+            check_gbuffer_draws(packed.replace("Offset 124", "Offset 128"), packed=True)
+        with self.assertRaisesRegex(ValueError, "stride 192"):
+            check_gbuffer_draws(packed.replace("Stride 192", "Stride 208"), packed=True)
+
     def test_arithmetic_only(self):
         mixed = "OpCapability Float16\n%v = OpFMul %v3half %a %b"
         check_precision("mixed", mixed, mixed=True)

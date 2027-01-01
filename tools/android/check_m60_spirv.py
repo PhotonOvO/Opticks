@@ -50,10 +50,26 @@ def check_tile_varyings(asm, *, mixed=False, framebuffer_uv=False):
                          f"{material}/{flat_budget} flat")
 
 
+def check_gbuffer_draws(asm, *, packed):
+    """Match the storage array to the selected host upload path in both shader variants."""
+    record = "GBufferDraw" if packed else "DrawUniformsStorage"
+    stride = 192 if packed else 208
+    array = re.search(rf"(%\w+)\s*=\s*OpTypeRuntimeArray (%{record}\w*)\b", asm)
+    if not array or not re.search(rf"OpDecorate {array[1]} ArrayStride {stride}\b", asm):
+        raise ValueError(f"Expected {record} with stride {stride} in GBuffer MDI")
+    if packed:
+        offsets = {int(i): int(x) for i, x in re.findall(
+            rf"OpMemberDecorate {array[2]} (\d+) Offset (\d+)", asm)}
+        expected = (0, 64, 80, 84, 88, 92, 96, 100, 104, 108, 112, 124, 128)
+        if offsets != dict(enumerate(expected)):
+            raise ValueError("GBufferDraw offsets do not match the packed upload")
+
+
 def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
     cache = (build / "CMakeCache.txt").read_text()
     framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
+    packed_draws = bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -116,6 +132,7 @@ def check(build, sdk, tile, hiz=False):
             raise ValueError(f"{module}: local input leaked into standalone module")
         if module == "shader.gbuffer":
             if tile:
+                check_gbuffer_draws(asm, packed=packed_draws)
                 check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv)
                 mapping = re.search(r'OpMemberName (%\w+) (\d+) "framebufferToUnjitteredUv"', asm)
                 if bool(mapping) != framebuffer_uv or (mapping and
