@@ -26,11 +26,20 @@
 #include <unordered_map>
 
 #include "../../frame/FrameBufferWrites.h"
+#ifdef MGIP_PACK_GBUFFER_DRAWS
+#include "GBufferDraw.h"
+#endif
 namespace demo
 {
 using namespace frame_detail;
 	namespace
 	{
+#ifdef MGIP_PACK_GBUFFER_DRAWS
+		using GBufferRecord = shaderio::GBufferDraw;
+#else
+		using GBufferRecord = shaderio::DrawUniforms;
+#endif
+
 		[[nodiscard]] glm::vec4 normalizePlane(glm::vec4 plane)
 		{
 			const float length = glm::length(glm::vec3(plane));
@@ -442,7 +451,7 @@ using namespace frame_detail;
 
 		if (!frameUserData.gbufferMdiDrawDataBuffer.isNull()) m_runtime.device().destroyBuffer(frameUserData.gbufferMdiDrawDataBuffer);
 		frameUserData.gbufferMdiDrawDataBuffer = m_runtime.device().createBuffer(rhi::BufferDesc{
-			.size = sizeof(shaderio::DrawUniforms) * requiredCapacity,
+			.size = sizeof(GBufferRecord) * requiredCapacity,
 			.usage = rhi::BufferUsageFlags::storage | rhi::BufferUsageFlags::shaderDeviceAddress,
 			.memoryUsage = rhi::MemoryUsage::cpuToGpu,
 			.allowGpuAddress = true,
@@ -1341,20 +1350,7 @@ using namespace frame_detail;
 
 	void CullingStreams::uploadGBufferMDIDrawData(uint32_t frameIndex, std::span<const shaderio::DrawUniforms> drawData)
 	{
-		if (frameIndex >= m_frames.m_perFrame.frameUserData.size() || drawData.empty())
-		{
-			return;
-		}
-
-		PerFrameResources::FrameUserData& frameUserData = m_frames.m_perFrame.frameUserData[frameIndex];
-		ensureGBufferMdiDrawDataBuffer(frameUserData, static_cast<uint32_t>(drawData.size()));
-		if (frameUserData.gbufferMdiDrawDataBuffer.isNull())
-		{
-			return;
-		}
-
-		writeHostVisibleBuffer(m_runtime.device(), frameUserData.gbufferMdiDrawDataBuffer, drawData.data(),
-		                       sizeof(shaderio::DrawUniforms) * drawData.size());
+		uploadGBufferMDIDrawDataRange(frameIndex, 0, drawData);
 	}
 
 	void CullingStreams::uploadGBufferMDIDrawDataRange(uint32_t frameIndex,
@@ -1373,11 +1369,17 @@ using namespace frame_detail;
 			return;
 		}
 
-		writeHostVisibleBufferRange(m_runtime.device(),
-		                            frameUserData.gbufferMdiDrawDataBuffer,
-		                            static_cast<uint64_t>(firstDrawIndex) * sizeof(shaderio::DrawUniforms),
-		                            drawData.data(),
-		                            sizeof(shaderio::DrawUniforms) * drawData.size());
+		const uint64_t offset = uint64_t(firstDrawIndex) * sizeof(GBufferRecord);
+#ifdef MGIP_PACK_GBUFFER_DRAWS
+		// Match the coherent mapped writes in FrameBufferWrites. Pack only the
+		// dirty range and use the absolute draw index for the fragment lookup.
+		auto* mapped = static_cast<std::byte*>(m_runtime.device().mapBuffer(frameUserData.gbufferMdiDrawDataBuffer));
+		if (!mapped) return;
+		writeGBufferDraws(mapped + offset, firstDrawIndex, drawData);
+#else
+		writeHostVisibleBufferRange(m_runtime.device(), frameUserData.gbufferMdiDrawDataBuffer,
+		                            offset, drawData.data(), drawData.size_bytes());
+#endif
 	}
 
 	void CullingStreams::uploadDepthMDIDrawData(uint32_t frameIndex, std::span<const shaderio::DrawUniforms> drawData)

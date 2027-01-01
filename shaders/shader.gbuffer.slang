@@ -62,8 +62,13 @@ ConstantBuffer<CameraUniforms> camera;
 [[vk::binding(LBindDrawModel, LSetDraw)]]
 ConstantBuffer<DrawUniforms> draw;
 
+#ifdef MGIP_PACK_GBUFFER_DRAWS
+#include "gbuffer_draw.h"
+#else
+typealias GBufferDraw = DrawUniformsStorage;
+#endif
 [[vk::binding(LBindDrawModelMdi, LSetDraw)]]
-StructuredBuffer<DrawUniformsStorage> drawData;
+StructuredBuffer<GBufferDraw> drawData;
 
 #ifdef DEMO_D3D12
 [[vk::push_constant]]
@@ -198,7 +203,7 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 #ifdef MGIP_GPU_SKINNING
     skinVertex(input.position, input.normal, input.tangent);
 #endif
-    const DrawUniformsStorage mdiDraw = drawData[drawIndex];
+    const GBufferDraw mdiDraw = drawData[drawIndex];
     VertexOutputMdi output;
 
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
@@ -227,7 +232,11 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     output.worldTangent = normalize(mul(mdiDraw.modelMatrix, float4(input.tangent.xyz, 0.0)).xyz);
     output.tangentW = input.tangent.w;
 #ifdef MGIP_TILE_DEFERRED
+#ifdef MGIP_PACK_GBUFFER_DRAWS
+    output.materialSlots = mdiDraw.materialSlots;
+#else
     output.materialSlots = packMaterialSlots(mdiDraw);
+#endif
 #ifdef MGIP_MOBILE_FP16
     // Two 32-bit flat words carry bounded RGB and metallic. Neither
     // coverage nor the gloss-to-roughness conversion is quantized.
@@ -240,10 +249,14 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     output.surface = float4(mdiDraw.metallicFactor, mdiDraw.roughnessFactor,
                             mdiDraw.normalScale, mdiDraw.alphaCutoff);
 #endif
+#ifdef MGIP_PACK_GBUFFER_DRAWS
+    output.extraDraw = mdiDraw.extraDraw;
+#else
     // A zero tag means AO = 1 and emission = 0. A nonzero factor still needs the
     // original RGB even when the material has no emissive texture.
     const bool extra = mdiDraw.occlusionTextureIndex >= 0 || any(mdiDraw.emissiveFactor.rgb != 0.0);
     output.extraDraw = extra ? drawIndex + 1u : 0u;
+#endif
 #else
     output.drawIndex = drawIndex;
 #endif
@@ -543,7 +556,7 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 #endif
     {
 #ifdef MGIP_TILE_DEFERRED
-        const DrawUniformsStorage extra = drawData[input.extraDraw - 1u];
+        const GBufferDraw extra = drawData[input.extraDraw - 1u];
 #else
         const DrawUniformsStorage extra = draw;
 #endif

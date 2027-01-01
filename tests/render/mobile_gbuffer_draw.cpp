@@ -1,0 +1,57 @@
+#include "../../src/render/features/Geometry/GBufferDraw.h"
+#include <array>
+
+int main()
+{
+    shaderio::DrawUniforms d{};
+    d.occlusionTextureIndex = -1;
+    d.emissiveTextureIndex = -1;
+    d.emissiveFactor = glm::vec4(0, 0, 0, 1);
+    d.modelMatrix = glm::mat4(1.0f);
+    d.prevModelMatrix = glm::mat4(2.0f);
+    d.baseColorFactor = glm::vec4(0.3f, 0.25f, 0.7f, 0.915f);
+    d.metallicFactor = 0.32f;
+    d.roughnessFactor = 0.64f;
+    d.normalScale = 1.51f;
+    d.alphaCutoff = 0.601f;
+    d.occlusionStrength = 0.72f;
+    const auto decode = [](uint32_t packed, unsigned shift) {
+        return int32_t(packed << (22 - shift)) >> 22;
+    };
+    for (int i = -1; i < shaderio::LMaterialTextureCapacity; ++i)
+    {
+        d.baseColorTextureIndex = i;
+        d.normalTextureIndex = i < 0 ? 0 : 510 - i;
+        d.metallicRoughnessTextureIndex = i % 2 == 0 ? -1 : i;
+        d.materialWorkflow = (i + 1) % 3;
+        const auto packed = demo::packGBufferDraw(d, 9);
+        if (decode(packed.materialSlots, 0) != i ||
+            decode(packed.materialSlots, 10) != d.normalTextureIndex ||
+            decode(packed.materialSlots, 20) != d.metallicRoughnessTextureIndex ||
+            int(packed.materialSlots >> 30) != d.materialWorkflow || packed.extraDraw != 0)
+            return 1;
+    }
+
+    using Record = shaderio::GBufferDraw;
+    std::array<Record, 4> target{};
+    target.front().extraDraw = target.back().extraDraw = 42;
+    std::array draws{d, d};
+    draws[0].occlusionTextureIndex = 0;
+    draws[1].emissiveFactor.y = 1.5f;
+    draws[1].emissiveTextureIndex = 14;
+    demo::writeGBufferDraws(reinterpret_cast<std::byte*>(target.data() + 1), 19, draws);
+    if (target.front().extraDraw != 42 || target.back().extraDraw != 42 ||
+        target[1].extraDraw != 20 || target[2].extraDraw != 21)
+        return 2;
+    const auto& a = target[1];
+    if (a.modelMatrix != d.modelMatrix || a.prevModelMatrix != d.prevModelMatrix ||
+        a.baseColorFactor != d.baseColorFactor || a.metallicFactor != d.metallicFactor ||
+        a.roughnessFactor != d.roughnessFactor || a.normalScale != d.normalScale ||
+        a.alphaCutoff != d.alphaCutoff || a.occlusionTextureIndex != 0 ||
+        a.occlusionStrength != d.occlusionStrength || target[2].emissiveFactor.y != 1.5f ||
+        target[2].emissiveTextureIndex != 14)
+        return 3;
+    draws[1].emissiveTextureIndex = -1;
+    if (demo::packGBufferDraw(draws[1], 0).extraDraw != 1) return 4;
+    return 0;
+}

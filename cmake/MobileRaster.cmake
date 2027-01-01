@@ -8,7 +8,16 @@ option(MGIP_RASTER_LOD "Use packed opaque mesh LODs" OFF)
 option(MGIP_FRAME_TRACE "Record Android presentation and pass timings" OFF)
 option(MGIP_FRAMEBUFFER_UV "Recover current motion UV from Vulkan fragment coordinates" OFF)
 option(MGIP_WELD_OCCLUDERS "Reuse positions in static opaque Hi-Z depth indices" OFF)
+option(MGIP_PACK_GBUFFER_DRAWS "Prepack mobile GBuffer MDI material slots on draw updates" OFF)
 option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile shadow maps" OFF)
+
+if(MGIP_PACK_GBUFFER_DRAWS)
+  if(NOT (ANDROID AND MGIP_TILE_DEFERRED))
+    message(FATAL_ERROR "Packed GBuffer draws require Android tile deferred")
+  endif()
+  set_property(SOURCE src/render/features/Geometry/CullingStreams.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS MGIP_PACK_GBUFFER_DRAWS=1)
+endif()
 
 if(MGIP_TRACK_SHADOW_CACHE)
   if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD AND MGIP_DEPTH_PYRAMID))
