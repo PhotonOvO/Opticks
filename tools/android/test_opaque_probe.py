@@ -92,6 +92,44 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(result["pairs_in_trace"], 0)
         self.assertAlmostEqual(result["long_unmatched_ms"]["p50"], 1.)
 
+    def test_command_window_clips_unknown_timer_edges_and_late_markers(self):
+        # Frame GPU timer covers 2.9 of the 3 ms command. The switch from
+        # 1.9 to 3.1 ms is first seen in a later render pass. Its first
+        # 0.1 ms overlaps the main window, then at least 0.9 ms is visible.
+        log = self.path.with_suffix(".log")
+        log.write_text("frame_id=1 gpu_span_ms=2.9\npass_gpu 1 TileDeferred 1.1\n")
+        first = "0 +1: start_cmd_buffer\n" + sample(2_000_000)
+        late = "3000000 +1: end_cmd_buffer\n" + sample(5_000_000, 36480, 59520, 4_000_000, 4_001_000)
+        self.path.write_text(first + late + late)
+        result = analyze_switches(self.path, 0, 1, frame_log=log)
+        windows = result["command_windows"]
+        self.assertEqual(windows["slowest_5pct"]["after"]["with_switch"], 1)
+        self.assertEqual(windows["remaining"]["frames"], 0)
+        row = windows["rows"][0]
+        self.assertEqual(row["before_ms"], 0)
+        self.assertAlmostEqual(row["main_ms"], .1)
+        self.assertAlmostEqual(row["after_ms"], .89995)
+        self.assertAlmostEqual(row["lower_ms"], .99995)
+        self.assertAlmostEqual(row["upper_ms"], 1.1)
+        self.path.write_text(first + late.replace("3000000 +1", "2700000 +1"))
+        with self.assertRaisesRegex(ValueError, "Command timestamps"):
+            analyze_switches(self.path, 0, 1, frame_log=log)
+
+    def test_command_window_requires_one_scene_and_both_boundaries(self):
+        log = self.path.with_suffix(".log")
+        log.write_text("frame_id=1 gpu_span_ms=2.0\npass_gpu 1 TileDeferred 1.1\n")
+        start = "0 +1: start_cmd_buffer\n"
+        end = "3000000 +1: end_cmd_buffer\n"
+        scene = sample(2_000_000, 9600, 28800)
+        for trace in (start + scene, scene + end, start + scene + scene + end):
+            self.path.write_text(trace)
+            self.assertNotIn("command_windows", analyze_switches(self.path, 0, 1, frame_log=log))
+        self.path.write_text(start + scene + end)
+        row = analyze_switches(self.path, 0, 1, frame_log=log)["command_windows"]["rows"][0]
+        self.assertEqual(row["before_ms"], 0)
+        self.assertAlmostEqual(row["lower_ms"], row["main_ms"])
+        self.assertAlmostEqual(row["upper_ms"], 1.)
+
     def test_geometry_sweep(self):
         tags = [1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0]
         self.path.write_text("".join(f"geometry_probe {frame} {slot}\n"

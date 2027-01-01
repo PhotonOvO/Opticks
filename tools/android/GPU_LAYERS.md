@@ -184,6 +184,12 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 带切换时间戳的 Turnip 采集中，`analyze_switches` 在传入同轮 `frame_log` 且四组绘制起止齐全时输出 `draw_windows`。它按当前 M60 SYSMEM 顺序拆分 Opaque、Alpha、草地合成、光照、三段过渡和尾部。最慢 5% 按整帧 GPU 时间选择。每段都记录总时间、观察到的切出交集与剩余时间。跨边界的切出只计各段交集。剩余时间可能包含尚未观察到的等待。修改绘制顺序时应同步更新映射。
 
+## 命令缓冲前后的切换
+
+同一轮提供 `frame_log`，且每个被测帧的主通道都能唯一匹配一对 `start_cmd_buffer` 和 `end_cmd_buffer` 时，`analyze_switches` 另写入 `command_windows`。适用于用单条命令缓冲记录整帧 GPU 计时区间的 M60。主绘制窗口从第一条 Opaque 绘制开始，到主 RenderPass 结束。前段还可能包含阴影和草地计算，后段还可能包含最终呈现。
+
+命令缓冲时长减去本帧 GPU 时间得到两端合计的额外时长。为避免把帧外等待算入帧内，工具从两端各排除这段时长并计入 50 ns 的打印舍入误差，再与已验证的主绘制窗口合并。`before_ms`、`main_ms`、`after_ms` 的和为 `lower_ms`。`upper_ms` 取命令缓冲内的切出交集与计时上限的较小值。上下界只描述记录到的切出与帧计时的重叠，不包括未被快照捕获的切换，也不能指认切入的进程。正式排名仍用关闭跟踪的整帧 GPU P95。
+
 ## 离线复算
 
 ```powershell

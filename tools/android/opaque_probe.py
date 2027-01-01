@@ -88,10 +88,11 @@ class Probe(Device):
         print(kind, pose, mode, MODES[mode], l4["gpu_ms"], flush=True)
 
 
-def extract(path, opaque_shaders=None, draw_windows=None):
+def extract(path, opaque_shaders=None, draw_windows=None, command_windows=None):
     """Pair by event type. SYSMEM prints the end of the IB before its nested draws."""
     passes, pairs, clocks = [], set(), []
     scene, opaque, ib = None, None, None
+    command = None
     event = re.compile(r"^(\d+)\s+[+-]\d+: (\w+)\s*(.*)$")
     with path.open(encoding="utf8", errors="replace") as source:
         for line in source:
@@ -100,7 +101,15 @@ def extract(path, opaque_shaders=None, draw_windows=None):
                 continue
             stamp, name, args = match.groups()
             stamp = int(stamp)
-            if name == "start_render_pass":
+            if name == "start_cmd_buffer" and command_windows is not None:
+                command = stamp, len(passes)
+            elif name == "end_cmd_buffer" and command is not None:
+                start, ordinal = command
+                # Only a single scene pass can identify a frame unambiguously.
+                if len(passes) == ordinal + 1:
+                    command_windows[ordinal] = (start, stamp)
+                command = None
+            elif name == "start_render_pass":
                 scene = [] if "attachment_count=6," in args else None
                 starts = []
                 opaque = ib = None
@@ -115,6 +124,8 @@ def extract(path, opaque_shaders=None, draw_windows=None):
                     if 0 < away < back <= now:
                         pairs.add((away, back))
                 if scene is not None:
+                    if command_windows is not None:
+                        command_windows.append(None)
                     if draw_windows is not None:
                         # Keep the same ordinal as passes, including empty startup passes.
                         draw_windows.append(tuple(zip(starts, scene)) if len(starts) == len(scene) == 4 else None)
@@ -308,11 +319,46 @@ def draw_breakdown(windows, passes, rows, overlap):
             for label, group in samples.items()}
 
 
+def command_breakdown(commands, passes, rows, overlap):
+    """Bound observed switch time outside the main draw window on single-command M60 frames."""
+    slow = {row["frame"] for row in slowest_frames(rows)}
+    samples = []
+    for (start, end), (first, _, _, _, last), row in zip(commands, passes, rows, strict=True):
+        # GPU timestamps bracket a subset of the command. We do not know how the
+        # excess is split across its ends. Exclude the entire excess at BOTH
+        # ends when extending the already verified draw window. The timer is
+        # printed to four decimal places in ms, so allow 50 ns of rounding.
+        pad = end - start - round(row["gpu_ms"] * 1e6) + 50
+        if not start <= first <= last <= end or pad < 0:
+            raise ValueError(f"Command timestamps disagree with frame {row['frame']}")
+        before = overlap(min(start + pad, first), first)
+        after = overlap(last, max(end - pad, last))
+        lower = (before + after) / 1e6 + row["switch_ms"]
+        upper = min(row["gpu_ms"] + .00005, overlap(start, end) / 1e6)
+        if lower > upper + 1e-6:
+            raise ValueError(f"Switch intervals disagree with frame {row['frame']}")
+        samples.append(dict(frame=row["frame"], before_ms=before / 1e6, main_ms=row["switch_ms"],
+                            after_ms=after / 1e6, lower_ms=lower, upper_ms=upper))
+
+    def summarize(group):
+        result = {"frames": len(group)}
+        for name in ("before", "main", "after", "lower", "upper"):
+            values = [item[name + "_ms"] for item in group]
+            result[name] = dict(with_switch=sum(x > 0 for x in values),
+                                ms=gpu_layers.distribution(values))
+        return result
+
+    return dict(all_frames=summarize(samples), rows=samples,
+                slowest_5pct=summarize([s for s in samples if s["frame"] in slow]),
+                remaining=summarize([s for s in samples if s["frame"] not in slow]))
+
+
 def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MODES, *, frame_log=None):
     # Prefix and full-depth sweeps require matched live programs.
     shaders = [] if modes in (SWEEPS[25], SWEEPS[33]) else None
     windows = [] if frame_log is not None else None
-    passes, pairs, clocks = extract(path, shaders, windows)
+    commands = [] if frame_log is not None else None
+    passes, pairs, clocks = extract(path, shaders, windows, commands)
     selected = passes[warmup:warmup + frames]
     if len(selected) != frames or any(p is None for p in selected):
         raise ValueError("Expected one four-draw SYSMEM pass per measured frame")
@@ -373,6 +419,10 @@ def analyze_switches(path, warmup, frames, geometry_log=None, modes=GEOMETRY_MOD
         if all(measured):
             result["draw_windows"] = draw_breakdown(
                 measured, selected, result["frame_switches"]["rows"], overlap)
+        measured_commands = commands[warmup:warmup + frames]
+        if all(measured_commands):
+            result["command_windows"] = command_breakdown(
+                measured_commands, selected, result["frame_switches"]["rows"], overlap)
     if geometry_log is not None:
         result["geometry"] = geometry_stats(geometry_log, warmup, opaque_gross, opaque_net, modes, shaders)
         if modes == SWEEPS[25]:
