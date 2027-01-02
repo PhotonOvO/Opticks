@@ -40,6 +40,16 @@ def producer_frames(slices):
     return frames
 
 
+def display_anchor(actual, frame):
+    """Match the player's three-refresh lead using measured 60 Hz display timestamps."""
+    for i in range(frame - 2, frame + 1):
+        if i not in actual or i - 1 not in actual:
+            return None
+        if not 16_200_000 <= actual[i] - actual[i - 1] <= 17_100_000:
+            return None
+    return actual[frame - 3]
+
+
 def timeline(rows, commands, offset, text, slices, deltas):
     if not deltas or max(deltas) - min(deltas) > 5_000:
         raise ValueError("Need stable Perfetto MONOTONIC to BOOTTIME offsets")
@@ -57,7 +67,7 @@ def timeline(rows, commands, offset, text, slices, deltas):
             frame, present, phase, before, target, after = map(int, line.split()[1:])
             if frame in pacing or after < before or (target and not before < target <= after):
                 raise ValueError("Invalid submission timing")
-            pacing[frame] = present, phase, before + delta, bool(target), after + delta
+            pacing[frame] = present, phase, before + delta, target + delta if target else None, after + delta
     result = []
     for row in rows:
         i = row["frame"]
@@ -70,17 +80,26 @@ def timeline(rows, commands, offset, text, slices, deltas):
         gap = (acquire[0] - cpu[i - 1][2][1]) / 1e6 if i - 1 in cpu else None
         if gap is not None and gap < 0:
             raise ValueError("Producer IDs are out of order")
+        anchor = display_anchor(actual, i)
+
+        def relative_ms(stamp):
+            return (stamp - anchor) / 1e6 if anchor is not None and stamp is not None else None
+
         item = dict(frame=i, phase=row["phase"], gpu_ms=row["gpu_ms"], switch_ms=row["switch_min_ms"],
                     previous_queue_to_acquire_ms=gap, acquire_ms=(acquire[1] - acquire[0]) / 1e6,
                     dequeue_ms=(dequeue[1] - dequeue[0]) / 1e6, queue_ms=(queue[1] - queue[0]) / 1e6,
+                    present_interval_ms=(actual[i] - actual[i - 1]) / 1e6 if i - 1 in actual else None,
+                    acquire_end_phase_ms=relative_ms(acquire[1]), gpu_start_phase_ms=relative_ms(start),
                     gpu_end_to_display_ms=(actual[i] - end) / 1e6)
         if pacing:
             if i not in pacing:
                 raise ValueError(f"Missing submission timing at frame {i}")
-            present, phase, before, slept, after = pacing[i]
+            present, phase, before, target, after = pacing[i]
             if present != i or not acquire[1] <= before <= after <= min(queue[0], start):
                 raise ValueError(f"Presentation ID or CPU timestamps disagree at frame {i}")
-            item.update(phase_us=phase, slept=int(slept), wait_ms=(after - before) / 1e6,
+            item.update(phase_us=phase, slept=int(target is not None), wait_ms=(after - before) / 1e6,
+                        ready_phase_ms=relative_ms(before), target_phase_ms=relative_ms(target),
+                        wake_phase_ms=relative_ms(after),
                         wake_to_gpu_ms=(start - after) / 1e6, wake_to_display_ms=(actual[i] - after) / 1e6)
         result.append(item)
     if not result:

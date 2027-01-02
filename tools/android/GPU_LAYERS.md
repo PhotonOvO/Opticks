@@ -130,6 +130,17 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/phased --
 
 在 `frame.log` 中，`submit_phase` 后面依次是帧号、预计的呈现 ID、配置值、等待前时刻、目标时刻和等待后时刻。三个时刻均使用单调时钟纳秒，目标为 0 表示直接提交。预热后一次也没有实际安排等待的实验会报告错误。检查 `submit_phase.json` 中的有效次数、等待时间和唤醒偏差。用反向次序重复实验，检查整帧 GPU P95、P99、超预算帧与实际呈现间隔。单独给 `capture_qp.py` 传同一选项并配合 `--perfetto-ms`，用来核对频率和系统合成。
 
+给 `surface_switches.py` 加 `--wsi-csv wsi.csv`，用同一份 Perfetto 跟踪的 NativeActivity 取图和排队记录、Turnip 命令时间戳与实际呈现 ID 核对提交时序。对第 i 帧，以下相位均相对第 i−3 帧的实测呈现时刻，单位 ms。仅当连续三个呈现间隔都在 16.2–17.1 ms 内时输出。负值表示事件发生得更早，缺帧或刷新节奏改变时相位留空。
+
+| 字段 | 含义 |
+| --- | --- |
+| `acquire_end_phase_ms`、`gpu_start_phase_ms` | 取图返回与 GPU 命令开始的相位，适用于所有模式 |
+| `ready_phase_ms`、`target_phase_ms`、`wake_phase_ms` | 提交前检查、计划唤醒、等待结束的相位，仅在启用提交实验时提供。直接提交没有计划唤醒时刻 |
+| `wake_to_gpu_ms` | 等待结束到 GPU 命令开始的总间隔，包含后续 CPU 工作及排队 |
+| `present_interval_ms`、`gpu_end_to_display_ms` | 相邻呈现间隔与命令结束到本帧显示的时间，后者不能当成端到端输入延迟 |
+
+比较 `ready_phase_ms` 与设定的微秒偏移时先换算单位。相位以实测呈现时间为基准，运行时目标按当时可用的历史反馈预测，两者可能有偏差。分别统计进入等待的比例、GPU 实际开始时刻和独立计时轮的整帧尾部，避免把计划提交时间当成 GPU 开始执行的时间。
+
 ### 软件草地的可见性缓冲布局
 
 Android 的 `tilelod` 和 `tilehizlod` 回放配置可在现有构建参数上加 `-GrassBlocks`，对应 `-DMGIP_GRASS_BLOCKS=ON`。默认关闭。相机、密度、风动、投影、深度编码和覆盖率计算不变。
