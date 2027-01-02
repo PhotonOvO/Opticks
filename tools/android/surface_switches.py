@@ -4,12 +4,14 @@ import argparse
 import csv
 import io
 import json
+import math
 import subprocess
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from compare_route_pressure import load_route
+from compare_route_pressure import frequency_group, load_route
+from gpu_layers import distribution
 from opaque_probe import extract
 from qp_timeline import Snapshots, clock_window, identify, read_samples
 
@@ -116,7 +118,57 @@ def timestamped_switches(rows, commands, pairs, epoch, start, stop):
     return result
 
 
-def correlate(folder, processor, start, stop):
+def tail_controls(rows, matches, radius_ms):
+    """Pair P95 frames with nearby non-tail frames before looking at switch labels."""
+    if not math.isfinite(radius_ms) or radius_ms <= 0 or not rows:
+        raise ValueError("Need frames and a positive finite radius")
+    times = [r["phase"] for r in rows]
+    if (any(a >= b for a, b in zip(times, times[1:])) or
+            any(not math.isfinite(r["gpu_ms"]) or r["gpu_ms"] <= 0 for r in rows)):
+        raise ValueError("Expected ordered route times and positive GPU durations")
+    threshold = distribution(r["gpu_ms"] for r in rows)["p95"]
+    tails = [i for i, r in enumerate(rows) if r["gpu_ms"] >= threshold]
+    candidates = []
+    for i in tails:
+        begin = bisect_left(times, times[i] - radius_ms / 1000)
+        end = bisect_right(times, times[i] + radius_ms / 1000)
+        for j in range(begin, end):
+            if rows[j]["gpu_ms"] < threshold and frequency_group(rows[i], rows[j], 3) == "same_frequency":
+                candidates.append((abs(times[i] - times[j]), i, j))
+
+    # Compare the same complete intervals under each shifted clock. Count
+    # unmatched and ambiguous windows once in the original time line.
+    durations = defaultdict(Counter)
+    for event in matches:
+        d = durations[event["frame"]]
+        d[event["aligned"]] += event["duration_ms"]
+        for shift in ("minus8", "plus8"):
+            if event[shift] == "region":
+                d["region_" + shift] += event["duration_ms"]
+    fields = ("region", "display", "unmatched", "ambiguous", "region_minus8", "region_plus8")
+    pairs, used, total, hits = [], set(), Counter(), [0, 0]
+    for _, i, j in sorted(candidates):
+        if i in used or j in used:
+            continue
+        used.update((i, j))
+        pairs.append([rows[i]["frame"], rows[j]["frame"]])
+        for side, row in enumerate((rows[i], rows[j])):
+            d = durations[row["frame"]]
+            observed = row["switch_min_ms"]
+            if abs(observed - sum(d[k] for k in fields[:4])) > 1e-5:
+                raise ValueError("Matched switch durations disagree with the route")
+            hits[side] += int(d["region"] > 0)
+            values = dict(gpu=row["gpu_ms"], switch=observed, residual=row["gpu_ms"] - observed,
+                          **{k: d[k] for k in fields})
+            if side:
+                total.subtract(values)
+            else:
+                total.update(values)
+    return dict(p95_ms=threshold, radius_ms=radius_ms, tails=len(tails), pairs=pairs, region_hits=hits,
+                mean_delta_ms={k: value / len(pairs) for k, value in total.items()})
+
+
+def correlate(folder, processor, start, stop, *, tail_radius_ms=None):
     rows = load_route(folder, start, stop)
     info = json.loads((folder / "route_info.json").read_text(encoding="utf8"))
     epochs = info["epochs"]
@@ -185,6 +237,8 @@ def correlate(folder, processor, start, stop):
         WHERE severity IN ('error', 'data_loss') AND value > 0 ORDER BY name, idx""")
     for key in ("aligned", "minus8", "plus8"):
         summary[key] = Counter(r[key] for r in matches)
+    if tail_radius_ms is not None:
+        summary["tail_controls"] = tail_controls(covered, matches, tail_radius_ms)
     return summary, matches
 
 
@@ -193,9 +247,10 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--processor", required=True, type=Path, help="Perfetto trace_processor_shell")
     parser.add_argument("--window", nargs=2, type=float, required=True)
+    parser.add_argument("--tail-radius-ms", type=float, help="Pair P95 frames with nearby same-clock controls")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    summary, rows = correlate(args.folder, args.processor, *args.window)
+    summary, rows = correlate(args.folder, args.processor, *args.window, tail_radius_ms=args.tail_radius_ms)
     text = json.dumps(dict(summary=summary, matches=rows), indent=2, allow_nan=False)
     args.out.write_text(text, encoding="utf8")
     print(json.dumps(summary))

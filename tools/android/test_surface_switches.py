@@ -1,7 +1,7 @@
 import unittest
 
 from surface_switches import (app_windows, classify, composition_windows, frame_markers,
-                              match_switches, timestamped_switches)
+                              match_switches, tail_controls, timestamped_switches)
 
 
 def sample(name, start=10, number=6, track=3):
@@ -16,6 +16,47 @@ def sample(name, start=10, number=6, track=3):
 
 
 class SurfaceTests(unittest.TestCase):
+    def test_tail_controls_match_once_and_keep_shifted_events_separate(self):
+        # Two slow frames share a nearby control. One neighbor changes clock
+        # and the next eligible control is outside the requested radius.
+        rows = [dict(frame=i, phase=i / 60, gpu_ms=15 if i in (38, 40) else 13,
+                     samples=3, command_mhz=800, command_min_mhz=799, command_max_mhz=801,
+                     switch_min_ms={38: .6, 39: .1}.get(i, 0)) for i in range(1, 41)]
+        rows[36].update(command_mhz=790, command_min_mhz=790, command_max_mhz=791)
+        events = [
+            dict(frame=38, duration_ms=.6, aligned="region", minus8="display", plus8="unmatched"),
+            dict(frame=39, duration_ms=.1, aligned="display", minus8="unmatched", plus8="unmatched"),
+        ]
+        # Use at least three high values so the nearest-rank P95 is 15 ms.
+        rows[0].update(gpu_ms=15, samples=1)
+        rows[37]["phase"] += .001
+        result = tail_controls(rows, events, 20)
+        self.assertEqual((result["tails"], result["pairs"]), (3, [[38, 39]]))
+        self.assertAlmostEqual(result["mean_delta_ms"]["gpu"], 2)
+        self.assertAlmostEqual(result["mean_delta_ms"]["switch"], .5)
+        self.assertAlmostEqual(result["mean_delta_ms"]["residual"], 1.5)
+        self.assertAlmostEqual(result["mean_delta_ms"]["region"], .6)
+        self.assertAlmostEqual(result["mean_delta_ms"]["display"], -.1)
+        self.assertEqual(result["mean_delta_ms"]["region_minus8"], 0)
+        self.assertEqual(result["mean_delta_ms"]["region_plus8"], 0)
+        self.assertEqual(result["region_hits"], [1, 0])
+        self.assertFalse(tail_controls(rows, events, 1)["mean_delta_ms"])
+        with self.assertRaisesRegex(ValueError, "switch"):
+            tail_controls(rows, events[:-1], 20)
+        for invalid in (0, -1, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                tail_controls(rows, events, invalid)
+
+    def test_tail_controls_keep_frames_without_counter_or_switch_hits(self):
+        rows = [dict(frame=i, phase=i / 60, gpu_ms=14 if i == 10 else 12,
+                     samples=2, command_mhz=800, command_min_mhz=799, command_max_mhz=801,
+                     switch_min_ms=0) for i in range(1, 13)]
+        result = tail_controls(rows, [], 25)
+        self.assertEqual(len(result["pairs"]), 1)
+        self.assertEqual(result["region_hits"], [0, 0])
+        self.assertEqual(result["mean_delta_ms"]["residual"], 2)
+        self.assertFalse(tail_controls(rows[:7], [], 25)["pairs"])
+
     def test_scene_markers_supersede_static_decor(self):
         view = "SurfaceView[com.opticks.turnip/com.opticks.playback.PlaybackActivity](BLAST)#8"
         root = "com.opticks.turnip/com.opticks.playback.PlaybackActivity#6"

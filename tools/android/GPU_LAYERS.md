@@ -84,7 +84,7 @@ python tools/android/clock_route.py $out/clock --frames 960 --out $out/clock-ana
 ```powershell
 python tools/android/capture_qp.py --serial $serial --out $out/surface --sampler "$out/sample_qprofiler" --sdk $sdk --route-start 103 --count 9600 --perfetto-ms 17500
 python tools/android/route_pressure.py $out/surface --isa $index --direct-post
-python tools/android/surface_switches.py $out/surface --processor $traceProcessor --window 109 120 --out $out/surface/matches.json
+python tools/android/surface_switches.py $out/surface --processor $traceProcessor --window 109 120 --tail-radius-ms 200 --out $out/surface/matches.json
 ```
 
 `$traceProcessor` 指向支持 `query --format csv` 的 Perfetto trace_processor_shell。保留同一轮的 `trace.pftrace`、`log.txt`、`trace.txt`、`qp.csv` 和 route_pressure 的输出。脚本重新核对 KGSL 提交与命令序号，要求单个连续时钟区间，仅选择时间窗与应用图层事件共同覆盖的完整命令。没有完整覆盖的帧不能作为无切出的样本。
@@ -114,6 +114,10 @@ Perfetto 分析的 `summary.layers` 把 `region` 和 `display` 分别按窗口�
 ### 60 Hz 提交时刻实验
 
 用含逐绘制切出快照的 Turnip 采集时，`surface_switches.py` 会在同一时钟区间内对照逐绘制和仅 RenderPass 末端两套记录。`draw_only` 列出只有逐绘制快照能保留的切出，`draw_only_ms` 汇总时长。它们已经包含在总切出时间内。仅有 RenderPass 快照的包无法验证这一差异。
+
+可选的 `--tail-radius-ms 200` 在共同覆盖的帧中计算 GPU P95。每个达到 P95 的帧与附近低于 P95 的帧配对，要求两帧命令各有至少两次频率读数，合并频率极差不超过 3 MHz。先选相机时间最接近的帧对，每帧最多使用一次。没有切出或没有 Opaque 内部读数的帧同样可以入选。
+
+`summary.tail_controls.pairs` 记录慢帧和对照帧编号。`region_hits` 分别统计两侧有多少帧发生过与区域采样窗口匹配的切出。`mean_delta_ms` 是慢帧减对照帧的配对均值，`gpu = switch + residual`。只把 `region`、`display`、`unmatched` 和 `ambiguous` 计入切出，`region_minus8` 与 `region_plus8` 是人为平移 8 ms 的对照。时间窗口吻合只表明存在关联，不能由此确认是哪一个 GPU 上下文抢占了应用。先检查 `trace_issues`、有效配对数量和快照粒度，再跨轮次比较。
 
 在带 `MGIP_FRAME_TRACE` 的 Android 播放包中，`--submit-phase-us` 选择相对屏幕刷新的提交偏移，单位为微秒。默认值 0 关闭实验。下面的 8100 是本机实验值，其他设备要先测量显示合成窗口。
 
