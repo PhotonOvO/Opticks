@@ -40,6 +40,7 @@ param(
   [switch]$OpaqueRadiusOrder,
   [switch]$FixedWorldMdi,
   [switch]$CutoutRanges,
+  [switch]$PackGBufferDraws,
   [switch]$InlineGBufferFactors,
   [switch]$GrassBlocks,
   [switch]$SpatialBounds
@@ -77,6 +78,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_OPAQUE_RADIUS_ORDER=$($OpaqueRadiusOrder.IsPresent)",
   "-DMGIP_FIXED_WORLD_MDI=$($FixedWorldMdi.IsPresent)",
   "-DMGIP_CUTOUT_RANGES=$($CutoutRanges.IsPresent)",
+  "-DMGIP_PACK_GBUFFER_DRAWS=$($PackGBufferDraws.IsPresent -or $InlineGBufferFactors.IsPresent)",
   "-DMGIP_INLINE_GBUFFER_FACTORS=$($InlineGBufferFactors.IsPresent)",
   "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
   "-DMGIP_SPATIAL_BOUNDS=$($SpatialBounds.IsPresent)",
