@@ -57,7 +57,7 @@ def check_tile_lighting(asm, *, early, compare):
         raise ValueError("Expected four matching gathers per CSM filter")
 
 
-def check_tile_varyings(asm, *, mixed=False, framebuffer_uv=False):
+def check_tile_varyings(asm, *, mixed=False, framebuffer_uv=False, inline_factors=False):
     """Budget the MDI user outputs in 32-bit components, excluding SV_Position."""
     outputs = re.findall(r"(%entryPointParam_vertexMdiMain_\w+)\s*=\s*OpVariable %(\w+) Output\b", asm)
     flat = set(re.findall(r"OpDecorate (%\w+) Flat\b", asm))
@@ -72,12 +72,14 @@ def check_tile_varyings(asm, *, mixed=False, framebuffer_uv=False):
         total += components
         if name in flat:
             material += components
-    flat_budget = 8 if mixed else 10
+    flat_budget = (8 if mixed else 10) - (4 if inline_factors else 0)
     # UV, normal, tangent, handedness, previous clip XYW, optional current clip XY.
     total_budget = (12 if framebuffer_uv else 14) + flat_budget
     if total > total_budget or material > flat_budget:
         raise ValueError(f"Tile MDI varying budget exceeded: {total}/{total_budget} components, "
                          f"{material}/{flat_budget} flat")
+    if material != flat_budget:
+        raise ValueError(f"Tile MDI material encoding mismatch: {material} flat, expected {flat_budget}")
 
 
 def check_gbuffer_draws(asm, *, packed):
@@ -175,7 +177,8 @@ def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
     cache = (build / "CMakeCache.txt").read_text()
     framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
-    packed_draws = bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
+    inline_factors = bool(re.search(r"(?mi)^MGIP_INLINE_GBUFFER_FACTORS:\w+=(?:on|true|1|yes|y)$", cache))
+    packed_draws = inline_factors or bool(re.search(r"(?mi)^MGIP_PACK_GBUFFER_DRAWS:\w+=(?:on|true|1|yes|y)$", cache))
     uniform = bool(re.search(r"(?mi)^MGIP_DRAW_UNIFORM_TEXTURES:\w+=(?:on|true|1|yes|y)$", cache))
     alpha_base = bool(re.search(r"(?mi)^MGIP_ALPHA_UNIFORM_BASE:\w+=(?:on|true|1|yes|y)$", cache))
     early_tile_inputs = bool(re.search(r"(?mi)^MGIP_EARLY_TILE_INPUTS:\w+=(?:on|true|1|yes|y)$", cache))
@@ -251,7 +254,8 @@ def check(build, sdk, tile, hiz=False):
                 check_gbuffer_draws(asm, packed=packed_draws)
                 check_opaque_instances(asm, enabled=instancing)
                 check_mdi_textures(asm, uniform=uniform, alpha_base=alpha_base)
-                check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv)
+                check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv,
+                                    inline_factors=inline_factors)
                 mapping = re.search(r'OpMemberName (%\w+) (\d+) "framebufferToUnjitteredUv"', asm)
                 if bool(mapping) != framebuffer_uv or (mapping and
                         f"OpMemberDecorate {mapping[1]} {mapping[2]} Offset 800" not in asm):

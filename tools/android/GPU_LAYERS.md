@@ -281,6 +281,14 @@ Android Tile Deferred 构建提供两个独立的实验开关，均默认关闭�
 
 固定镜头与移动路线的整帧 P95 分开报告。设置每个选项为 `OFF` 可以恢复原路径。
 
+### 减少 GBuffer 材质参数的顶点输出
+
+在 Android Tile 构建中给 `build_m60.ps1` 增加 `-InlineGBufferFactors`，或设置 `MGIP_INLINE_GBUFFER_FACTORS=ON`。默认关闭。它会同时启用原有的 192 字节 GBuffer 绘制记录。用默认版、仅开启 `MGIP_PACK_GBUFFER_DRAWS` 的版本和新选项分别编译，可以区分记录布局和着色器接口的变化。
+
+法线强度、颜色因子透明度、裁剪阈值分别为 1、1、0.5，且无需 AO 或自发光时，直接在 `extraDraw` 中传递符号位为零的 FP32 粗糙度或光泽度。其他情况用最高位标识回读，低 30 位给出原始记录索引，位 30 指示额外的 AO 或自发光计算。两条路径都保留原先的法线强度和裁剪精度。
+
+混合精度的 MDI 材质平坦输出从 8 个 32 位分量缩至 4 个，全精度从 10 个缩至 6 个。编译器可能已经删去 Opaque 未用到的输入。结合实际 FS 的 `flat.b` 和条件读取指令核对变化，不能直接把接口缩减量当作显存流量。独立计时轮检查整帧 P95 与 P99，同时对照固定机位的 Opaque 和 Alpha 图元、裁剪输出、像素调用与画面。
+
 ### 重复静态网格的实例化
 
 `build_m60.ps1 -Profile tilehizlod -Height 720 -OpaqueInstancing` 在已有 Android 构建参数上启用 `MGIP_OPAQUE_INSTANCING`。默认关闭，与 `MGIP_OPAQUE_PROBE` 互斥。排序着色器每个工作组需要 30,980 字节共享内存，使用前确认目标 GPU 的计算着色器共享内存容量。每个在途帧的剔除缓冲额外预留一个命令区，每个容量槽增加 20 字节。

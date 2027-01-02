@@ -187,6 +187,14 @@ class GBufferTests(unittest.TestCase):
         compact = surface.replace(varying("smooth5", "v2float"), "")
         check_tile_varyings(material + compact, framebuffer_uv=True)
         check_tile_varyings(packed + compact, mixed=True, framebuffer_uv=True)
+        inline = varying("flat0", "uint", True) + varying("flat2", "uint", True)
+        for mixed, kind in ((False, "v4float"), (True, "v2uint")):
+            attrs = inline + varying("flat1", kind, True) + surface
+            check_tile_varyings(attrs, mixed=mixed, inline_factors=True)
+            with self.assertRaisesRegex(ValueError, "encoding mismatch"):
+                check_tile_varyings(attrs, mixed=mixed)
+            with self.assertRaisesRegex(ValueError, "budget"):
+                check_tile_varyings(attrs + varying("extra", "float", True), mixed=mixed, inline_factors=True)
         with self.assertRaisesRegex(ValueError, "22/20"):
             check_tile_varyings(packed + surface, mixed=True, framebuffer_uv=True)
         with self.assertRaisesRegex(ValueError, "24/22"):

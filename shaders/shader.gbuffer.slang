@@ -158,7 +158,9 @@ struct VertexOutputMdi
 #else
     nointerpolation float4 baseColor : TEXCOORD7;
 #endif
+#ifndef MGIP_INLINE_GBUFFER_FACTORS
     nointerpolation float4 surface : TEXCOORD8;
+#endif
     nointerpolation uint extraDraw : TEXCOORD9;
     float3 previousClip : TEXCOORD5;
 #ifndef MGIP_FRAMEBUFFER_UV
@@ -265,8 +267,12 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
     // coverage nor the gloss-to-roughness conversion is quantized.
     output.colorMetal = uint2(packHalf2x16(mdiDraw.baseColorFactor.rg),
                               packHalf2x16(float2(mdiDraw.baseColorFactor.b, mdiDraw.metallicFactor)));
+#ifndef MGIP_INLINE_GBUFFER_FACTORS
     output.surface = float4(mdiDraw.baseColorFactor.a, mdiDraw.roughnessFactor,
                             mdiDraw.normalScale, mdiDraw.alphaCutoff);
+#endif
+#elif defined(MGIP_INLINE_GBUFFER_FACTORS)
+    output.baseColor = float4(mdiDraw.baseColorFactor.rgb, mdiDraw.metallicFactor);
 #else
     output.baseColor = mdiDraw.baseColorFactor;
     output.surface = float4(mdiDraw.metallicFactor, mdiDraw.roughnessFactor,
@@ -468,15 +474,43 @@ GBufferOutput shadeMdiSurface(VertexOutputMdi input, bool isFrontFace, bool mask
 #ifdef MGIP_MOBILE_FP16
     float2 rg = unpackHalf2x16ToFloat(input.colorMetal.x);
     float2 bm = unpackHalf2x16ToFloat(input.colorMetal.y);
+#ifdef MGIP_INLINE_GBUFFER_FACTORS
+    draw.baseColorFactor.rgb = float3(rg, bm.x);
+#else
     draw.baseColorFactor = float4(rg, bm.x, input.surface.x);
+#endif
     draw.metallicFactor = bm.y;
+#elif defined(MGIP_INLINE_GBUFFER_FACTORS)
+    draw.baseColorFactor.rgb = input.baseColor.rgb;
+    draw.metallicFactor = input.baseColor.w;
 #else
     draw.baseColorFactor = input.baseColor;
     draw.metallicFactor = input.surface.x;
 #endif
+#ifdef MGIP_INLINE_GBUFFER_FACTORS
+    // The sign bit distinguishes an inline FP32 roughness from a record
+    // reference. Bit 30 on references enables the optional AO/emission path.
+    const uint payload = input.extraDraw;
+    input.extraDraw = 0u;
+    draw.baseColorFactor.a = 1.0;
+    draw.roughnessFactor = asfloat(payload);
+    draw.normalScale = 1.0;
+    draw.alphaCutoff = 0.5;
+    if ((payload & 0x80000000u) != 0u)
+    {
+        const uint record = payload & 0x3fffffffu;
+        const GBufferDraw factors = drawData[record];
+        draw.baseColorFactor.a = factors.baseColorFactor.a;
+        draw.roughnessFactor = factors.roughnessFactor;
+        draw.normalScale = factors.normalScale;
+        draw.alphaCutoff = factors.alphaCutoff;
+        if ((payload & 0x40000000u) != 0u) input.extraDraw = record + 1u;
+    }
+#else
     draw.roughnessFactor = input.surface.y;
     draw.normalScale = input.surface.z;
     draw.alphaCutoff = input.surface.w;
+#endif
 #else
     const DrawUniformsStorage draw = drawData[input.drawIndex];
 #endif

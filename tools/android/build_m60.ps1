@@ -34,6 +34,7 @@ param(
   [switch]$ImmersivePlayback,
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
+  [switch]$InlineGBufferFactors,
   [switch]$GrassBlocks,
   [switch]$SpatialBounds
 )
@@ -64,6 +65,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_ROTATED_PRESENT=$($RotatedPresent.IsPresent)",
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
+  "-DMGIP_INLINE_GBUFFER_FACTORS=$($InlineGBufferFactors.IsPresent)",
   "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
   "-DMGIP_SPATIAL_BOUNDS=$($SpatialBounds.IsPresent)",
   "-DMGIP_COMPACT_RASTER=$($Profile -ne 'full')",

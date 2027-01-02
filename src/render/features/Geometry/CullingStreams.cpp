@@ -1403,7 +1403,11 @@ using namespace frame_detail;
 		// dirty range and use the absolute draw index for the fragment lookup.
 		auto* mapped = static_cast<std::byte*>(m_runtime.device().mapBuffer(frameUserData.gbufferMdiDrawDataBuffer));
 		if (!mapped) return;
+#ifdef MGIP_INLINE_GBUFFER_FACTORS
+		writeGBufferDraws<true>(mapped + offset, firstDrawIndex, drawData);
+#else
 		writeGBufferDraws(mapped + offset, firstDrawIndex, drawData);
+#endif
 #else
 		writeHostVisibleBufferRange(m_runtime.device(), frameUserData.gbufferMdiDrawDataBuffer,
 		                            offset, drawData.data(), drawData.size_bytes());

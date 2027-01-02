@@ -1,5 +1,7 @@
 #include "../../src/render/features/Geometry/GBufferDraw.h"
 #include <array>
+#include <bit>
+#include <cmath>
 
 int main()
 {
@@ -53,5 +55,27 @@ int main()
         return 3;
     draws[1].emissiveTextureIndex = -1;
     if (demo::packGBufferDraw(draws[1], 0).extraDraw != 1) return 4;
+
+    d.baseColorFactor.a = 1.0f;
+    d.normalScale = 1.0f;
+    d.alphaCutoff = 0.5f;
+    for (float roughness : {0.f, 0.81f, 1.f, 2.f})
+    {
+        d.roughnessFactor = roughness;
+        if (demo::packGBufferDraw<true>(d, 15).extraDraw != std::bit_cast<uint32_t>(roughness))
+            return 5;
+    }
+    for (auto field : {&d.normalScale, &d.baseColorFactor.a, &d.alphaCutoff})
+    {
+        const float value = *field;
+        *field = std::nextafter(value, 0.f);
+        if (demo::packGBufferDraw<true>(d, 0).extraDraw != 0x80000000u) return 6;
+        *field = value;
+    }
+    d.roughnessFactor = -0.f;
+    if (demo::packGBufferDraw<true>(d, 3).extraDraw != 0x80000003u) return 7;
+    demo::writeGBufferDraws<true>(reinterpret_cast<std::byte*>(target.data() + 1), 19, draws);
+    if (target[1].extraDraw != 0xc0000013u || target[2].extraDraw != 0xc0000014u ||
+        target.front().extraDraw != 42 || target.back().extraDraw != 42) return 8;
     return 0;
 }
