@@ -883,6 +883,12 @@ static const uint kOrderThreads = 128u;
 groupshared uint binCounts[kOpaqueBins];
 groupshared uint binOffsets[kOpaqueBins];
 groupshared uint opaqueKeys[kOpaqueCapacity];
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+// Eight counters per original distance bin. The material tag only affects
+// order. It never determines a draw's vertex, index or descriptor address.
+static const uint kMaterialBins = 8u;
+groupshared uint materialOffsets[kOpaqueBins * kMaterialBins];
+#endif
 
 #ifdef MGIP_OPAQUE_INSTANCING
 // The complete workgroup, including the distance bins, uses 30,980 bytes.
@@ -1017,6 +1023,17 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
     if(count < 2u || count > kOpaqueCapacity || base > 65535u || gpuCullingUniforms.cullingControls.z > 0.5)
         return;
 
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+    // Reserve the top three bits of the 16-bit object ID only when all IDs
+    // fit in 13 bits. Small lists retain the original single histogram.
+    const bool byMaterial = gpuCullingUniforms.cameraUp.w > 0.5 && count >= 256u && base <= 8192u;
+    if (byMaterial)
+    {
+        for (uint i = lane; i < kOpaqueBins * kMaterialBins; i += kOrderThreads)
+            materialOffsets[i] = 0u;
+    }
+    else
+#endif
     if(lane < kOpaqueBins)
         binCounts[lane] = 0u;
     GroupMemoryBarrierWithGroupSync();
@@ -1064,11 +1081,39 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
 #endif
         const uint bin = uint(min(log2(distanceSquared) * 2.5, float(kOpaqueBins - 1u)));
         uint rank;
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+        if (byMaterial)
+        {
+            const uint tag = gpuCullObjects[id].lodLevels[2]._padding & (kMaterialBins - 1u);
+            InterlockedAdd(materialOffsets[bin * kMaterialBins + tag], 1u, rank);
+            opaqueKeys[i] = (tag << 29u) | (id << 16u) | (bin << 11u) | rank;
+            continue;
+        }
+#endif
         InterlockedAdd(binCounts[bin], 1u, rank);
         opaqueKeys[i] = (id << 16u) | (bin << 11u) | rank;
     }
 
     GroupMemoryBarrierWithGroupSync();
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+    if (byMaterial)
+    {
+        if (lane < kOpaqueBins)
+        {
+            uint sum = 0u;
+            [unroll]
+            for (uint j = 0u; j < kMaterialBins; ++j)
+            {
+                const uint slot = lane * kMaterialBins + j;
+                const uint size = materialOffsets[slot];
+                materialOffsets[slot] = sum;
+                sum += size;
+            }
+            binCounts[lane] = sum;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+#endif
     if(lane < kOpaqueBins)
     {
         uint offset = 0u;
@@ -1095,6 +1140,15 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
         const uint key = opaqueKeys[i];
         const uint bin = (key >> 11u) & (kOpaqueBins - 1u);
         const uint rank = key & (kOpaqueCapacity - 1u);
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+        if (byMaterial)
+        {
+            const uint local = materialOffsets[bin * kMaterialBins + (key >> 29u)];
+            const uint id = (key >> 16u) & 8191u;
+            indirectCommands[base + binOffsets[bin] + local + rank] = indirectCommands[id];
+            continue;
+        }
+#endif
 #ifdef MGIP_OPAQUE_PROBE
         if (split != 0u)
         {

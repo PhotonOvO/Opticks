@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 from check_m60_spirv import (check_fixed_world, check_fullscreen_write, check_gbuffer_draws, check_index_ranges, check_mdi_textures,
-                             check_opaque_instances, check_precision, check_tile_lighting, check_tile_varyings)
+                             check_material_order, check_opaque_instances, check_precision, check_tile_lighting,
+                             check_tile_varyings)
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
@@ -83,6 +84,24 @@ class PresentationTests(unittest.TestCase):
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_material_order_guards_object_index(self):
+        asm = """OpEntryPoint GLCompute %orderOpaqueMain "orderOpaqueMain" %materialOffsets
+%materialOffsets = OpVariable %arrayPointer Workgroup
+%orderOpaqueMain = OpFunction %void None %type
+OpUGreaterThanEqual %bool %count %uint_256
+OpULessThanEqual %bool %base %uint_8192
+OpShiftLeftLogical %uint %tag %uint_29
+OpShiftRightLogical %uint %key %uint_29
+OpBitwiseAnd %uint %id %uint_8191
+OpFunctionEnd"""
+        check_material_order("", enabled=False)
+        check_material_order(asm, enabled=True)
+        with self.assertRaises(ValueError):
+            check_material_order(asm, enabled=False)
+        for token in ("orderOpaqueMain", "Workgroup", "8192", "8191", "256", "29"):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                check_material_order(asm.replace(token, "unused"), enabled=True)
+
     def test_fixed_world_defaults_to_general_vertex_shader(self):
         shader = """OpDecorate %fixedWorld SpecId 22
 %fixedWorld = OpSpecConstant %uint 0

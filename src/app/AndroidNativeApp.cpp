@@ -219,6 +219,11 @@ public:
     __system_property_get("debug.mgip.submit_phase_us", phase);
     const long phaseUs = std::strtol(phase, &end, 10);
     frame_trace::submitPhaseUs = *end == 0 && phaseUs > 0 && phaseUs <= 16666 ? int(phaseUs) : 0;
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+    char order[PROP_VALUE_MAX]{};
+    if (__system_property_get("debug.mgip.material_order", order) == 1 && order[0] >= '0' && order[0] <= '2')
+        frame_trace::materialOrder = unsigned(order[0] - '0');
+#endif
     char spare[PROP_VALUE_MAX]{};
     frame_trace::sparePresentImage = frame_trace::submitPhaseUs != 0 &&
         __system_property_get("debug.mgip.spare_image", spare) == 1 && spare[0] == '1';

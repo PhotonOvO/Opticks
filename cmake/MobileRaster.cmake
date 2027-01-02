@@ -29,6 +29,7 @@ option(MGIP_OPAQUE_INSTANCING "Group identical visible static meshes inside the 
 option(MGIP_SHARE_RASTER_GEOMETRY "Reuse identical static opaque geometry in Android raster uploads" OFF)
 option(MGIP_GROUND_ORDER "Delay broad, flat ground in the Android opaque distance sort" OFF)
 option(MGIP_OPAQUE_RADIUS_ORDER "Include bounding radius in Android opaque distance bins" OFF)
+option(MGIP_OPAQUE_MATERIAL_ORDER "Subdivide Android opaque distance bins by material" OFF)
 option(MGIP_FIXED_WORLD_MDI "Specialize stationary GBuffer draws in Android software-grass playback" OFF)
 option(MGIP_GRASS_BLOCKS "Store software grass visibility in 8x4 pixel blocks" OFF)
 
@@ -66,6 +67,14 @@ if(MGIP_FIXED_WORLD_MDI)
     message(FATAL_ERROR "Fixed-world MDI requires Android tile LOD playback without instancing or probes")
   endif()
   add_compile_definitions(MGIP_FIXED_WORLD_MDI=1)
+endif()
+
+if(MGIP_OPAQUE_MATERIAL_ORDER)
+  if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD AND MGIP_DEPTH_PYRAMID)
+      OR MGIP_OPAQUE_INSTANCING OR MGIP_OPAQUE_PROBE)
+    message(FATAL_ERROR "Opaque material ordering requires Android tile depth playback with raster LOD, no instancing or probes")
+  endif()
+  add_compile_definitions(MGIP_OPAQUE_MATERIAL_ORDER=1)
 endif()
 
 if(MGIP_OPAQUE_INSTANCING)

@@ -389,6 +389,16 @@ Android Tile Deferred 构建提供两个独立的实验开关，均默认关闭�
 
 深度引导命令先写入，保持下一帧的遮挡输入。草地、动画、网格着色器路径、未知或失效的边界使用原路径。对照时在同一个固定镜头关闭抖动，检查 Opaque 的 IA、VS、裁剪输出、FS 和重复截图。之后分别关闭计数器测同一路线的整帧 P95、P99、超预算帧及呈现间隔。剔除通过零索引数实现，MDI 命令数可以保持不变。
 
+### 在距离档内按材质分组
+
+`build_m60.ps1 -Profile tilehizlod -OpaqueMaterialOrder` 启用 `MGIP_OPAQUE_MATERIAL_ORDER`，默认关闭。它与 `MGIP_OPAQUE_INSTANCING`、`MGIP_OPAQUE_PROBE` 互斥。比较同一个 APK 时可保持 `-FixedWorldMdi` 开启。不要同时更改 GBuffer 绘制记录布局。
+
+保留原有 32 个距离档，使用材质索引的低三位在每个距离档内分为 8 组。标签放在第三个 LOD 的预留字段。标签碰撞只影响顺序，写回时仍按完整的原始对象索引复制间接命令。此路径只用于持久化物体、256 至 2048 个可见不透明绘制、最多 8192 个场景对象。小列表和大对象表沿用原距离排序。原有不参与排序的情况仍直接返回。
+
+带 `MGIP_FRAME_TRACE` 的测试包在启动时读取 `debug.mgip.material_order`。用 0 强制距离排序，1 请求距离档内分组，2 让每四帧按 ABBA 或 BAAB 交错并改变起始模式。运行前保存属性并在结束后还原。`material_order 帧号 请求状态` 表示 CPU 写给剔除着色器的请求，实际是否达到可见绘制数阈值由 GPU 决定。缺失记录和帧号错位的样本不能用于对照。
+
+先核对 `orderOpaqueMain`、`gpuCullingMain` 与两条 GBuffer 管线的 ISA。固定镜头用统计查询核对输入图元、VS 调用、裁剪输出和 FS 调用。档内换序可能改变提前深度剔除和共面像素的结果。分别检查画质、完整命令读取量、切出重叠时间与独立计时的整帧 P95，不能用材质切换次数替代实际采样。
+
 ### GBuffer 静止模型的顶点程序
 
 在 Android 的 `tilehizlod` 回放中，给 `build_m60.ps1` 加 `-FixedWorldMdi` 可构建额外的 Opaque 和 Alpha 两条 GBuffer 管线。CMake 选项 `MGIP_FIXED_WORLD_MDI` 默认关闭，和 `MGIP_OPAQUE_PROBE`、`MGIP_OPAQUE_INSTANCING` 分开测试。每帧仍只使用一对管线，绘制顺序和 MDI 数量保持不变。

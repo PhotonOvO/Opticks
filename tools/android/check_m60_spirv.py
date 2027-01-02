@@ -215,6 +215,26 @@ def check_opaque_instances(asm, *, enabled):
         raise ValueError("Expected logical instance relative to BaseInstance")
 
 
+def check_material_order(asm, *, enabled):
+    """The distance sort borrows three high object bits only on the guarded path."""
+    if not enabled:
+        if "%materialOffsets" in asm:
+            raise ValueError("Unexpected material order histogram")
+        return
+    users = re.findall(r'OpEntryPoint (\w+) %\w+ "(\w+)" [^\n]*%materialOffsets\b', asm)
+    if users != [("GLCompute", "orderOpaqueMain")] or not re.search(
+            r"%materialOffsets\s*=\s*OpVariable %\w+ Workgroup\b", asm):
+        raise ValueError("Missing workgroup histogram in the opaque ordering pass")
+    body = re.search(r"%orderOpaqueMain\s*=\s*OpFunction\b(.*?)OpFunctionEnd", asm, re.S)
+    required = (r"OpUGreaterThanEqual %bool %\w+ %uint_256\b",
+                r"OpULessThanEqual %bool %\w+ %uint_8192\b",
+                r"OpShiftLeftLogical %uint %\w+ %uint_29\b",
+                r"OpShiftRightLogical %uint %\w+ %uint_29\b",
+                r"OpBitwiseAnd %uint %\w+ %uint_8191\b")
+    if not body or not all(re.search(pattern, body[1]) for pattern in required):
+        raise ValueError("Expected guarded 13-bit object index and 3-bit material tag")
+
+
 def check_index_ranges(asm, *, enabled, spatial=False):
     """Keep the culling record in sync with GPUSceneRegistry, including the no-range build."""
     array = re.search(r"(%\w+)\s*=\s*OpTypeRuntimeArray (%GPUCullObject\w*)\b", asm)
@@ -246,6 +266,7 @@ def check(build, sdk, tile, hiz=False):
     spatial = bool(re.search(r"(?mi)^MGIP_SPATIAL_BOUNDS:\w+=(?:on|true|1|yes|y)$", cache))
     instancing = bool(re.search(r"(?mi)^MGIP_OPAQUE_INSTANCING:\w+=(?:on|true|1|yes|y)$", cache))
     fixed_world = bool(re.search(r"(?mi)^MGIP_FIXED_WORLD_MDI:\w+=(?:on|true|1|yes|y)$", cache))
+    material_order = bool(re.search(r"(?mi)^MGIP_OPAQUE_MATERIAL_ORDER:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -341,6 +362,7 @@ def check(build, sdk, tile, hiz=False):
             raise ValueError("Depth pyramid binding does not match the visibility profile")
         if module == "shader.gpu_culling" and tile and static_depth:
             check_index_ranges(asm, enabled=ranges, spatial=spatial)
+            check_material_order(asm, enabled=material_order)
             slots = re.findall(r"OpAccessChain %\w+ %depthPyramidTexture %(\w+)", asm)
             if not slots or not set(slots) <= {"int_0", "uint_0"}:
                 raise ValueError("Mobile Hi-Z reads must use a single mip-chain descriptor")

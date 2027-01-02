@@ -1,5 +1,8 @@
 #include "../../frame/FrameSubmission.h"
 #include "../../diagnostics/OpaqueProbe.h"
+#if defined(MGIP_OPAQUE_MATERIAL_ORDER) && defined(MGIP_FRAME_TRACE)
+#include "../../../core/FrameTrace.h"
+#endif
 #include "../../gpu_scene/SceneAssetResources.h"
 #include <utility>
 
@@ -326,6 +329,20 @@ using namespace frame_detail;
 		auto uniforms = buildGPUCullingUniforms(params, objectCount);
 #ifdef MGIP_OPAQUE_PROBE
 		uniforms.cameraUp.w = opaque_probe::frontEndControl(m_frames.m_perFrame.frameCounter);
+#elif defined(MGIP_OPAQUE_MATERIAL_ORDER)
+		bool requestMaterialOrder = useExternalPersistentObjects;
+#ifdef MGIP_FRAME_TRACE
+		const auto frameNumber = m_frames.m_perFrame.frameCounter;
+		// Mode 2 balances both paths within each four-frame span.
+		const uint32_t index = static_cast<uint32_t>(frameNumber) - 1u;
+		const uint32_t flip = ((index >> 2u) * 2654435769u) >> 31u;
+		const bool sample = ((index ^ (index >> 1u) ^ flip) & 1u) != 0;
+		requestMaterialOrder &= frame_trace::materialOrder == 1 || (frame_trace::materialOrder == 2 && sample);
+		if (frame_trace::trace)
+			std::fprintf(frame_trace::trace, "material_order %llu %u\n",
+			             static_cast<unsigned long long>(frameNumber), unsigned(requestMaterialOrder));
+#endif
+		uniforms.cameraUp.w = requestMaterialOrder ? 1.0f : 0.0f;
 #endif
 		writeHostVisibleBuffer(m_runtime.device(), frameUserData.gpuCullingUniformBuffer, &uniforms, sizeof(uniforms));
 	}

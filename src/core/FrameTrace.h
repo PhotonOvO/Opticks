@@ -19,6 +19,9 @@ inline bool clockBounds = false;
 // The playback app has one swapchain and submits on its render thread.
 inline int submitPhaseUs = 0;
 inline bool sparePresentImage = false;
+#ifdef MGIP_OPAQUE_MATERIAL_ORDER
+inline unsigned materialOrder = 1;
+#endif
 inline uint32_t nextPresentId = 0;
 inline MobileSubmitTiming submitTiming;
 

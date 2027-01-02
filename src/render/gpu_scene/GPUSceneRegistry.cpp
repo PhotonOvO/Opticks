@@ -799,6 +799,10 @@ namespace demo
 #ifdef MGIP_OPAQUE_INSTANCING
 		static_assert(shaderio::LGPUCullDerivedLodCount >= 3);
 		object.lodLevels[2]._padding = desc.visible ? desc.opaqueGroup : 0u;
+#elif defined(MGIP_OPAQUE_MATERIAL_ORDER)
+		// Opaque ordering only needs a locality hint, never a material lookup.
+		static_assert(shaderio::LGPUCullDerivedLodCount >= 3);
+		object.lodLevels[2]._padding = desc.materialIndex & 7u;
 #endif
 #ifdef MGIP_CUTOUT_RANGES
 		// Cutouts never enter the opaque bootstrap or the opaque instance groups.
