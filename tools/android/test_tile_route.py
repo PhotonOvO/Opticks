@@ -64,12 +64,25 @@ class TileRouteTest(unittest.TestCase):
         self.assertAlmostEqual(row["AOPass_switch_ms"], .0004)
         self.assertAlmostEqual(row["AOPass_net_ms"], .0096)
         self.assertAlmostEqual(row["AOPass_boundary_ms"], .0081)
+        self.assertAlmostEqual(row["kernelGTAO_switch_ms"], .0002)
+        self.assertAlmostEqual(row["ao_gap_switch_ms"], .0001)
+        self.assertAlmostEqual(row["kernelAODenoise_switch_ms"], .0001)
+        self.assertAlmostEqual(row["kernelGTAO_net_ms"], .0007)
+        self.assertAlmostEqual(row["ao_gap_net_ms"], 0)
+        self.assertAlmostEqual(row["kernelAODenoise_net_ms"], .0008)
         self.assertAlmostEqual(row["clear_color_image_net_ms"], .0009)
         self.assertAlmostEqual(row["blit_image_net_ms"], .0009)
         self.assertEqual(row["ForwardPass_switch_ms"], 0)
         self.assertNotIn("AOPass_ms", analyze(self.trace, self.log, self.programs, 1, 1)[0][0])
         with self.assertRaisesRegex(ValueError, "post sequence"):
             analyze(self.trace, self.log, self.programs, 1, 1, post=True)
+
+    def test_post_rejects_inverted_or_overlapping_ao_dispatches(self):
+        spans, log = self.post_trace()
+        for begin, end in [(5899, 6900), (6000, 5999), (6000, 6000)]:
+            spans[2] = ("kernelAODenoise", begin, end)
+            with self.assertRaisesRegex(ValueError, "AO dispatch"):
+                post_timings([dict(frame=2, gpu_ms=1)], [spans], log, lambda a, b: 0)
 
     def test_post_requires_exact_tail_and_matching_timers(self):
         spans, log = self.post_trace()

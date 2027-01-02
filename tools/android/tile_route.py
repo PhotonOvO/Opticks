@@ -235,6 +235,19 @@ def post_timings(rows, frames, log, overlap, *, direct=False):
         index = len(spans) - len(expected)
         for name, group in events.items():
             start = spans[index][1]
+            if name == "AOPass":
+                first_end, second_begin, second_end = spans[index][2], spans[index + 1][1], spans[index + 1][2]
+                if not start < first_end <= second_begin < second_end:
+                    raise ValueError(f"Invalid AO dispatch order at frame {frame}")
+                # The gap includes all observed work between the two markers.
+                # It is not a measurement of pure memory-barrier latency.
+                for label, a, b in ((group[0], start, first_end), ("ao_gap", first_end, second_begin),
+                                    (group[1], second_begin, second_end)):
+                    away = overlap(a, b) if b > a else 0
+                    if not 0 <= away <= b - a:
+                        raise ValueError(f"Invalid AO switch overlap at frame {frame}")
+                    row[label + "_switch_ms"] = away / 1e6
+                    row[label + "_net_ms"] = (b - a - away) / 1e6
             index += len(group)
             stop = spans[index - 1][2]
             raw = timers[frame][name]
