@@ -16,6 +16,61 @@ def sample(frame, phase, mhz=765, duration=4):
 
 
 class CompareRoutePressureTest(unittest.TestCase):
+    def test_p95_budget_replaces_whole_pairs_and_splits_rank_interactions(self):
+        # With two pairs P95 is the max. Replacing the fast group first
+        # leaves the max unchanged. Replacing it last raises it by 4 ms.
+        a = [sample(1, 1., duration=8), sample(2, 2., duration=1)]
+        b = [sample(1, 1., duration=2), sample(2, 2., mhz=660, duration=6)]
+        rows, report = compare(list(zip(a, b)), 3)
+        budget = report["tail"]
+        self.assertEqual((budget["baseline_p95_ms"], budget["candidate_p95_ms"]), (17, 15))
+        self.assertEqual(budget["delta_p95_ms"], -2)
+        self.assertEqual(budget["delta_p99_ms"], -2)
+        self.assertEqual([r["baseline_tail"] for r in rows], [1, 0])
+        self.assertEqual([r["candidate_tail"] for r in rows], [0, 1])
+        groups = {r["frequency_group"]: r for r in budget["groups"]}
+        self.assertEqual(groups["same_frequency"]["p95_contribution_ms"], -4)
+        self.assertEqual(groups["lower_frequency"]["p95_contribution_ms"], 2)
+        self.assertEqual(groups["same_frequency"]["left_tail"], 1)
+        self.assertEqual(groups["lower_frequency"]["entered_tail"], 1)
+        self.assertEqual(groups["unclassified"]["frames"], 0)
+        self.assertNotIn("baseline_p95_ms", groups["unclassified"])
+
+    def test_tail_uses_nearest_rank_including_ties_and_unclassified_pairs(self):
+        a = [sample(i, i, duration=i) for i in range(1, 21)]
+        b = [dict(row) for row in a]
+        b[-1]["samples"] = 0
+        b[-1]["gpu_ms"] = 10.
+        b[0]["gpu_ms"] = 27.
+        rows, report = compare(list(zip(a, b)), 3)
+        tail = report["tail"]
+        self.assertEqual((tail["baseline_p95_ms"], tail["candidate_p95_ms"]), (28, 27))
+        self.assertEqual(sum(x["baseline_tail"] for x in rows), 2)
+        self.assertEqual(sum(x["candidate_tail"] for x in rows), 3)
+        self.assertEqual(sum(r["frames"] for r in tail["groups"]), 20)
+        self.assertAlmostEqual(sum(r["p95_contribution_ms"] for r in tail["groups"]), -1.)
+        self.assertAlmostEqual(sum(r["p99_contribution_ms"] for r in tail["groups"]), -1.)
+        self.assertEqual(next(g for g in tail["groups"] if g["frequency_group"] == "unclassified")["left_tail"], 1)
+
+    def test_tail_budget_zero_for_unchanged_timings_at_mixed_clocks(self):
+        a = [sample(i, i, duration=i / 10) for i in range(130)]
+        b = [sample(i, i, mhz=(765, 600, 820)[i % 3], duration=i / 10) for i in range(130)]
+        rows, report = compare(list(zip(a, b)), 3)
+        for group in report["tail"]["groups"]:
+            self.assertEqual(group["entered_tail"] + group["left_tail"], 0)
+            self.assertEqual(group["p95_contribution_ms"], 0)
+            self.assertEqual(group["p99_contribution_ms"], 0)
+        self.assertEqual(sum(x["baseline_tail"] for x in rows), 7)
+        self.assertEqual(len(rows), 130)
+
+    def test_tail_accepts_single_pass_iterators_and_rejects_invalid_times(self):
+        rows, report = compare(iter([(sample(1, 1), sample(2, 1, duration=3))]), 3)
+        self.assertEqual(report["tail"]["delta_p95_ms"], -1)
+        self.assertEqual(rows[0]["candidate_gpu_ms"], 12)
+        for duration in (-1, float("inf"), float("nan")):
+            with self.assertRaisesRegex(ValueError, "GPU frame time"):
+                compare([(sample(1, 1), dict(sample(2, 1), gpu_ms=duration))], 3)
+
     def test_scene_breakdown_keeps_global_matches_and_marks_missing_counters(self):
         left = [sample(i, t) for i, t in enumerate((61.999, 62.3, 62.7, 64.1))]
         right = [sample(i, t, duration=3) for i, t in enumerate((62.001, 62.3, 62.7, 64.1))]

@@ -2,12 +2,14 @@
 
 import argparse
 import csv
+import itertools
 import json
 import math
 import statistics
 from bisect import bisect_left
 from pathlib import Path
 
+from gpu_layers import distribution
 from qp_timeline import FREQ
 
 TIMES = ("command_mhz", "gpu_ms", "switch_min_ms", "gpu_residual_ms", "other_residual_ms", "cmd_gap_ms",
@@ -106,7 +108,51 @@ def summary(pairs, fields):
     return dict(frames=len(pairs), metrics=metrics)
 
 
+def tail_budget(groups):
+    """Account for changes in matched P95/P99 without adding stage percentiles.
+
+    Replace entire pairs by clock group, averaging the marginal change over
+    all group orders (Shapley values). Only observed frame times enter a rank.
+    Groups describe the two measurements, not the causal effect of DVFS.
+    """
+    times = {name: [(a["gpu_ms"], b["gpu_ms"]) for a, b in pairs]
+             for name, pairs in groups.items()}
+    if any(not math.isfinite(x) or x < 0 for values in times.values() for pair in values for x in pair):
+        raise ValueError("Invalid GPU frame time")
+    names = tuple(name for name, pairs in times.items() if pairs)
+    ranks = {}
+    for size in range(len(names) + 1):
+        for subset in itertools.combinations(names, size):
+            ranks[frozenset(subset)] = distribution(
+                b if name in subset else a for name in names for a, b in times[name])
+    before, after = ranks[frozenset()], ranks[frozenset(names)]
+    report = {"groups": []}
+    for rank in ("p95", "p99"):
+        report[f"baseline_{rank}_ms"] = before[rank]
+        report[f"candidate_{rank}_ms"] = after[rank]
+        report[f"delta_{rank}_ms"] = after[rank] - before[rank]
+    for name, values in times.items():
+        row = dict(frequency_group=name, frames=len(values))
+        flags = [(a >= before["p95"], b >= after["p95"]) for a, b in values]
+        row.update(baseline_tail=sum(a for a, _ in flags), candidate_tail=sum(b for _, b in flags),
+                   entered_tail=sum(b and not a for a, b in flags), left_tail=sum(a and not b for a, b in flags))
+        if values:
+            row["baseline_p95_ms"] = distribution(a for a, _ in values)["p95"]
+            row["candidate_p95_ms"] = distribution(b for _, b in values)["p95"]
+        for rank in ("p95", "p99"):
+            # In a random group ordering, a specific set of k predecessors
+            # occurs with probability 1 / (n * choose(n - 1, k)).
+            row[f"{rank}_contribution_ms"] = math.fsum(
+                (ranks[subset | {name}][rank] - current[rank])
+                / (len(names) * math.comb(len(names) - 1, len(subset)))
+                for subset, current in ranks.items() if name not in subset
+            ) if values else 0.
+        report["groups"].append(row)
+    return report
+
+
 def compare(pairs, tolerance):
+    pairs = list(pairs)
     if not pairs or not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("Need matched frames and a nonnegative frequency tolerance")
     rows, counters = [], []
@@ -130,6 +176,11 @@ def compare(pairs, tolerance):
         rows.append(record)
     report = {k: summary(values, TIMES) for k, values in groups.items()}
     report.update(matched=summary(pairs, TIMES), opaque_counters=summary(counters, (*TIMES, *METRICS)))
+    tail = report["tail"] = tail_budget(groups)
+    for row, (a, b) in zip(rows, pairs, strict=True):
+        row.update(baseline_gpu_ms=a["gpu_ms"], candidate_gpu_ms=b["gpu_ms"],
+                   baseline_tail=int(a["gpu_ms"] >= tail["baseline_p95_ms"]),
+                   candidate_tail=int(b["gpu_ms"] >= tail["candidate_p95_ms"]))
     return rows, report
 
 
@@ -175,7 +226,8 @@ def main():
                   baseline_frames=len(a), candidate_frames=len(b),
                   baseline=str(args.baseline), candidate=str(args.candidate))
     args.out.mkdir(parents=True, exist_ok=True)
-    for name, records in (("pairs.csv", rows), ("seconds.csv", seconds)):
+    for name, records in (("pairs.csv", rows), ("seconds.csv", seconds),
+                          ("tail.csv", report["tail"]["groups"])):
         keys = list(dict.fromkeys(k for row in records for k in row))
         with (args.out / name).open("w", encoding="utf8", newline="") as dest:
             writer = csv.DictWriter(dest, keys)

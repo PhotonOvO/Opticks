@@ -132,6 +132,10 @@ python tools/android/compare_route_pressure.py $baseline $candidate --window 109
 
 另将频率不同的样本分类。如果两帧各自都稳定且两个频率区间相隔超过容差，按候选版高低归入 `higher_frequency` 或 `lower_frequency`。缺测、区间不稳定或无法判定的帧归入 `unclassified`。两次运行可能受温度、时序或调频策略影响，不能只凭分组证明因果关系。
 
+`tail.csv` 和 `comparison.json` 的 `tail` 按同一批配对帧复核整帧 P95、P99。`pairs.csv` 保留双方的 `gpu_ms` 与慢帧标记。某侧时长达到该侧全部配对帧的 P95 就计入慢帧，包含并列项。`entered_tail` 是只有候选版进入慢帧的对数，`left_tail` 反之。另列的组内 P95 只描述该组，不能直接相加。
+
+工具按四个互斥频率组逐组把基线帧时长换成同机位候选帧时长，每次都重新对全部配对帧排序。对所有替换顺序取平均边际差值（Shapley 值），得到 `p95_contribution_ms` 与 `p99_contribution_ms`。每列之和等于对应整帧分位数的候选减基线差值，负数表示缩短。空组贡献为零，组内分位数留空。该分解使用真实整帧时间，说明哪些样本改变了排序，无法单独证明调频的因果效应。带计数器的结果只作诊断，验收仍用独立计时。
+
 `gpu_residual_ms` 为整帧时间减去已知切出下界，仍包括其他等待。`other_residual_ms` 再减去 Opaque 净时长。`tail_ms` 是最后一次光照绘制结束到主通道结束的间隔，`tail_switch_ms` 和 `tail_net_ms` 分别为该间隔与已知切出的交集和剩余部分。比较前检查各集合的镜头覆盖，不能把同频子集当成整圈，也不能用跟踪轮的分位数替代普通版验收。
 
 ### 检查慢帧复现间隔
