@@ -34,6 +34,7 @@ param(
   [switch]$ImmersivePlayback,
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
+  [switch]$GroundOrder,
   [switch]$InlineGBufferFactors,
   [switch]$GrassBlocks,
   [switch]$SpatialBounds
@@ -65,6 +66,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_ROTATED_PRESENT=$($RotatedPresent.IsPresent)",
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
+  "-DMGIP_GROUND_ORDER=$($GroundOrder.IsPresent)",
   "-DMGIP_INLINE_GBUFFER_FACTORS=$($InlineGBufferFactors.IsPresent)",
   "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
   "-DMGIP_SPATIAL_BOUNDS=$($SpatialBounds.IsPresent)",
@@ -214,6 +216,7 @@ try {
   if ($RotatedPresent) { $suffix="-Rotated$suffix" }
   if ($ImmersivePlayback) { $suffix="-Immersive$suffix" }
   if ($OpaqueInstancing) { $suffix="-OpaqueInstancing$suffix" }
+  if ($GroundOrder) { $suffix="-GroundOrder$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }

@@ -980,7 +980,26 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
             center = gpuCullingUniforms.dynamicBounds.xyz;
 #endif
         const float3 delta = center - gpuCullingUniforms.cameraPositionAndMeshletInfo.xyz;
-        const float distanceSquared = max(1.0, dot(delta, delta));
+        float distanceSquared = max(1.0, dot(delta, delta));
+#ifdef MGIP_GROUND_ORDER
+        // A camera over a large pavement slab can be close to its center
+        // even when most of its pixels are behind other opaque surfaces.
+        // Use its diameter as a lower bound only for the ordering key.
+        const float radius = gpuCullObjects[id].sphereCenterRadius.w;
+        const float3 extent = asfloat(uint3(gpuCullObjects[id]._lodPadding0,
+                                           gpuCullObjects[id]._lodPadding1,
+                                           gpuCullObjects[id]._lodPadding2));
+        // Evaluate the bounds together so sorting does not branch per test.
+        const bool ground = all(bool4(radius >= 8.0, min(extent.x, extent.z) > 0.0,
+                                      extent.y >= 0.0, extent.y * 4096.0 <= radius));
+#ifdef MGIP_GPU_SKINNING
+        const bool belowEye = all(bool2(delta.y < -extent.y, (gpuCullObjects[id].flags & LGPUCullFlagSkinned) == 0u));
+#else
+        const bool belowEye = delta.y < -extent.y;
+#endif
+        distanceSquared = select(all(bool2(ground, belowEye)), max(distanceSquared, 4.0 * radius * radius),
+                                 distanceSquared);
+#endif
         const uint bin = uint(min(log2(distanceSquared) * 2.5, float(kOpaqueBins - 1u)));
         uint rank;
         InterlockedAdd(binCounts[bin], 1u, rank);
