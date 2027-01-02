@@ -1,6 +1,8 @@
 #pragma once
 
 #ifdef MGIP_FRAME_TRACE
+#include "MobileSubmitTiming.h"
+#include <cerrno>
 #include <cstdio>
 #include <string>
 #include <time.h>
@@ -14,6 +16,33 @@ inline std::FILE* trace = nullptr;
 inline double lastGpuMs = 0;
 inline bool measureLightingReplay = false;
 inline bool clockBounds = false;
+// The playback app has one swapchain and submits on its render thread.
+inline int submitPhaseUs = 0;
+inline uint32_t nextPresentId = 0;
+inline MobileSubmitTiming submitTiming;
+
+inline int64_t monotonicNs() noexcept
+{
+    timespec stamp{};
+    if (clock_gettime(CLOCK_MONOTONIC, &stamp) != 0) return 0;
+    return int64_t(stamp.tv_sec) * 1'000'000'000 + stamp.tv_nsec;
+}
+
+inline void paceSubmission(unsigned long long frame) noexcept
+{
+    const auto before = monotonicNs();
+    const auto target = submitTiming.deadline(nextPresentId, before, submitPhaseUs);
+    if (target)
+    {
+        const timespec until{time_t(target / 1'000'000'000), long(target % 1'000'000'000)};
+        if (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, nullptr) == EINTR)
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, nullptr);
+    }
+    if (trace)
+        std::fprintf(trace, "submit_phase %llu %u %d %lld %lld %lld\n", frame, nextPresentId,
+                     submitPhaseUs, (long long)before, (long long)target, (long long)monotonicNs());
+}
+
 // Same clock as sample_qprofiler. These are outer CPU bounds, not GPU timestamps.
 inline unsigned long long bootNs() noexcept
 {

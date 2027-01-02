@@ -142,14 +142,15 @@ class Snapshots:
         elif event == "end_cmd_buffer":
             self.active = None
 
-    def intervals(self, first, stop):
+    def intervals(self, first, stop, *, include_draws=True):
         frames = self.frames[first:stop]
         if len(frames) != stop - first or not all(frames):
             raise ValueError("Missing render pass clock snapshots")
         pairs, rejected = set(), set()
         for index, frame in enumerate(frames, first):
             # Deduplicate repeated readbacks only within this clock epoch.
-            pairs.update(self.draws[index])
+            if include_draws:
+                pairs.update(self.draws[index])
             for away, back, error in frame:
                 if error > MAX_EDGE_NS:
                     # A switch can even interrupt recording the snapshot itself.

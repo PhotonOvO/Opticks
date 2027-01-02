@@ -12,6 +12,27 @@ from gpu_layers import analyze, compile_stats, distribution, frame_stats, trace_
 
 
 class LayersTests(unittest.TestCase):
+    def test_submit_phase_checks_actual_waits(self):
+        text = ("submit_phase 120 120 8100 100 300 305\n"
+                "submit_phase 121 121 8100 500 0 520\n"
+                "submit_phase 122 122 8100 700 900 930\n")
+        result = capture_gpu_layers.submit_phase_stats(text, 8100)
+        self.assertEqual((result["frames"], result["slept"]), (2, 1))
+        self.assertEqual(capture_gpu_layers.submit_phase_stats(text, 8100, end=122), result)
+        for end in (121, 123):
+            with self.assertRaises(ValueError):
+                capture_gpu_layers.submit_phase_stats(text, 8100, end=end)
+        for bad in ("", text * 2, text.replace("8100", "8200"), text.replace("930", "899"),
+                    text.replace("700 900", "700 0")):
+            with self.assertRaises(ValueError):
+                capture_gpu_layers.submit_phase_stats(bad, 8100)
+
+    def test_submit_phase_range(self):
+        for value in (-1, 16667, True):
+            with self.assertRaises(ValueError):
+                capture_gpu_layers.Device("test", submit_phase_us=value)
+        self.assertEqual(capture_gpu_layers.Device("test").submit_phase_us, 0)
+
     def test_isa_directory_from_current_process(self):
         for name in ("isa-2425", "isa-2425-Ab09zc"):
             log = f"I OpticksISA: mode=capture dir=/data/user/0/com.opticks.turnip/files/{name} active=1\n"

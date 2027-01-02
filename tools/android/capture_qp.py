@@ -21,8 +21,8 @@ METRICS = (
 
 
 class CounterCapture(RouteCapture):
-    def __init__(self, serial, sweep, *, route_start=None, bars=None):
-        super().__init__(serial, route_start=route_start, bars=bars)
+    def __init__(self, serial, sweep, *, route_start=None, bars=None, submit_phase_us=0):
+        super().__init__(serial, route_start=route_start, bars=bars, submit_phase_us=submit_phase_us)
         self.sweep = sweep
 
     def settings(self, properties):
@@ -136,6 +136,7 @@ def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--submit-phase-us", type=int, default=0, help="60 Hz submit phase in us, 0 disables pacing")
     parser.add_argument("--playback-bars", choices=BAR_MODES, help="Use the optional PlaybackActivity APK")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--sampler", required=True, type=Path)
@@ -157,10 +158,12 @@ def main():
     if args.clock_frames is not None:
         if args.metric or args.sweep or args.perfetto_ms is not None or args.route_start is None:
             parser.error("--clock-frames requires --route-start and no other probes")
-        device = ClockCapture(args.serial, route_start=args.route_start, bars=args.playback_bars)
+        device = ClockCapture(args.serial, route_start=args.route_start, bars=args.playback_bars,
+                              submit_phase_us=args.submit_phase_us)
         metrics = METRICS[:1]
     else:
-        device = CounterCapture(args.serial, args.sweep, route_start=args.route_start, bars=args.playback_bars)
+        device = CounterCapture(args.serial, args.sweep, route_start=args.route_start, bars=args.playback_bars,
+                                submit_phase_us=args.submit_phase_us)
     capture(device, args.out, args.sampler, args.sdk, pose, args.us, args.count, metrics,
             perfetto_ms=args.perfetto_ms, clock_frames=args.clock_frames)
 

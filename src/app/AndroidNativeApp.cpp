@@ -212,6 +212,10 @@ public:
     char* end = nullptr;
     const long stride = std::strtol(period, &end, 10);
     frame_trace::statisticsPeriod = *end == 0 && stride >= 1 && stride <= 600 ? unsigned(stride) : 0u;
+    char phase[PROP_VALUE_MAX]{};
+    __system_property_get("debug.mgip.submit_phase_us", phase);
+    const long phaseUs = std::strtol(phase, &end, 10);
+    frame_trace::submitPhaseUs = *end == 0 && phaseUs > 0 && phaseUs <= 16666 ? int(phaseUs) : 0;
     if (!frame_trace::openTrace(m_app->activity->externalDataPath))
     {
       LOGE("Cannot open Android timing trace");

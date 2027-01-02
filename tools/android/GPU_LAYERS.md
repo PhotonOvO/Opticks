@@ -106,6 +106,21 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/window1 -
 
 核对窗口、实际交换链尺寸、视口、输出方向和场景截图。系统栏是否隐藏不等于系统停止采样图层。需要结合 Perfetto 的 DrawLayer 记录、区域采样次数、切出区间和独立计时结果判定。
 
+### 60 Hz 提交时刻实验
+
+用含逐绘制切出快照的 Turnip 采集时，`surface_switches.py` 会在同一时钟区间内对照逐绘制和仅 RenderPass 末端两套记录。`draw_only` 列出只有逐绘制快照能保留的切出，`draw_only_ms` 汇总时长。它们已经包含在总切出时间内。仅有 RenderPass 快照的包无法验证这一差异。
+
+在带 `MGIP_FRAME_TRACE` 的 Android 播放包中，`--submit-phase-us` 选择相对屏幕刷新的提交偏移，单位为微秒。默认值 0 关闭实验。下面的 8100 是本机实验值，其他设备要先测量显示合成窗口。
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/normal --route-start 102 --frames 960
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/phased --route-start 102 --frames 960 --submit-phase-us 8100
+```
+
+播放器使用最近的实际呈现时间预测下一帧的显示时刻，把 CPU 提交安排在预计显示前三个刷新周期加指定偏移的位置。连续四次呈现间隔接近 60 Hz 后才允许等待。反馈缺失、过期、错过截止时刻或刷新率变化时直接提交。等待发生在主帧提交之前，单次请求最多 16 ms。手动运行可设置 `debug.mgip.submit_phase_us` 后重启应用，采集工具会自动恢复原值。
+
+在 `frame.log` 中，`submit_phase` 后面依次是帧号、预计的呈现 ID、配置值、等待前时刻、目标时刻和等待后时刻。三个时刻均使用单调时钟纳秒，目标为 0 表示直接提交。预热后一次也没有实际安排等待的实验会报告错误。检查 `submit_phase.json` 中的有效次数、等待时间和唤醒偏差。用反向次序重复实验，检查整帧 GPU P95、P99、超预算帧与实际呈现间隔。单独给 `capture_qp.py` 传同一选项并配合 `--perfetto-ms`，用来核对频率和系统合成。
+
 ### 软件草地的可见性缓冲布局
 
 Android 的 `tilelod` 和 `tilehizlod` 回放配置可在现有构建参数上加 `-GrassBlocks`，对应 `-DMGIP_GRASS_BLOCKS=ON`。默认关闭。相机、密度、风动、投影、深度编码和覆盖率计算不变。

@@ -40,8 +40,37 @@ def launch_command(bars):
     return prefix + f"com.opticks.playback.PlaybackActivity --ez opticks.immersive {value}"
 
 
+def submit_phase_stats(text, requested, end=None):
+    """Verify the playback build actually used the requested phase after warmup."""
+    waits, wakeup = [], []
+    previous = 0
+    for line in text.splitlines():
+        if not line.startswith("submit_phase "):
+            continue
+        frame, present, phase, before, goal, after = map(int, line.split()[1:])
+        if frame <= previous or phase != requested or not 0 < before <= after:
+            raise ValueError("Invalid submit phase trace")
+        previous = frame
+        if frame <= 120 or (end is not None and frame > end):
+            continue
+        waits.append((after - before) / 1e6)
+        if goal:
+            if not present or not before < goal <= after:
+                raise ValueError("Invalid submit deadline or interrupted sleep")
+            wakeup.append((after - goal) / 1e6)
+    if end is not None and len(waits) != end - 120:
+        raise ValueError("Missing submit phase records in the timing window")
+    if not wakeup:
+        raise ValueError("No scheduled submits after warmup. Check the APK and 60 Hz feedback")
+    return dict(phase_us=requested, frames=len(waits), slept=len(wakeup),
+                delay_ms=gpu_layers.distribution(waits), overshoot_ms=gpu_layers.distribution(wakeup))
+
+
 class Device:
-    def __init__(self, serial, *, route_start=None, bars=None):
+    def __init__(self, serial, *, route_start=None, bars=None, submit_phase_us=0):
+        if type(submit_phase_us) is not int or not 0 <= submit_phase_us <= 16666:
+            raise ValueError("Submit phase must be 0..16666 microseconds")
+        self.submit_phase_us = submit_phase_us
         if route_start is not None and (type(route_start) is not int or not 0 <= route_start < 120):
             raise ValueError("Route start must be a whole second in [0, 120)")
         self.route_start = route_start
@@ -97,6 +126,7 @@ class Device:
                       "mgip.pose_scale": "100", "mgip.scale": "100",
                       "mgip.route_start": "" if self.route_start is None else str(self.route_start),
                       "mgip.grass": "1", "mgip.adaptive": "0",
+                      "mgip.submit_phase_us": str(self.submit_phase_us) if self.submit_phase_us else "",
                       "mgip.jitter": "1", "mgip.animate": "0", "mgip.lighting_replay": "0",
                       "mesa.gpu.traces": "print" if detail else "",
                       "mesa.gpu.tracefile": trace_file if detail else "",
@@ -171,6 +201,10 @@ class Device:
             if b"start_cmd_buffer" not in (dest / "trace.txt").read_bytes()[:4096]:
                 raise RuntimeError("No Turnip u_trace data")
             self.shell(f"run-as {PACKAGE} rm -f {trace_file}")
+        if self.submit_phase_us:
+            stats = submit_phase_stats((dest / "frame.log").read_text(encoding="utf8"), self.submit_phase_us,
+                                       end if kind == "timing" else None)
+            (dest / "submit_phase.json").write_text(json.dumps(stats, indent=2), encoding="utf8")
         if kind == "isa":
             archive = dest / "isa.tar"
             self.pull_private(["tar", "-C", capture_directory(log, pid), "-cf", "-", "."], archive)
@@ -181,6 +215,7 @@ class Device:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--submit-phase-us", type=int, default=0, help="60 Hz submit phase in us, 0 disables pacing")
     parser.add_argument("--playback-bars", choices=BAR_MODES, help="Use the optional PlaybackActivity APK")
     parser.add_argument("--out", type=Path, required=True)
     scene = parser.add_mutually_exclusive_group()
@@ -210,7 +245,8 @@ def main():
     maximum = 7200 if args.route else 3600
     if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
         parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
-    d = Device(args.serial, route_start=args.route_start, bars=args.playback_bars)
+    d = Device(args.serial, route_start=args.route_start, bars=args.playback_bars,
+               submit_phase_us=args.submit_phase_us)
     if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
         parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":

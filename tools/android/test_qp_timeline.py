@@ -50,6 +50,8 @@ class TimelineTest(unittest.TestCase):
             summary, matches = correlate(self.folder, "tp", 0, 1)
             self.assertEqual(summary["frames"], 2)
             self.assertEqual(summary["aligned"], {"unmatched": 1})
+            self.assertEqual(summary["draw_only"], {})
+            self.assertFalse(matches[0]["draw_only"])
             self.assertEqual(matches[0]["away_ns"], OFFSET + 11_490_000)
             events.pop()
             with self.assertRaisesRegex(ValueError, "layer markers"):
@@ -80,6 +82,16 @@ class TimelineTest(unittest.TestCase):
         self.assertAlmostEqual(frames[0]["command_switch_ms"], .21)
         self.assertEqual(info["interval_counts"]["switched"], 2)
         self.assertEqual(summarize(frames, rows)[0]["matched"], 1)
+        (self.folder / "route_info.json").write_text(json.dumps({"epochs": [info]}))
+        layer = "Layername: com.opticks.turnip/android.app.NativeActivity#8"
+        events = [(OFFSET, 1, 1, layer), (OFFSET + 35_000_000, 1, 1, layer)]
+        with patch("surface_switches.load_route", return_value=[dict(frame=1, switch_min_ms=.21)]), \
+                patch("surface_switches.surface_events", return_value=events), \
+                patch("surface_switches.query", return_value=[]):
+            summary, matches = correlate(self.folder, "tp", 0, 1)
+        self.assertEqual(summary["draw_only"], {"unmatched": 1})
+        self.assertAlmostEqual(summary["draw_only_ms"], .11)
+        self.assertEqual([item["draw_only"] for item in matches], [True, False])
 
     def test_draw_snapshot_cannot_replace_render_pass_clock(self):
         trace = self.trace.read_text().replace("end_draw\n", "end_draw p0Away=220608, p0Back=222720\n")

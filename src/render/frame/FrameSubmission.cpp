@@ -887,6 +887,10 @@ using namespace frame_detail;
 			if (m_presentation) m_presentation->encodePresent(*frame.commandBuffer);
 		}
 
+#ifdef MGIP_FRAME_TRACE
+		if (m_presentation && frame_trace::submitPhaseUs)
+			frame_trace::paceSubmission(getFrameNumber());
+#endif
 		{
 			demo::profiling::ScopedCpuRange queueSubmitRange("QueueSubmit");
 			const uint32_t submittedSlot = frame.frameIndex;

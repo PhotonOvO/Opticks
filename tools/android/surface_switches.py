@@ -140,9 +140,19 @@ def correlate(folder, processor, start, stop):
     switches = timestamped_switches(covered, commands, pairs, epoch, lo, hi)
     guard = uncertainty + epoch["guard_ns"]
     matches = match_switches(switches, windows, guard)
+    # A later switch can overwrite both timestamps before the pass-end snapshot.
+    # Compare whole pairs in the same epoch, including repeated snapshots from
+    # neighboring frames. These are a subset of the measured intervals.
+    pass_pairs, _ = snapshots.intervals(first, stop_index, include_draws=False)
+    for row in matches:
+        pair = (row["away_ns"] - offset, row["back_ns"] - offset)
+        row["draw_only"] = pair not in pass_pairs
+    extra = [row for row in matches if row["draw_only"]]
     count = Counter(k for a, _, k in windows if lo <= a < hi)
     summary = dict(window=[start, stop], frames=len(covered), boot_ns=[lo, hi], guard_ns=guard,
                    windows=count, switches=len(matches), observed_ms=sum(r["duration_ms"] for r in matches),
+                   draw_only=Counter(r["aligned"] for r in extra),
+                   draw_only_ms=sum(r["duration_ms"] for r in extra),
                    route_min_ms=sum(r["switch_min_ms"] for r in covered))
     summary["region_draws"] = sum(lo <= ts < hi and name.startswith("drawLayersInternal")
                                   and "RegionSampling" in name for ts, _, _, name in events)

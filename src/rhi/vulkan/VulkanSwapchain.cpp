@@ -330,6 +330,7 @@ PresentResult VulkanSwapchain::present()
     // Drain available display timings every frame to limit history pressure.
     if (past && result >= 0)
     {
+      if (frame_trace::submitPhaseUs) frame_trace::nextPresentId = stamp.presentID + 1;
       std::array<VkPastPresentationTimingGOOGLE, 16> samples{};
       uint32_t count = static_cast<uint32_t>(samples.size());
       const VkResult status = past(m_device, m_swapchain, &count, samples.data());
@@ -338,8 +339,12 @@ PresentResult VulkanSwapchain::present()
       if (status == VK_SUCCESS || status == VK_INCOMPLETE)
       {
         for (uint32_t i = 0; i < count; ++i)
+        {
+          if (frame_trace::submitPhaseUs)
+            frame_trace::submitTiming.observe(samples[i].presentID, samples[i].actualPresentTime);
           std::fprintf(frame_trace::trace, "[FrameTrace] present_id=%u actual_ns=%llu\n", samples[i].presentID,
                static_cast<unsigned long long>(samples[i].actualPresentTime));
+        }
       }
     }
 #endif
@@ -506,6 +511,8 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
     std::swap(vkExtent.width, vkExtent.height);
   }
 #ifdef MGIP_FRAME_TRACE
+  frame_trace::submitTiming = {};
+  frame_trace::nextPresentId = 0;
   LOGI("[FrameTrace] present transform=%u image=%ux%u", unsigned(transform), vkExtent.width, vkExtent.height);
 #endif
 
