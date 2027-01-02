@@ -145,6 +145,9 @@ namespace demo
 			return;
 		}
 
+#ifdef MGIP_FRAME_TRACE
+        const auto resolvedNs = frame_trace::clockBounds ? frame_trace::bootNs() : 0;
+#endif
 #if defined(MGIP_FRAME_TRACE) && defined(MGIP_TILE_DEFERRED)
         if (frame_trace::trace && !frame.counterPool.isNull() && m_state.statisticsPeriod &&
             sampleWorkload(frame.identity.frameNumber)) {
@@ -233,6 +236,10 @@ namespace demo
                 end = std::max(end, queryData[4 * i + 2]);
             }
             frame_trace::lastGpuMs = double(end - start) * m_state.timestampPeriodNs * 1e-6;
+            if (resolvedNs)
+                std::fprintf(frame_trace::trace, "clock_complete %llu %llu %llu\n",
+                    static_cast<unsigned long long>(frame.identity.frameNumber),
+                    static_cast<unsigned long long>(frame.identity.submission.value), resolvedNs);
             std::fprintf(frame_trace::trace, "[FrameTrace] frame_id=%llu gpu_span_ms=%.4f\n",
                 static_cast<unsigned long long>(frame.identity.frameNumber),
                 frame_trace::lastGpuMs);

@@ -1,6 +1,8 @@
 #include "FrameSubmission.h"
 #ifdef MGIP_OPAQUE_PROBE
 #include "../diagnostics/OpaqueProbe.h"
+#endif
+#if defined(MGIP_OPAQUE_PROBE) || defined(MGIP_FRAME_TRACE)
 #include "../../core/FrameTrace.h"
 #endif
 #include "../gpu_scene/SceneAssetResources.h"
@@ -888,11 +890,20 @@ using namespace frame_detail;
 		{
 			demo::profiling::ScopedCpuRange queueSubmitRange("QueueSubmit");
 			const uint32_t submittedSlot = frame.frameIndex;
+#ifdef MGIP_FRAME_TRACE
+			const auto submitNs = frame_trace::clockBounds ? frame_trace::bootNs() : 0;
+#endif
 			frame.submission = m_presentation ? m_runtime.frameScheduler.submitFrame(
 				*frame.commandBuffer,
 				m_presentation->acquireWaitPoint,
 				m_presentation->renderCompleteSignal) : m_runtime.frameScheduler.submitFrame(*frame.commandBuffer);
 			const rhi::SubmissionToken submitted = frame.submission;
+#ifdef MGIP_FRAME_TRACE
+			if (submitNs && frame_trace::trace && submitted.isValid())
+				std::fprintf(frame_trace::trace, "clock_submit %llu %llu %llu\n",
+					static_cast<unsigned long long>(getFrameNumber()),
+					static_cast<unsigned long long>(submitted.value), submitNs);
+#endif
 			if (submittedSlot < m_frames.m_frameSlotSubmissions.size())
 			{
 				m_frames.m_frameSlotSubmissions[submittedSlot] = submitted;

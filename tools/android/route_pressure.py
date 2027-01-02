@@ -46,13 +46,19 @@ def scene_rows(text, ids):
 
 def independent(folder, frames, warmup):
     """A normal timing run or a separate pipeline statistics run."""
-    if frames <= 0 or warmup < 0:
-        raise ValueError("Invalid frame window")
     if any((folder / name).exists() for name in ("trace.txt", "qp.csv", "isa.tar")):
         raise ValueError("Instrumented run cannot be used for independent timing")
     path = folder / "frame.log"
-    l2, l4 = gpu_layers.frame_stats(path, warmup, frames)
     text = path.read_text(encoding="utf8")
+    if "clock_submit " in text or "clock_complete " in text:
+        raise ValueError("Clock diagnostics cannot be used for independent timing")
+    return decode_frames(path, text, frames, warmup)
+
+
+def decode_frames(path, text, frames, warmup):
+    if frames <= 0 or warmup < 0:
+        raise ValueError("Invalid frame window")
+    l2, l4 = gpu_layers.frame_stats(path, warmup, frames)
     if "pipeline_statistics=" not in text:
         raise ValueError("Missing statistics configuration")
     rows = scene_rows(text, range(warmup + 1, warmup + frames + 1))

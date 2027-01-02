@@ -63,6 +63,20 @@ python tools/android/route_pressure.py $out/hardware --isa "$out/isa/raw/index.t
 
 一次硬件采集默认要求一个连续的时钟区间。若时钟不连续，检查原始提交和采样记录，排除异常点和邻近读数。可以重复传入 `--reads 起始索引 结束索引` 指定分开的有效区间，索引从 0 开始且两端都包括。各区间独立校验，第一个读数仅作为基准。记录各区间的范围及排除原因，禁止跨区间推断缺失帧。
 
+### 用普通 Turnip 和单项频率读数复核调频
+
+同一回放还可以单独运行一轮频率诊断。使用开启 `MGIP_FRAME_TRACE` 的 APK、本地 QProfiler 采样器与 SDK。此轮关闭 Turnip 跟踪、ISA 导出和管线统计，仍有硬件采样开销，整帧验收另跑。下面的命令从第 102 秒开始，跳过 120 帧预热。采样线程随首批帧启动，读数覆盖范围以分析结果为准。
+
+```powershell
+python tools/android/capture_qp.py --serial $serial --out $out/clock --sampler "$out/sample_qprofiler" --sdk "$sdk" --route-start 102 --clock-frames 960 --us 2000 --count 8150
+python tools/android/clock_route.py $out/clock --frames 960 --out $out/clock-analysis
+```
+
+`debug.mgip.clock_bounds=1` 仅在本轮临时启用。提交前与查询回读后各记一次 `CLOCK_BOOTTIME`，按帧号和提交令牌配对。两个时刻可以跨越多帧，不能当成 GPU 开始和结束时间。分析输出保留全部选中帧，包含频率无法判断的帧。
+
+* `clock_status=stable` 要求覆盖整个外部区间的读数极差不超过 3 MHz。区间超过 100 ms、单次采样跨度超过 6 ms、数据缺失或出现零读数时单独标记。采样均值无法排除更短的频率变化。
+* `median_status=bounded` 表示将实测 GPU 时长放到这个区间的所有可能位置，完整落入其中的读数中位数极差不超过 3 MHz。允许时长上下浮动 100 μs，读数两侧各留 30 μs，每种位置至少 3 个完整读数。这仅约束读数中位数，可能包含调频、空闲和其他上下文的工作。按两轮中位数范围分组时同时报告总帧数、可配对数和无法分类的帧数。
+
 ### 将 GPU 切出和 Android 系统合成对齐
 
 在 QProfiler 硬件轮加入 `--perfetto-ms` 同步录制系统图形事件。此参数只改变诊断轮。普通帧率验收继续单独运行，避免采样干扰。下面的命令针对预旋转直写包，有独立 Present 的版本使用 `--post`。

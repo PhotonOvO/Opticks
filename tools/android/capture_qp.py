@@ -1,4 +1,4 @@
-"""Record timestamped high-frequency GPU readings alongside an instrumented Turnip trace."""
+"""Record GPU readings with a Turnip trace or just frequency on a moving route."""
 import argparse
 import contextlib
 import shlex
@@ -6,7 +6,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from capture_gpu_layers import BAR_MODES
+from capture_gpu_layers import BAR_MODES, Device
 from tile_route import RouteCapture
 from qp_timeline import read_samples
 
@@ -27,6 +27,13 @@ class CounterCapture(RouteCapture):
 
     def settings(self, properties):
         return super().settings({**properties, "mgip.p0": str(self.sweep)})
+
+
+class ClockCapture(Device):
+    """Use normal frame queries, without Turnip tracing or statistics queries."""
+
+    def settings(self, properties):
+        return super().settings({**properties, "mgip.clock_bounds": "1"})
 
 
 def record(device, folder, remote, period, count, metrics):
@@ -83,7 +90,13 @@ duration_ms: %d
             device.shell("rm -f " + remote)
 
 
-def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS, *, perfetto_ms=None):
+def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS, *,
+            perfetto_ms=None, clock_frames=None):
+    if isinstance(device, ClockCapture) or clock_frames is not None:
+        if (not isinstance(device, ClockCapture) or type(clock_frames) is not int or
+                not 1 <= clock_frames <= 7200 or device.route_start is None or pose != -1 or
+                metrics != METRICS[:1] or perfetto_ms is not None):
+            raise ValueError("Clock mode requires a moving route, 1..7200 frames and only GPU frequency")
     library = sdk / "bin/arm64-v8a/libQProfilerInterface.so"
     if not sampler.is_file() or not library.is_file():
         raise FileNotFoundError("Supply the built sampler and local ARM64 QProfiler SDK")
@@ -110,7 +123,12 @@ def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS, 
             with trace:
                 record(device, folder, remote, period, count, metrics)
 
-        device.run(folder, "detail", pose, 300, 10, on_warmup=sample)
+        if clock_frames is None:
+            device.run(folder, "detail", pose, 300, 10, on_warmup=sample)
+        else:
+            device.run(folder, "timing", pose, 120 + clock_frames, 0, on_warmup=sample, sample_after=1)
+            if "clock_submit " not in (folder / "frame.log").read_text(encoding="utf8"):
+                raise RuntimeError("Clock mode requires a build with clock bounds")
     finally:
         device.shell(f"rm -f {remote}/sample_qprofiler {remote}/{library.name} && rmdir {remote}")
 
@@ -130,12 +148,21 @@ def main():
     parser.add_argument("--us", type=int, default=1000)
     parser.add_argument("--count", type=int, default=9800)
     parser.add_argument("--perfetto-ms", type=int, help="Record concurrent Android graphics events for this duration")
+    parser.add_argument("--clock-frames", type=int,
+                        help="Collect only frequency and CPU bounds, without Turnip tracing. Requires --route-start")
     parser.add_argument("--metric", action="append", help="Select additional GPU metrics instead of the default group")
     args = parser.parse_args()
     metrics = (METRICS[0], *args.metric) if args.metric else METRICS
     pose = args.pose if args.route_start is None else -1
-    capture(CounterCapture(args.serial, args.sweep, route_start=args.route_start, bars=args.playback_bars),
-            args.out, args.sampler, args.sdk, pose, args.us, args.count, metrics, perfetto_ms=args.perfetto_ms)
+    if args.clock_frames is not None:
+        if args.metric or args.sweep or args.perfetto_ms is not None or args.route_start is None:
+            parser.error("--clock-frames requires --route-start and no other probes")
+        device = ClockCapture(args.serial, route_start=args.route_start, bars=args.playback_bars)
+        metrics = METRICS[:1]
+    else:
+        device = CounterCapture(args.serial, args.sweep, route_start=args.route_start, bars=args.playback_bars)
+    capture(device, args.out, args.sampler, args.sdk, pose, args.us, args.count, metrics,
+            perfetto_ms=args.perfetto_ms, clock_frames=args.clock_frames)
 
 
 if __name__ == "__main__":

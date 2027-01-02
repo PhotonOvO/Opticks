@@ -204,6 +204,9 @@ public:
     char replay[PROP_VALUE_MAX]{};
     frame_trace::measureLightingReplay = __system_property_get("debug.mgip.lighting_replay", replay) &&
         std::string_view(replay) == "1";
+    char bounds[PROP_VALUE_MAX]{};
+    frame_trace::clockBounds = __system_property_get("debug.mgip.clock_bounds", bounds) == 1 &&
+        bounds[0] == '1';
     char period[PROP_VALUE_MAX]{};
     __system_property_get("debug.mgip.stats", period);
     char* end = nullptr;

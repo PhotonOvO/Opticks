@@ -69,7 +69,7 @@ class Device:
                     raise RuntimeError(f"Cannot set {name}")
             yield
 
-    def run(self, dest, kind, pose, end, period, sdpcli_dir=None, *, on_warmup=None):
+    def run(self, dest, kind, pose, end, period, sdpcli_dir=None, *, on_warmup=None, sample_after=168):
         if self.route_start is not None and pose != -1:
             raise ValueError("A route offset requires a moving camera")
         focus = self.focus()
@@ -114,7 +114,7 @@ class Device:
                         raise RuntimeError("App left foreground")
                     tail = self.shell(f"tail -n 1500 {remote} 2>/dev/null || true")
                     ids = re.findall(r"frame_id=(\d+) gpu_span_ms=", tail)
-                    if on_warmup and ids and int(ids[-1]) > 168:
+                    if on_warmup and ids and int(ids[-1]) > sample_after:
                         started = time.monotonic()
                         on_warmup()
                         deadline += time.monotonic() - started
