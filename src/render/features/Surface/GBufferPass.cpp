@@ -292,6 +292,7 @@ namespace demo
             for(unsigned i=0;i<kPackedGBufferTargetCount;++i)
                 colorTargets[i].storeOp=rhi::StoreOp::dontCare;
             colorTargets.back().view=frameTargets->surface.sceneColorHdrView;
+            colorTargets.back().loadOp=next->localOutputLoadOp(context);
             colorTargets.back().clearColor={0,0,0,1};
         }
         rhi::RenderPassDesc passDesc{
@@ -378,7 +379,7 @@ namespace demo
             if (countFragments) enc.endPipelineStatistics();
         });
         scope.end();
-		// All MRTs and reverse-Z depth were cleared even for an empty draw list.
+		// Geometry MRTs and reverse-Z depth are cleared even for an empty draw list.
 		context.produced();
 
 

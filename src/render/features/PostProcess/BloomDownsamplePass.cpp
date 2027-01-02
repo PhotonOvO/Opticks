@@ -2,6 +2,7 @@
 
 #include "../../resources/ArgumentTables.h"
 #include "../../graph/PassBindings.h"
+#include "../../graph/FullscreenLoad.h"
 #include "../../renderer/RenderTypes.h"
 #include "../../../../shaders/shader_io.h"
 
@@ -142,7 +143,7 @@ namespace demo
 				.texture = {},
 				.view = step.view,
 				.state = rhi::ResourceState::ColorAttachment,
-				.loadOp = rhi::LoadOp::clear,
+				.loadOp = fullscreenColorLoad(bloomWritesAllLevelsThisFrame),
 				.storeOp = rhi::StoreOp::store,
 				.clearColor = {0.0f, 0.0f, 0.0f, 1.0f},
 			};

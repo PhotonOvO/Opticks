@@ -464,6 +464,16 @@ python tools/android/route_tail.py $hardware --window 109 120 --switch-ms 0.2 --
 
 `check_m60_spirv.py` 分别验证混合精度和全精度模块中的 BaseInstance 读取及三个片元入口的纹理访问。实机对照时检查 Opaque 和 Alpha 的采样指令、管线统计、关闭采集的整帧 P95 和固定镜头截图。保留独立绘制入口的非一致索引。
 
+## Android 全屏覆盖与附件清空
+
+在 Android tile 回放中，给 `build_m60.ps1` 加上 `-SkipFullscreenClears`，对应 `MGIP_SKIP_FULLSCREEN_CLEARS`，默认关闭。使用同一组资产和相同的启动参数构建对照包。
+
+光照 HDR、TAA 或 SGSR 2 历史输出、Bloom 预过滤和各级升降采样都通过全屏三角形覆盖目标。仅在绘制有效时将这些目标的加载操作设为 `dontCare`。保持全通道写入，关闭混合和深度测试，视口与裁剪框必须覆盖整个目标。若将来引入部分更新、丢弃片元或目标颜色混合，请恢复清空。原有 GBuffer、反向深度、运动向量、最终颜色和交换链清空保持不变。
+
+开关启用时，打包脚本用 Vulkan SDK 或 PATH 中的 SPIR-V 工具检查全精度与混合精度模块。检查器拒绝未写出完整颜色就返回的路径、采样掩码和丢弃指令。它依赖 Slang 内联后的入口，不能证明光栅覆盖和管线状态。应额外比较固定镜头的截图与几何统计。
+
+在 720p SYSMEM 路径，Turnip 的六附件主通道应保留深度与四个几何目标的清空，`clearCPP` 从 28 降至 20。检查后续历史和 Bloom 通道的 `clearCPP=0, loadCPP=0` 与实际绘制次数。按跟踪事件配对 `start_generic_clear` 和 `end_generic_clear`，扣除已观测切出。清空窗口计时不能直接换算为整帧收益。用关闭计数器和跟踪的独立运行比较整帧 P95、P99 与呈现间隔。
+
 ## Android TileDeferred 光照对照
 
 在同一套资产和驱动上分别构建默认、提前读取、硬件深度比较、两项一起开启四个版本。两项均默认关闭，只用于 Android tile 管线。传给 `build_m60.ps1` 的开关为 `-EarlyTileInputs` 和 `-ShadowGatherCompare`，对应 CMake 布尔项 `MGIP_EARLY_TILE_INPUTS` 和 `MGIP_SHADOW_GATHER_COMPARE`。

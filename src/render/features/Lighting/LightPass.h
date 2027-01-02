@@ -21,6 +21,7 @@ namespace demo
 		[[nodiscard]] HandleSlice<PassResourceDependency> getDependencies() const override;
 		[[nodiscard]] bool shouldRecord(const PassContext& context) const override;
 		void execute(const PassContext& context) const override;
+        rhi::LoadOp localOutputLoadOp(const PassContext&) const override;
         void recordLocal(const PassContext& context, rhi::RenderEncoder& encoder) const override
         {
             recordLighting(context, &encoder);

@@ -28,6 +28,7 @@ param(
   [switch]$FoldConstantGloss,
   [switch]$AlphaUniformBase,
   [switch]$EarlyTileInputs,
+  [switch]$SkipFullscreenClears,
   [switch]$ShadowGatherCompare,
   [switch]$DirectPresent,
   [switch]$RotatedPresent,
@@ -63,6 +64,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_DRAW_UNIFORM_TEXTURES=$($DrawUniformTextures.IsPresent)",
   "-DMGIP_ALPHA_UNIFORM_BASE=$($AlphaUniformBase.IsPresent)",
   "-DMGIP_EARLY_TILE_INPUTS=$($EarlyTileInputs.IsPresent)",
+  "-DMGIP_SKIP_FULLSCREEN_CLEARS=$($SkipFullscreenClears.IsPresent)",
   "-DMGIP_SHADOW_GATHER_COMPARE=$($ShadowGatherCompare.IsPresent)",
   "-DMGIP_DIRECT_PRESENT=$($DirectPresent.IsPresent)",
   "-DMGIP_ROTATED_PRESENT=$($RotatedPresent.IsPresent)",
@@ -125,6 +127,14 @@ if ($PreparedAssets) {
 }
 Invoke-CheckedTool cmake $opts
 Invoke-CheckedTool cmake @('--build',$Build,'--target','DemoAndroid','-j',"$Jobs")
+if ($SkipFullscreenClears) {
+  # Older NDK tools reject Slang's SPIR-V source language.
+  $spirvTools = "$env:VULKAN_SDK/Bin"
+  if (!(Test-Path "$spirvTools/spirv-dis.exe")) {
+    $spirvTools = Split-Path -Parent (Get-Command spirv-dis.exe -CommandType Application).Source
+  }
+  Invoke-CheckedTool "python" @("$PSScriptRoot/check_m60_spirv.py",$Build,$spirvTools,$Profile)
+}
 $stage=Join-Path $Build ("package-"+[guid]::NewGuid().ToString('N'))
 $lib="$stage/lib/arm64-v8a"
 New-Item -ItemType Directory -Path $lib,"$stage/assets/$SceneName" | Out-Null
@@ -215,6 +225,7 @@ try {
   $suffix=if ($ValidationLayer) { '-validation' } else { '' }
   if ($FoldConstantGloss) { $suffix="-FoldGloss$suffix" }
   if ($EarlyTileInputs) { $suffix="-EarlyTile$suffix" }
+  if ($SkipFullscreenClears) { $suffix="-SkipFullscreenClears$suffix" }
   if ($ShadowGatherCompare) { $suffix="-ShadowCmp$suffix" }
   if ($DirectPresent) { $suffix="-DirectPresent$suffix" }
   if ($RotatedPresent) { $suffix="-Rotated$suffix" }

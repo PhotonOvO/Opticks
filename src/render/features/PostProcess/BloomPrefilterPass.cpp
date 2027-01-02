@@ -2,6 +2,7 @@
 
 #include "../../resources/ArgumentTables.h"
 #include "../../graph/PassBindings.h"
+#include "../../graph/FullscreenLoad.h"
 #include "../../renderer/RenderTypes.h"
 #include "../../../../shaders/shader_io.h"
 
@@ -51,11 +52,15 @@ namespace demo
 		}
 
 		context.commandBuffer->beginEvent("BloomPrefilter");
+		const PipelineHandle pipelineHandle = m_bindings.pipeline;
+		const rhi::ArgumentTableHandle inputTable = m_bindings.inputArgumentTable;
+		const rhi::ArgumentTableHandle sceneTable = bindings.lightingSceneArgumentTable;
+		const bool willDraw = !pipelineHandle.isNull() && !inputTable.isNull() && !sceneTable.isNull();
 		rhi::RenderTargetDesc colorTarget{
 			.texture = {},
 			.view = bloomView,
 			.state = rhi::ResourceState::ColorAttachment,
-			.loadOp = rhi::LoadOp::clear,
+			.loadOp = fullscreenColorLoad(willDraw),
 			.storeOp = rhi::StoreOp::store,
 			.clearColor = {0.0f, 0.0f, 0.0f, 1.0f},
 		};
@@ -71,15 +76,13 @@ namespace demo
 		});
 		enc->setScissor(rhi::Rect2D{{0, 0}, extent});
 
-		const PipelineHandle pipelineHandle = m_bindings.pipeline;
 		if (pipelineHandle.isNull())
 		{
 			context.commandBuffer->endEncoding();
 			context.commandBuffer->endEvent();
 			return;
 		}
-		const rhi::ArgumentTableHandle inputTable = m_bindings.inputArgumentTable;
-		if (!pipelineHandle.isNull() && !inputTable.isNull())
+		if (willDraw)
 		{
 			enc->setPipeline(pipelineHandle);
 			enc->setArgumentTable(rhi::ShaderStage::fragment, shaderio::LSetTextures, inputTable);
@@ -113,16 +116,12 @@ namespace demo
 				context.transientAllocator->allocate(sizeof(postProcessUniforms), 256);
 			std::memcpy(postProcessAlloc.cpuPtr, &postProcessUniforms, sizeof(postProcessUniforms));
 			context.transientAllocator->flushAllocation(postProcessAlloc, sizeof(postProcessUniforms));
-			const rhi::ArgumentTableHandle sceneTable = bindings.lightingSceneArgumentTable;
-			if (!sceneTable.isNull())
-			{
-				enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {},
-				                      context.cameraAlloc.offset, 0);
-				enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {},
-				                      postProcessAlloc.offset, 0);
-				enc->setArgumentTable(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, sceneTable);
-				enc->draw(rhi::DrawDesc{.vertexCount = 3, .instanceCount = 1, .firstVertex = 0, .firstInstance = 0});
-			}
+			enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {},
+			                      context.cameraAlloc.offset, 0);
+			enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {},
+			                      postProcessAlloc.offset, 0);
+			enc->setArgumentTable(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, sceneTable);
+			enc->draw(rhi::DrawDesc{.vertexCount = 3, .instanceCount = 1, .firstVertex = 0, .firstInstance = 0});
 		}
 
 		context.commandBuffer->endEncoding();

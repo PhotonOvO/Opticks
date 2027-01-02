@@ -2,6 +2,7 @@
 
 #include "../../resources/ArgumentTables.h"
 #include "../../graph/PassBindings.h"
+#include "../../graph/FullscreenLoad.h"
 #include "../../renderer/RenderTypes.h"
 #include "../../../../shaders/shader_io.h"
 
@@ -100,6 +101,14 @@ namespace demo
 
 		context.commandBuffer->endEvent();
 	}
+    rhi::LoadOp LightPass::localOutputLoadOp(const PassContext& context) const
+    {
+        // fragmentHdrMain writes the sky as well as the lit geometry.
+        return fullscreenColorLoad(context.cameraAllocValid && !m_bindings.lightPipeline.isNull()
+            && context.passBindings && !context.passBindings->lightingOpaqueInputArgumentTable.isNull()
+            && !context.passBindings->lightingSceneArgumentTable.isNull());
+    }
+
     void LightPass::recordLighting(const PassContext& context,rhi::RenderEncoder* enc) const
     {
         const auto extent=context.params->frameTargets->surface.sceneDepthExtent;

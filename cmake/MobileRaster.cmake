@@ -18,6 +18,7 @@ endif()
 option(MGIP_DRAW_UNIFORM_TEXTURES "Use draw-uniform indexing for Android tile GBuffer MDI textures" OFF)
 option(MGIP_ALPHA_UNIFORM_BASE "Use draw-uniform indexing just for the Android tile MDI cutout base texture" OFF)
 option(MGIP_EARLY_TILE_INPUTS "Read tile GBuffer attachments before the background test" OFF)
+option(MGIP_SKIP_FULLSCREEN_CLEARS "Skip redundant clears before Android fullscreen HDR, temporal and bloom writes" OFF)
 option(MGIP_SHADOW_GATHER_COMPARE "Compare the Android tile CSM depth taps in the texture unit" OFF)
 option(MGIP_TRACK_SHADOW_CACHE "Fit a prerecorded camera path in padded mobile shadow maps" OFF)
 option(MGIP_CULL_INDEX_RANGES "Trim offscreen parts of opaque Android MDI draws after LOD selection" OFF)
@@ -28,6 +29,18 @@ option(MGIP_OPAQUE_INSTANCING "Group identical visible static meshes inside the 
 option(MGIP_SHARE_RASTER_GEOMETRY "Reuse identical static opaque geometry in Android raster uploads" OFF)
 option(MGIP_GROUND_ORDER "Delay broad, flat ground in the Android opaque distance sort" OFF)
 option(MGIP_GRASS_BLOCKS "Store software grass visibility in 8x4 pixel blocks" OFF)
+
+if(MGIP_SKIP_FULLSCREEN_CLEARS)
+  if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_PLAYBACK_HEIGHT))
+    message(FATAL_ERROR "Skipping fullscreen clears requires Android tile playback")
+  endif()
+  set_property(SOURCE
+    src/render/features/Lighting/LightPass.cpp
+    src/render/features/Reconstruction/TAAResolvePass.cpp
+    src/render/features/PostProcess/BloomPrefilterPass.cpp
+    src/render/features/PostProcess/BloomDownsamplePass.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS MGIP_SKIP_FULLSCREEN_CLEARS=1)
+endif()
 
 if(MGIP_GRASS_BLOCKS)
   if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))

@@ -4,11 +4,50 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
-from check_m60_spirv import (check_gbuffer_draws, check_index_ranges, check_mdi_textures,
+from check_m60_spirv import (check_fullscreen_write, check_gbuffer_draws, check_index_ranges, check_mdi_textures,
                              check_opaque_instances, check_precision, check_tile_lighting, check_tile_varyings)
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
 from report_m60 import audit
+
+
+class FullscreenWriteTests(unittest.TestCase):
+    shader = """OpEntryPoint Fragment %main "resolve" %uv %out
+OpDecorate %uv Location 0
+OpDecorate %out Location 0
+%out = OpVariable %_ptr_Output_v4float Output
+%main = OpFunction %void None %fn
+%start = OpLabel
+OpBranchConditional %cond %sky %surface
+%sky = OpLabel
+OpStore %out %env
+OpBranch %exit
+%surface = OpLabel
+OpSwitch %mode %paint 0 %paint 1 %paint
+        %paint = OpLabel
+OpStore %out %color
+OpBranch %exit
+%exit = OpLabel
+OpReturn
+OpFunctionEnd"""
+
+    def test_full_store_must_cover_both_paths(self):
+        check_fullscreen_write(self.shader, "resolve")
+        for before, after in (("OpStore %out %env", "OpStore %outMask %env"),
+                              ("0 %paint", "0 %exit"), ("1 %paint", "1 %exit"),
+                              ("%mode %paint", "%mode %exit"), ("Output_v4float", "Output_v3float"),
+                              ('"resolve" %uv %out', '"resolve" %uv')):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                check_fullscreen_write(self.shader.replace(before, after), "resolve")
+
+    def test_mask_and_discard_even_after_store(self):
+        for instruction in ("OpKill", "OpTerminateInvocation", "OpDemoteToHelperInvocationEXT",
+                            "%x = OpFunctionCall %void %foo"):
+            with self.subTest(op=instruction), self.assertRaises(ValueError):
+                check_fullscreen_write(self.shader.replace("OpReturn", instruction), "resolve")
+        with self.assertRaises(ValueError):
+            check_fullscreen_write(self.shader.replace('%uv %out', '%uv %out %mask')
+                                   + '\nOpDecorate %mask BuiltIn SampleMask', "resolve")
 
 
 class PresentationTests(unittest.TestCase):

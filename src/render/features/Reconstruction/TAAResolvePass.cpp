@@ -3,6 +3,7 @@
 
 #include "../../resources/ArgumentTables.h"
 #include "../../graph/PassBindings.h"
+#include "../../graph/FullscreenLoad.h"
 #include "../../renderer/RenderTypes.h"
 #include "../../../core/logger.h"
 #include "../../../rhi/RHIDevice.h"
@@ -217,7 +218,7 @@ namespace demo
 			.texture = {},
 			.view = frameTargets->temporal.sceneColorHistoryWriteView,
 			.state = rhi::ResourceState::ColorAttachment,
-			.loadOp = rhi::LoadOp::clear,
+			.loadOp = fullscreenColorLoad(taaWritesHistoryThisFrame),
 			.storeOp = rhi::StoreOp::store,
 			.clearColor = {0.0f, 0.0f, 0.0f, 1.0f},
 		};

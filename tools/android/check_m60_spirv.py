@@ -38,6 +38,49 @@ def check_panel_rotation(asm, *, enabled):
             raise ValueError("Panel vertex shader must receive the base instance")
 
 
+def check_fullscreen_write(asm, name):
+    """For the inlined Slang entry, reject any return reachable without an RGBA store."""
+    entry = re.search(rf'OpEntryPoint Fragment (%\S+) "{re.escape(name)}"([^\n]*)', asm)
+    body = entry and re.search(rf"^\s*{re.escape(entry[1])}\s*=\s*OpFunction\b(.*?)OpFunctionEnd",
+                               asm, re.M | re.S)
+    if not body:
+        raise ValueError(f"{name}: missing fullscreen entry")
+    interface = set(entry[2].split())
+    colors = interface.intersection(re.findall(r"OpDecorate (%\S+) Location 0\b", asm))
+    colors.intersection_update(re.findall(r"(%\S+)\s*=\s*OpVariable %_ptr_Output_v4float Output\b", asm))
+    masks = set(re.findall(r"OpDecorate (%\S+) BuiltIn SampleMask\b", asm))
+    if len(colors) != 1 or interface & masks:
+        raise ValueError(f"{name}: expected location 0 RGBA output without sample masking")
+    # Check the entire entry, including instructions after a store. Calls would
+    # require interprocedural analysis, so reject a change to non-inlined code.
+    if re.search(r"\bOp(?:Kill|TerminateInvocation|DemoteToHelperInvocation(?:EXT)?|FunctionCall)\b", body[1]):
+        raise ValueError(f"{name}: cannot guarantee fragment coverage")
+    parts = re.split(r"(%\S+)\s*=\s*OpLabel\b", body[1])
+    blocks = dict(zip(parts[1::2], parts[2::2]))
+    if not blocks or "OpReturn" not in body[1]:
+        raise ValueError(f"{name}: missing fullscreen control flow")
+    store = re.compile(rf"\bOpStore\s+{re.escape(colors.pop())}\s+%")
+    pending = [parts[1]]
+    seen = set()
+    while pending:
+        label = pending.pop()
+        if label in seen:
+            continue
+        seen.add(label)
+        block = blocks.get(label, "").strip()
+        if store.search(block):
+            continue
+        tail = block.splitlines()[-1].split() if block else []
+        if tail and tail[0] == "OpBranch":
+            pending.append(tail[1])
+        elif tail and tail[0] == "OpBranchConditional":
+            pending.extend(tail[2:4])
+        elif tail and tail[0] == "OpSwitch":
+            pending.extend(tail[2::2])
+        else:
+            raise ValueError(f"{name}: path without a full color write at {label}")
+
+
 def check_tile_lighting(asm, *, early, compare):
     """Check both attachment order and the shadow sampler instruction family."""
     entry = re.search(r'OpEntryPoint Fragment (%\S+) "fragmentHdrMain"', asm)
@@ -175,6 +218,7 @@ def check_index_ranges(asm, *, enabled, spatial=False):
 
 def check(build, sdk, tile, hiz=False):
     root = build / "_autogen"
+    tools = sdk if (sdk / "spirv-dis.exe").is_file() else sdk / "Bin"
     cache = (build / "CMakeCache.txt").read_text()
     framebuffer_uv = bool(re.search(r"(?mi)^MGIP_FRAMEBUFFER_UV:\w+=(?:on|true|1)$", cache))
     inline_factors = bool(re.search(r"(?mi)^MGIP_INLINE_GBUFFER_FACTORS:\w+=(?:on|true|1|yes|y)$", cache))
@@ -182,6 +226,7 @@ def check(build, sdk, tile, hiz=False):
     uniform = bool(re.search(r"(?mi)^MGIP_DRAW_UNIFORM_TEXTURES:\w+=(?:on|true|1|yes|y)$", cache))
     alpha_base = bool(re.search(r"(?mi)^MGIP_ALPHA_UNIFORM_BASE:\w+=(?:on|true|1|yes|y)$", cache))
     early_tile_inputs = bool(re.search(r"(?mi)^MGIP_EARLY_TILE_INPUTS:\w+=(?:on|true|1|yes|y)$", cache))
+    skip_clears = bool(re.search(r"(?mi)^MGIP_SKIP_FULLSCREEN_CLEARS:\w+=(?:on|true|1|yes|y)$", cache))
     shadow_compare = bool(re.search(r"(?mi)^MGIP_SHADOW_GATHER_COMPARE:\w+=(?:on|true|1|yes|y)$", cache))
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     spatial = bool(re.search(r"(?mi)^MGIP_SPATIAL_BOUNDS:\w+=(?:on|true|1|yes|y)$", cache))
@@ -212,9 +257,9 @@ def check(build, sdk, tile, hiz=False):
         payload = b"".join(struct.pack("<I", int(x, 16)) for x in re.findall(r"0x[0-9a-fA-F]{8}", header))
         if payload != path.read_bytes():
             raise ValueError(f"{module}: embedded bytecode differs from validated output")
-        subprocess.run([sdk / "Bin/spirv-val.exe", "--target-env", "vulkan1.1spv1.4",
+        subprocess.run([tools / "spirv-val.exe", "--target-env", "vulkan1.1spv1.4",
                         "--scalar-block-layout", path], check=True)
-        asm = subprocess.check_output([sdk / "Bin/spirv-dis.exe", path], encoding="utf-8")
+        asm = subprocess.check_output([tools / "spirv-dis.exe", path], encoding="utf-8")
         if re.search(r"OpCapability (Int64|UniformAndStorageBuffer16BitAccess)\b|OpConvertUToPtr", asm):
             raise ValueError(f"{module}: unsupported mobile capability")
         if tile and module in MIXED_MODULES:
@@ -224,6 +269,10 @@ def check(build, sdk, tile, hiz=False):
                 raise ValueError(f"{variant}: mixed and fallback entry points differ")
         if module == "shader.light_gpu_driven":
             check_panel_rotation(asm, enabled=panel)
+            if skip_clears:
+                for entry in ("fragmentTAAResolveMain", "fragmentBloomPrefilterMain",
+                              "fragmentBloomDownsampleMain", "fragmentBloomUpsampleMain"):
+                    check_fullscreen_write(asm, entry)
         if module == "grass_raster":
             required = ("grassClear", "grassBlades", "grassScreen", "grassSurface")
             if any(f'"{name}"' not in asm for name in required) or "OpAtomicUMax" not in asm:
@@ -247,6 +296,8 @@ def check(build, sdk, tile, hiz=False):
                 if f'"{field}"' not in asm:
                     raise ValueError(f"Missing tile lighting field {field}")
             check_tile_lighting(asm, early=early_tile_inputs, compare=shadow_compare)
+            if skip_clears:
+                check_fullscreen_write(asm, "fragmentHdrMain")
         elif "OpCapability InputAttachment" in asm:
             raise ValueError(f"{module}: local input leaked into standalone module")
         if module == "shader.gbuffer":
