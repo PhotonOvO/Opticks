@@ -7,7 +7,7 @@ import statistics
 from bisect import bisect_left, bisect_right
 from pathlib import Path
 
-from compare_route_pressure import load_route
+from compare_route_pressure import frequency_group, load_route
 from gpu_layers import distribution
 from route_pressure import independent
 from tile_route import DIRECT_POST_EVENTS, POST_EVENTS
@@ -91,6 +91,55 @@ def analyze(rows, counters, radius_ms=270):
                                for k in pairs[0]["delta_ms"]} if pairs else {}, pairs=pairs)
 
 
+def switch_controls(rows, threshold_ms, radius_ms=150, tolerance_mhz=3):
+    """Compare a frame with the nearest unswitched neighbors of a validated route.
+
+    Only retain triplets whose full sampled clock range fits the tolerance.
+    Also run this on clean frames to measure local variation without a switch.
+    """
+    if not all(math.isfinite(x) and x > 0 for x in (threshold_ms, radius_ms, tolerance_mhz)):
+        raise ValueError("Expected positive finite switch threshold, radius and clock tolerance")
+    result = dict(threshold_ms=threshold_ms, radius_ms=radius_ms, tolerance_mhz=tolerance_mhz,
+                  eligible=0, switched=[], clean=[])
+    parts = [split_times(r) for r in rows]
+    times = [r["elapsed"] for r in rows]
+    radius = radius_ms / 1000
+
+    def compatible(a, b):
+        return frequency_group(a, b, tolerance_mhz) == "same_frequency"
+
+    for i, row in enumerate(rows):
+        off = row["switch_min_ms"]
+        upper = row["switch_max_ms"]
+        # The same nanosecond interval can be summed in pieces or converted once.
+        same = math.isclose(off, upper, rel_tol=0, abs_tol=1e-9)
+        if not (0 <= upper <= row["gpu_ms"] + 0.001 and off >= 0) or (off > upper and not same):
+            raise ValueError("Inconsistent switch time bounds")
+        if not same or (off and off < threshold_ms):
+            continue
+        result["eligible"] += int(off > 0)
+        lo = bisect_left(times, times[i] - radius)
+        hi = bisect_right(times, times[i] + radius)
+
+        def nearest(indices):
+            return next((j for j in indices if rows[j]["switch_max_ms"] == 0
+                         and compatible(row, rows[j])), None)
+
+        left = nearest(range(i - 1, lo - 1, -1))
+        right = nearest(range(i + 1, hi))
+        if left is None or right is None or not compatible(rows[left], rows[right]):
+            continue
+        weight = (times[i] - times[left]) / (times[right] - times[left])
+        baseline = (1 - weight) * rows[left]["gpu_ms"] + weight * rows[right]["gpu_ms"]
+        delta = row["gpu_ms"] - baseline
+        stages = {k: value - (1 - weight) * parts[left][k] - weight * parts[right][k]
+                  for k, value in parts[i].items() if k != "observed_switch"}
+        result["switched" if off else "clean"].append(dict(
+            frame=row["frame"], before=rows[left]["frame"], after=rows[right]["frame"],
+            gpu_delta_ms=delta, switch_ms=off, residual_delta_ms=delta - off, stage_delta_ms=stages))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -98,6 +147,7 @@ def main():
     parser.add_argument("--warmup", type=int, default=120)
     parser.add_argument("--window", nargs=2, type=float, required=True, metavar=("START", "STOP"))
     parser.add_argument("--radius-ms", type=float, default=270)
+    parser.add_argument("--switch-ms", type=float, help="Compare switches at least this long with same-clock neighbors")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     start, stop = args.window
@@ -111,6 +161,10 @@ def main():
             parser.error("Independent timing requires disabled statistics")
         rows = [r for r in rows if start <= r["phase"] < stop]
     result = analyze(rows, args.frames is None, args.radius_ms)
+    if args.switch_ms is not None:
+        if args.frames is not None:
+            parser.error("--switch-ms requires hardware counters and switch snapshots")
+        result["switch_controls"] = switch_controls(rows, args.switch_ms)
     result.update(window=args.window, kind="counters" if args.frames is None else "timing")
     args.out.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf8")
     print(result["kind"], len(rows), "frames,", result["tails"], "at or above GPU P95")

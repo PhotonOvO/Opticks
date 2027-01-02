@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from route_tail import analyze, recurrence, split_times
+from route_tail import analyze, recurrence, split_times, switch_controls
 from tile_route import POST_EVENTS
 
 
@@ -17,6 +17,54 @@ def tracked(index, gpu):
                tile_net_ms=8.5)
     row.update({stage + "_net_ms": 0.25 for stage in POST_EVENTS})
     return row
+
+
+def clocked(index, gpu, switch=0, mhz=710):
+    row = tracked(index, gpu)
+    row.update(switch_min_ms=switch, switch_max_ms=switch, command_min_mhz=mhz,
+               command_max_mhz=mhz, command_mhz=mhz, samples=2)
+    return row
+
+
+class SwitchControlTests(unittest.TestCase):
+    def test_interpolates_by_time_and_subtracts_switch_once(self):
+        rows = [clocked(1, 12), clocked(2, 13.75, 0.5), clocked(4, 15)]
+        group = switch_controls(rows, 0.2)
+        self.assertEqual(group["eligible"], 1)
+        pair, = group["switched"]
+        self.assertEqual((pair["before"], pair["frame"], pair["after"]), (1, 2, 4))
+        self.assertAlmostEqual(pair["gpu_delta_ms"], 0.75)
+        self.assertAlmostEqual(pair["residual_delta_ms"], 0.25)
+        self.assertAlmostEqual(sum(pair["stage_delta_ms"].values()), 0.25)
+
+    def test_needs_clean_controls_on_both_sides(self):
+        for bad in (dict(samples=1), dict(command_max_mhz=716), dict(switch_max_ms=0.3),
+                    dict(switch_min_ms=0.1, switch_max_ms=0.1)):
+            rows = [clocked(1, 12), clocked(2, 13, 0.5), clocked(3, 12)]
+            rows[0].update(bad)
+            self.assertEqual(switch_controls(rows, 0.2)["switched"], [])
+        rows = [clocked(1, 12), clocked(2, 13, 0.5), clocked(13, 12)]
+        self.assertFalse(switch_controls(rows, 0.2)["switched"])
+
+    def test_joint_clock_range_and_unswitched_check(self):
+        rows = [clocked(1, 12, mhz=708), clocked(2, 13), clocked(3, 12, mhz=712)]
+        self.assertFalse(switch_controls(rows, 0.2)["clean"])
+        rows[0] = clocked(1, 12)
+        pair, = switch_controls(rows, 0.2)["clean"]
+        self.assertAlmostEqual(pair["residual_delta_ms"], 1)
+        for threshold in (0, -1, math.nan):
+            with self.assertRaises(ValueError):
+                switch_controls(rows, threshold)
+
+    def test_rejects_inverted_bounds_and_skips_uncertain_switch(self):
+        rows = [clocked(1, 12), clocked(2, 13, 0.5), clocked(3, 12)]
+        rows[1]["switch_max_ms"] = math.nextafter(0.5, 0)
+        self.assertEqual(switch_controls(rows, 0.2)["eligible"], 1)
+        rows[1]["switch_max_ms"] = 0.6
+        self.assertEqual(switch_controls(rows, 0.2)["eligible"], 0)
+        rows[1]["switch_max_ms"] = 0.4
+        with self.assertRaises(ValueError):
+            switch_controls(rows, 0.2)
 
 
 class TailTests(unittest.TestCase):

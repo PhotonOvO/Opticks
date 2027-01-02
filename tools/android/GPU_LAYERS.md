@@ -334,10 +334,14 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 ```powershell
 python tools/android/route_pressure.py $hardware --isa $index --direct-post
-python tools/android/route_tail.py $hardware --window 109 120 --out $out/direct_tail.json
+python tools/android/route_tail.py $hardware --window 109 120 --switch-ms 0.2 --out $out/direct_tail.json
 ```
 
 `route_pressure.py` 和 `tile_route.py` 都支持 `--direct-post`。从主通道之后到 FinalColor 必须严格匹配 14 个跟踪事件，且没有独立 Present 计时。使用清屏和复制时传 `--post`，此时额外检查最后两个事件和 Present 计时。分段比较采用直写 FinalColor 对照原路径逐帧的 FinalColor 与 Present 之和。
+
+两条路径都可以加 `--switch-ms 0.2`，按已观测到的切出时长筛选整帧，与 GPU P95 筛选独立。只选切出上下界一致、累计至少 0.2 ms 的帧。分别从前后 150 ms 内选最近的同频无已知切出帧，三帧各至少两次有效采样且合并频率范围不超过 3 MHz。按场景时间线性插值，用被测帧的整帧时间减插值和已知切出得到 `residual_delta_ms`。各阶段剩余差值之和应与其一致。
+
+`switch_controls.eligible` 是频率和邻帧检查前的候选数，`switched` 保留配对成功的帧和两侧帧号，`clean` 对无已知切出帧执行相同检查。对照帧可以重复使用。需同时看对照波动、有效配对数量以及 `stage_delta_ms`，剩余增量可能包含未记录的等待和负载变化，不能直接归因于缓存丢失或某个进程。
 
 单独使用 `-RotatedPresent` 时，仅当设备同时提供 `VK_KHR_copy_commands2` 和 `VK_QCOM_rotated_copy_commands`、交换链支持对应的 90° 或 270° 方向且尺寸合法时，最后一次 blit 才按面板方向旋转。保留原始逻辑尺寸和上下黑边。缺少扩展或函数入口时使用普通 blit。
 
