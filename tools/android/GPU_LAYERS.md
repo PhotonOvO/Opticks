@@ -153,6 +153,20 @@ python tools/android/route_tail.py $hardware --window 109 120 --out $out/counter
 
 分析器也能解析诊断版 Turnip 的 `end_draw p0Away=..., p0Back=...`。两项使用 19.2 MHz 计数器，必须满足切出早于恢复、恢复不晚于该次绘制的 GPU 时间戳。重复读数只计一次，硬件采样仍须通过 RenderPass 的时钟校验。旧跟踪无需转换。若两次切出之间没有有效快照，仍可能漏记，因此结果始终是观测下界。
 
+### 复查 Opaque 片元速率突增
+
+用 `route_pressure.py --isa ... --post` 或 `--direct-post` 重新生成硬件轮的帧表。除原有帧内中位数外，`opaque_peak_fragments_per_second` 保留完整落在 Opaque 内的最高片元速率。采集需包含 `Fragments Shaded / Second`。没有区间或 Opaque 已观测到切出时不填峰值。
+
+```powershell
+python tools/android/route_tail.py $hardware --window 110 120 --radius-ms 250 --opaque-peak-mfps 1000 --out $out/peaks.json
+```
+
+阈值以每秒百万片元为单位。上例的 1,000 是特定镜头的排查参数，先检查当前场景正常速率的分布。耗时对照使用同一圈前后 250 ms 内的至少四个邻帧，每对的两帧均需至少两次有效读数，合并频率跨度不超过 3 MHz。对照按镜头时间和频率选取，含慢帧。分别计算 Opaque 净耗时和整帧相对邻帧中位数的差。
+
+`opaque_peaks` 单列阈值两侧的帧数、主通道尾部发生切出的帧数、耗时差和未入选原因。速率突增可能由场景本身或其他 GPU 工作引起，保留在整帧排名和原始计数统计里。需要结合逐绘制快照、Perfetto 时间线和相同镜头的管线统计判断来源。
+
+拆解慢帧时，`post` 只计后处理各组首尾命令标记之间扣除可见切出的时间。Pass 时间戳与标记的边界差可能包含已统计的切出，因此边界的剩余开销归入 `outside`。原始 Pass 时间和整帧分位数保持不变。缺少全部边界字段的旧数据沿用原先的 Pass 统计口径。
+
 ## 采集 Adreno 硬件指标
 
 将 `$cli` 指向已解压的 Snapdragon Profiler CLI **Android** 目录，其中包含 `sdpcli` 和配套的 `libsysmon*.so`。这些文件由使用者从高通获得，不随代码分发。已在 2026.8 版验证。采集器通过 ADB 临时部署到独立目录，退出时清理，不安装分析 Layer。省略 `--sdpcli` 可保持三轮流程。

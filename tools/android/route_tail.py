@@ -36,7 +36,18 @@ def split_times(r):
         direct = r.get("direct_present", 0)
         if direct and "Present_net_ms" in r:
             raise ValueError("Direct FinalColor cannot also include a Present pass")
-        post = sum(r[k + "_net_ms"] for k in (DIRECT_POST_EVENTS if direct else POST_EVENTS))
+        # Post timers include both sides of the trace markers. A recorded
+        # switch there is already in switch_min_ms, but not in the marker
+        # overlap subtracted by post_timings. Keep those edges in outside.
+        events = DIRECT_POST_EVENTS if direct else POST_EVENTS
+        bounded = any(k + "_boundary_ms" in r for k in events)
+        post = 0.
+        for stage in events:
+            edge = r[stage + "_boundary_ms"] if bounded else 0.
+            window = r[stage + "_net_ms"] - edge
+            if edge < -.0001 or window < -.0001:
+                raise ValueError(f"Inconsistent {stage} marker times")
+            post += window
         parts = dict(grass=grass, opaque=r["opaque_net_ms"], alpha=r["alpha_net_ms"],
                      lighting=r["lighting_net_ms"])
         parts["tile_other"] = r["tile_net_ms"] - sum(parts.values())
@@ -89,6 +100,51 @@ def analyze(rows, counters, radius_ms=270):
                 mean_excess_ms=statistics.fmean(p["excess_ms"] for p in pairs) if pairs else None,
                 mean_delta_ms={k: statistics.fmean(p["delta_ms"][k] for p in pairs)
                                for k in pairs[0]["delta_ms"]} if pairs else {}, pairs=pairs)
+
+
+def opaque_peaks(rows, threshold_mfps, radius_ms=270, tolerance_mhz=3):
+    """Audit rate spikes in one validated lap without reclassifying GPU time as a switch."""
+    if not all(math.isfinite(x) and x > 0 for x in (threshold_mfps, radius_ms, tolerance_mhz)):
+        raise ValueError("Expected positive finite rate, radius and clock tolerance")
+    key = "opaque_peak_fragments_per_second"
+    if not any(key in r for r in rows):
+        raise ValueError("Missing Opaque peak. Regenerate route_pressure with Fragments Shaded / Second")
+    times = [r["elapsed"] for r in rows]
+    skipped = dict(no_peak=0, switched=0, insufficient_controls=0)
+    pairs = []
+    for i, row in enumerate(rows):
+        if row["opaque_switch_ms"] > 0:
+            skipped["switched"] += 1
+            continue
+        if key not in row:
+            skipped["no_peak"] += 1
+            continue
+        lo = bisect_left(times, times[i] - radius_ms / 1000)
+        hi = bisect_right(times, times[i] + radius_ms / 1000)
+        # Select neighbors by scene time and clocks only. Never select on GPU
+        # duration, counter rate or the occurrence of a later switch.
+        controls = [rows[j] for j in range(lo, hi) if i != j and
+                    frequency_group(row, rows[j], tolerance_mhz) == "same_frequency"]
+        if len(controls) < 4:
+            skipped["insufficient_controls"] += 1
+            continue
+        peak = row[key] / 1e6
+        pairs.append(dict(frame=row["frame"], controls=len(controls), peak_mfps=peak,
+                          high=peak >= threshold_mfps, tail_switch_ms=row["tail_switch_ms"],
+                          opaque_delta_ms=row["opaque_net_ms"] - statistics.median(
+                              c["opaque_net_ms"] for c in controls),
+                          gpu_delta_ms=row["gpu_ms"] - statistics.median(c["gpu_ms"] for c in controls)))
+
+    def group(high):
+        selected = [p for p in pairs if p["high"] == high]
+        return dict(frames=len(selected), with_tail_switch=sum(p["tail_switch_ms"] > 0 for p in selected),
+                    median_opaque_delta_ms=statistics.median(p["opaque_delta_ms"] for p in selected)
+                    if selected else None,
+                    median_gpu_delta_ms=statistics.median(p["gpu_delta_ms"] for p in selected)
+                    if selected else None)
+
+    return dict(threshold_mfps=threshold_mfps, radius_ms=radius_ms, tolerance_mhz=tolerance_mhz,
+                skipped=skipped, at_or_above=group(True), below=group(False), pairs=pairs)
 
 
 def switch_controls(rows, threshold_ms, radius_ms=150, tolerance_mhz=3):
@@ -148,6 +204,7 @@ def main():
     parser.add_argument("--window", nargs=2, type=float, required=True, metavar=("START", "STOP"))
     parser.add_argument("--radius-ms", type=float, default=270)
     parser.add_argument("--switch-ms", type=float, help="Compare switches at least this long with same-clock neighbors")
+    parser.add_argument("--opaque-peak-mfps", type=float, help="Audit peak Opaque rates in million fragments/s")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     start, stop = args.window
@@ -161,6 +218,10 @@ def main():
             parser.error("Independent timing requires disabled statistics")
         rows = [r for r in rows if start <= r["phase"] < stop]
     result = analyze(rows, args.frames is None, args.radius_ms)
+    if args.opaque_peak_mfps is not None:
+        if args.frames is not None:
+            parser.error("--opaque-peak-mfps requires a counter capture")
+        result["opaque_peaks"] = opaque_peaks(rows, args.opaque_peak_mfps, args.radius_ms)
     if args.switch_ms is not None:
         if args.frames is not None:
             parser.error("--switch-ms requires hardware counters and switch snapshots")

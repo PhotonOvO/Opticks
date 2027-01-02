@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from capture_gpu_layers import Device
-from route_pressure import annotate_command, annotate_tile, independent, scene_rows
+from route_pressure import annotate_command, annotate_opaque, annotate_tile, independent, scene_rows
 
 
 class RoutePressureTest(unittest.TestCase):
@@ -68,6 +68,23 @@ class RoutePressureTest(unittest.TestCase):
         self.assertEqual(empty["command_min_mhz"], 0.)
         with self.assertRaises(ValueError):
             annotate_command(row, [{"GPU Average Frequency": float("nan")}])
+
+    def test_opaque_fragment_peak_retains_the_median_and_skips_other_intervals(self):
+        key = "Fragments Shaded / Second"
+        samples = [{"GPU Average Frequency": 765, "opaque": 1, key: v} for v in (120e6, 130e6, 1.8e9)]
+        samples.append({"GPU Average Frequency": 760, "opaque": 0, key: 3e9})
+        row = dict(opaque_switch_ms=0)
+        annotate_opaque(row, samples)
+        self.assertEqual(row[key], 130e6)
+        self.assertEqual(row["opaque_peak_fragments_per_second"], 1.8e9)
+        self.assertEqual(row["spread_mhz"], 0)
+        switched = dict(opaque_switch_ms=.1)
+        annotate_opaque(switched, samples)
+        self.assertNotIn("opaque_peak_fragments_per_second", switched)
+        annotate_opaque(switched, [])
+        limited = dict(opaque_switch_ms=0)
+        annotate_opaque(limited, [{"GPU Average Frequency": 765, "opaque": 1}])
+        self.assertNotIn("opaque_peak_fragments_per_second", limited)
 
     def test_render_pass_tail_overlap_stays_in_the_main_pass(self):
         # Thirteen adjacent intervals. Only the final one contains a switch.

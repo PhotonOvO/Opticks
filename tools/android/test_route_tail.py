@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from route_tail import analyze, recurrence, split_times, switch_controls
+from route_tail import analyze, opaque_peaks, recurrence, split_times, switch_controls
 from tile_route import POST_EVENTS
 
 
@@ -24,6 +24,34 @@ def clocked(index, gpu, switch=0, mhz=710):
     row.update(switch_min_ms=switch, switch_max_ms=switch, command_min_mhz=mhz,
                command_max_mhz=mhz, command_mhz=mhz, samples=2)
     return row
+
+
+class PeakTests(unittest.TestCase):
+    def test_need_same_clock_neighbors_and_separate_missing_samples(self):
+        rows = [dict(clocked(i, 13), opaque_switch_ms=0, tail_switch_ms=0,
+                     opaque_peak_fragments_per_second=250e6) for i in range(1, 11)]
+        rows[4].update(opaque_peak_fragments_per_second=1e9, opaque_net_ms=4.7, gpu_ms=13.8, tail_switch_ms=.5)
+        rows[0]["samples"] = 1
+        rows[1]["opaque_switch_ms"] = .1
+        rows[2].pop("opaque_peak_fragments_per_second")
+        rows[7].update(command_min_mhz=765, command_max_mhz=765, command_mhz=765)
+        report = opaque_peaks(rows, 1000, 250)
+        self.assertEqual(report["skipped"], dict(no_peak=1, switched=1, insufficient_controls=2))
+        self.assertEqual(report["below"]["frames"], 5)
+        self.assertEqual(report["at_or_above"]["with_tail_switch"], 1)
+        self.assertAlmostEqual(report["at_or_above"]["median_opaque_delta_ms"], .7)
+        flagged, = [r for r in report["pairs"] if r["high"]]
+        self.assertEqual(flagged["frame"], 5)
+        self.assertEqual(flagged["controls"], 7)
+        self.assertAlmostEqual(rows[4]["gpu_ms"], 13.8)
+        self.assertEqual(opaque_peaks(rows, 1000, 1)["pairs"], [])
+
+    def test_no_pseudo_zero_for_old_captures_or_invalid_threshold(self):
+        with self.assertRaisesRegex(ValueError, "peak"):
+            opaque_peaks([clocked(1, 12)], 1000)
+        for threshold in (0, -1, math.inf, math.nan):
+            with self.assertRaises(ValueError):
+                opaque_peaks([dict(clocked(1, 12), opaque_peak_fragments_per_second=2)], threshold)
 
 
 class SwitchControlTests(unittest.TestCase):
@@ -93,6 +121,23 @@ class TailTests(unittest.TestCase):
         del row["Present_net_ms"]
         self.assertAlmostEqual(split_times(row)["post"], 1.5)
         del row["direct_present"]
+        with self.assertRaises(ValueError):
+            split_times(row)
+
+    def test_present_boundary_can_contain_an_already_counted_switch(self):
+        row = tracked(3, 11.75)
+        row.update({stage + "_boundary_ms": 0 for stage in POST_EVENTS})
+        row["Present_boundary_ms"] = 1.1
+        row["Present_net_ms"] += 1.1
+        parts = split_times(row)
+        self.assertAlmostEqual(parts["post"], 1.75)
+        self.assertAlmostEqual(parts["observed_switch"], 1)
+        self.assertAlmostEqual(parts["outside"], .5)
+        self.assertAlmostEqual(sum(parts.values()), row["gpu_ms"])
+        row["FinalColor_boundary_ms"] = .5
+        with self.assertRaises(ValueError):
+            split_times(row)
+        row.pop("FinalColor_boundary_ms")
         with self.assertRaises(ValueError):
             split_times(row)
 

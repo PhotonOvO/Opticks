@@ -111,6 +111,21 @@ def annotate_tile(row, bounds_ns, overlap):
     row["tile_net_ms"] = (bounds_ns[-1] - bounds_ns[0]) / 1e6 - row["tile_switch_ms"]
 
 
+def annotate_opaque(row, samples):
+    """Preserve short rate spikes alongside the usual frame-weighted medians."""
+    local = [s for s in samples if s["opaque"]]
+    if not local or row["opaque_switch_ms"] != 0:
+        return
+    freq = [s[qp_timeline.FREQ] for s in local]
+    row["spread_mhz"] = max(freq) - min(freq)
+    for key in local[0]:
+        if key not in {"sample", "frame", "mode", "opaque", "earliest_ns", "latest_ns"}:
+            row[key] = statistics.median(s[key] for s in local)
+    rate = "Fragments Shaded / Second"
+    if rate in local[0]:
+        row["opaque_peak_fragments_per_second"] = max(s[rate] for s in local)
+
+
 def counters(folder, entries, ranges, *, post=False, direct_post=False):
     """Frame-weighted Opaque samples plus tile splits in the same clock epoch."""
     tiles = tile_route.TileMarkers(entries)
@@ -155,13 +170,7 @@ def counters(folder, entries, ranges, *, post=False, direct_post=False):
                                slow=int(i + 1 in slow)))
             command = by_frame[i + 1]
             annotate_command(row, command)
-            local = [s for s in command if s["opaque"]]
-            if local and row["opaque_switch_ms"] == 0:
-                freq = [s[qp_timeline.FREQ] for s in local]
-                row["spread_mhz"] = max(freq) - min(freq)
-                for key in local[0]:
-                    if key not in {"sample", "frame", "mode", "opaque", "earliest_ns", "latest_ns"}:
-                        row[key] = statistics.median(s[key] for s in local)
+            annotate_opaque(row, command)
             frames.append(row)
         spans = [gaps.frames[i] for i in indices]
         gaps.summarize_spans(timers, selected, spans, overlap)
