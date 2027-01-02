@@ -539,6 +539,21 @@ python tools/android/turnip_packets.py $run --warmup 120 --frames 360
 
 `packet_frames.csv` 和 `packet_scopes.csv` 分别按整帧和通道输出，`packets.json` 比较全部帧与按整帧 GPU 时间选取的最慢 5%。驱动按 CPU 录制位置归类，包含条件包，未展开 GMEM 重放、二级命令缓冲和隐式等待。驱动可能推迟处理屏障，录制通道与请求通道可能不同。次数无法换算成 GPU 等待时间。性能结论需使用关闭诊断的独立安装包复核。
 
+### 在改动前估算整帧收益门槛
+
+从一轮关闭诊断的计时结果中选取连续帧。输入 CSV 至少包含 `frame` 和 `gpu_ms`。如果用 `route_frames.csv`，先确认来自普通计时轮。多轮分别计算，保留每一轮自己的慢帧。
+
+```powershell
+python tools/android/gpu_budget.py "$run/route_frames.csv"
+python tools/android/gpu_budget.py "$run/route_frames.csv" --weight TileDeferred --gain-ms 0.1 --overhead-ms 0.05
+```
+
+默认每帧的工作量为 1，目标为整帧 GPU 时间降低 0.1 ms，预算为 1000/60 ms。也可以用 `--weight` 指定每帧工作量列。传入通道毫秒数时，结果表示该通道需要缩短的比例。传入预计可跳过的顶点数时，结果表示每个顶点需要节省的毫秒数。未命中填 0，缺失或无效的样本不能填 0。
+
+- `required_saving_ms_per_unit` 给出整帧 P95、P99 或最大值分别达到指定改善所需的最低单位收益。若未命中的帧已使目标无法达到，则为 `null`。如果按通道耗时计算的比例大于 1，即使消去整个通道也不够。
+- `added_cost_limit_ms_per_unit` 给出在 `--limit-ms` 以内能额外增加的单位成本。若为 `null` 且 `added_cost_unbounded` 为假，未增加工作就已超出该分位预算。该标志为真时，零工作量的帧已足以满足这个分位要求，仍需检查最大值和超时帧数。
+- 两种估算都在每帧加上 `--overhead-ms`，再按该帧的工作量线性增减耗时。工具允许帧的排序变化。它不模拟 GPU 调频、执行重叠、抢占或温度变化，不能作为真机性能和呈现稳定性的验收结果。
+
 ## 离线复算
 
 ```powershell
