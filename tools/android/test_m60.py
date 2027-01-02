@@ -12,6 +12,13 @@ from report_m60 import audit
 
 
 class PresentationTests(unittest.TestCase):
+    def test_playback_layer_scope(self):
+        from m60 import native_layer
+        for name in ("android.app.NativeActivity", "com.opticks.playback.PlaybackActivity"):
+            self.assertTrue(native_layer("com.vkdemo/" + name + "#41", "com.vkdemo"))
+            self.assertFalse(native_layer("com.vkdemo.special/" + name + "#41", "com.vkdemo"))
+            self.assertFalse(native_layer("com.vkdemo/" + name + "Other#41", "com.vkdemo"))
+
     def test_only_combined_path_reads_panel_rotation(self):
         from check_m60_spirv import check_panel_rotation
         regular = 'OpEntryPoint Vertex %v "vertexMain" %position'

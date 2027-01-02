@@ -142,7 +142,7 @@ class Snapshots:
         elif event == "end_cmd_buffer":
             self.active = None
 
-    def overlap(self, first, stop):
+    def intervals(self, first, stop):
         frames = self.frames[first:stop]
         if len(frames) != stop - first or not all(frames):
             raise ValueError("Missing render pass clock snapshots")
@@ -157,6 +157,10 @@ class Snapshots:
                     continue
                 if 0 < away < back:
                     pairs.add((away, back))
+        return pairs, rejected
+
+    def overlap(self, first, stop):
+        pairs, rejected = self.intervals(first, stop)
         return switch_overlap(pairs), rejected
 
 def align(folder, entries, sweep=None, guard_ns=30_000, *, read_range=None):

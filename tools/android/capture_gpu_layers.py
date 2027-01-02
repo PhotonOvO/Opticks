@@ -16,13 +16,25 @@ import sdpcli
 
 PACKAGE = "com.opticks.turnip"
 LAUNCHER = "dev.opticks.gpulauncher"
+BAR_MODES = ("default", "hidden")
+
+
+def launch_command(bars):
+    prefix = f"am start -W -n {PACKAGE}/"
+    if bars is None:
+        return prefix + "android.app.NativeActivity"
+    if bars not in BAR_MODES:
+        raise ValueError("Unknown playback window mode")
+    value = "true" if bars == "hidden" else "false"
+    return prefix + f"com.opticks.playback.PlaybackActivity --ez opticks.immersive {value}"
 
 
 class Device:
-    def __init__(self, serial, *, route_start=None):
+    def __init__(self, serial, *, route_start=None, bars=None):
         if route_start is not None and (type(route_start) is not int or not 0 <= route_start < 120):
             raise ValueError("Route start must be a whole second in [0, 120)")
         self.route_start = route_start
+        self.launch = launch_command(bars)
         self.adb = ["adb", "-s", serial]
 
     def shell(self, command):
@@ -87,7 +99,7 @@ class Device:
             self.shell("am force-stop " + PACKAGE)
             try:
                 self.shell(f"run-as {PACKAGE} sh -c 'mkdir -p files && echo {mode} > files/isa-mode'")
-                self.shell(f"am start -W -n {PACKAGE}/android.app.NativeActivity")
+                self.shell(self.launch)
                 pid = self.shell("pidof " + PACKAGE)
                 if not pid.isdigit():
                     raise RuntimeError("Missing app process")
@@ -158,6 +170,7 @@ class Device:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--playback-bars", choices=BAR_MODES, help="Use the optional PlaybackActivity APK")
     parser.add_argument("--out", type=Path, required=True)
     scene = parser.add_mutually_exclusive_group()
     scene.add_argument("--pose", type=int, default=0, choices=range(120), metavar="SECOND")
@@ -186,7 +199,7 @@ def main():
     maximum = 7200 if args.route else 3600
     if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
         parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
-    d = Device(args.serial, route_start=args.route_start)
+    d = Device(args.serial, route_start=args.route_start, bars=args.playback_bars)
     if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
         parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":

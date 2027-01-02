@@ -63,6 +63,35 @@ python tools/android/route_pressure.py $out/hardware --isa "$out/isa/raw/index.t
 
 一次硬件采集默认要求一个连续的时钟区间。若时钟不连续，检查原始提交和采样记录，排除异常点和邻近读数。可以重复传入 `--reads 起始索引 结束索引` 指定分开的有效区间，索引从 0 开始且两端都包括。各区间独立校验，第一个读数仅作为基准。记录各区间的范围及排除原因，禁止跨区间推断缺失帧。
 
+### 将 GPU 切出和 Android 系统合成对齐
+
+在 QProfiler 硬件轮加入 `--perfetto-ms` 同步录制系统图形事件。此参数只改变诊断轮。普通帧率验收继续单独运行，避免采样干扰。下面的命令针对预旋转直写包，有独立 Present 的版本使用 `--post`。
+
+```powershell
+python tools/android/capture_qp.py --serial $serial --out $out/surface --sampler "$out/sample_qprofiler" --sdk $sdk --route-start 103 --count 9600 --perfetto-ms 17500
+python tools/android/route_pressure.py $out/surface --isa $index --direct-post
+python tools/android/surface_switches.py $out/surface --processor $traceProcessor --window 109 120 --out $out/surface/matches.json
+```
+
+`$traceProcessor` 指向支持 `query --format csv` 的 Perfetto trace_processor_shell。保留同一轮的 `trace.pftrace`、`log.txt`、`trace.txt`、`qp.csv` 和 route_pressure 的输出。脚本重新核对 KGSL 提交与命令序号，要求单个连续时钟区间，仅选择时间窗与应用图层事件共同覆盖的完整命令。没有完整覆盖的帧不能作为无切出的样本。
+
+一次匹配需要同一渲染线程上的应用图层、flush、提交和唯一的完成栅栏标记。只有切出起止加上时钟误差余量都落在提交至栅栏完成之间，才计入对应的显示合成或区域采样。结果中 `aligned` 是原始时钟，`minus8` 和 `plus8` 将相同切出区间平移 8 ms 作为对照。跨命令边界的切出不参与匹配，所以完整事件总时长与逐帧已知切出下界可能不同。
+
+匹配只证明时间重叠。系统可能使用不同的跟踪标签，缺失图层或栅栏信息时不能判断请求者。无匹配也可能是证据不完整，可同时检查 `region_draws`、`windows`、`display_frames_by_gpu_composition` 和原始轨迹。
+
+### 同一 APK 的系统栏对照
+
+在 Android 11 以上，给 `build_m60.ps1` 增加 `-ImmersivePlayback` 可选用 `com.opticks.playback.PlaybackActivity`，默认构建依旧使用 `android.app.NativeActivity`。前者继承 NativeActivity，窗口获得焦点时请求隐藏系统栏，允许从屏幕边缘滑动短暂显示。此开关只影响回放应用窗口，不改变系统设置。该打包选项本身不提供 Turnip。
+
+在使用相同 Activity 的独立 Turnip 测试包中，`capture_gpu_layers.py` 和 `capture_qp.py` 都可以用 `--playback-bars default` 保留原始窗口行为，用 `--playback-bars hidden` 开启全屏。两次运行使用同一个 APK。未传参数时仍启动普通 NativeActivity。将此处的命令用于已集成驱动选择的测试包，原生 Android 回放的手动启动方法见 M60.md。
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/window0 --playback-bars default --route-start 102 --frames 960
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/window1 --playback-bars hidden --route-start 102 --frames 960
+```
+
+核对窗口、实际交换链尺寸、视口、输出方向和场景截图。系统栏是否隐藏不等于系统停止采样图层。需要结合 Perfetto 的 DrawLayer 记录、区域采样次数、切出区间和独立计时结果判定。
+
 ### 软件草地的可见性缓冲布局
 
 Android 的 `tilelod` 和 `tilehizlod` 回放配置可在现有构建参数上加 `-GrassBlocks`，对应 `-DMGIP_GRASS_BLOCKS=ON`。默认关闭。相机、密度、风动、投影、深度编码和覆盖率计算不变。

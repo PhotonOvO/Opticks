@@ -31,6 +31,7 @@ param(
   [switch]$ShadowGatherCompare,
   [switch]$DirectPresent,
   [switch]$RotatedPresent,
+  [switch]$ImmersivePlayback,
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
   [switch]$GrassBlocks,
@@ -186,11 +187,18 @@ if ($BistroGrass) {
 Copy-Item "$ndk/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" $lib
 Invoke-CheckedTool "$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe" @('--strip-debug',"$Build/libDemoAndroid.so",'-o',"$lib/libDemoAndroid.so")
 $manifest=[IO.File]::ReadAllText("$root/platforms/android/app/src/main/AndroidManifest.xml").Replace('<manifest ','<manifest package="com.vkdemo" android:versionCode="1" android:versionName="m60" ').Replace('package="com.vkdemo"', ('package="'+$Package+'"'))
+if ($ImmersivePlayback) {
+  $manifest=$manifest.Replace('android:hasCode="false"','android:hasCode="true"').Replace('android.app.NativeActivity','com.opticks.playback.PlaybackActivity')
+  $platformJar="$Sdk/platforms/android-35/android.jar"
+  Invoke-CheckedTool "$JavaHome/bin/javac.exe" @('--release','11','-encoding','UTF-8','-cp',$platformJar,'-d',$stage,"$PSScriptRoot/PlaybackActivity.java")
+  Invoke-CheckedTool "$tools/d8.bat" @('--min-api','30','--lib',$platformJar,'--output',$stage,"$stage/com/opticks/playback/PlaybackActivity.class")
+}
 [IO.File]::WriteAllText("$stage/AndroidManifest.xml",$manifest)
 Push-Location $stage
 try {
   Invoke-CheckedTool "$tools/aapt.exe" @('package','-f','-M','AndroidManifest.xml','-I',"$Sdk/platforms/android-35/android.jar",'-A','assets','--min-sdk-version','30','--target-sdk-version','35','-F','base.apk')
   Invoke-CheckedTool "$tools/aapt.exe" @('add','base.apk','lib/arm64-v8a/libDemoAndroid.so','lib/arm64-v8a/libc++_shared.so')
+  if ($ImmersivePlayback) { Invoke-CheckedTool "$tools/aapt.exe" @('add','base.apk','classes.dex') }
   if ($ValidationLayer) {
     Copy-Item $ValidationLayer "$lib/libVkLayer_khronos_validation.so"
     Invoke-CheckedTool "$tools/aapt.exe" @('add','base.apk','lib/arm64-v8a/libVkLayer_khronos_validation.so')
@@ -202,6 +210,7 @@ try {
   if ($ShadowGatherCompare) { $suffix="-ShadowCmp$suffix" }
   if ($DirectPresent) { $suffix="-DirectPresent$suffix" }
   if ($RotatedPresent) { $suffix="-Rotated$suffix" }
+  if ($ImmersivePlayback) { $suffix="-Immersive$suffix" }
   if ($OpaqueInstancing) { $suffix="-OpaqueInstancing$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }

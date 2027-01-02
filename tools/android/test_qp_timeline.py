@@ -1,10 +1,12 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from capture_qp import capture
+from capture_qp import capture, surface_trace
 from qp_timeline import FREQ, align, clock_window, identify, read_samples, summarize
+from surface_switches import correlate
 from test_tile_route import sample
 
 
@@ -32,6 +34,30 @@ class TimelineTest(unittest.TestCase):
         self.samples.write_text(f"before_ns,after_ns,{FREQ}\n" +
                                 "".join(f"{OFFSET + i * 1000},{OFFSET + i * 1000 + 10000},645\n"
                                         for i in (9000, 11400, 11550, 11710, 11800, 21400, 21600, 27000)))
+
+    def test_surface_overlap_requires_matching_clocks_and_coverage(self):
+        self.trace.write_text((sample(1, switch=(220608, 222720)) + sample(2)).replace(
+            "fs_sha1=2,", "vs_sha1=a, fs_sha1=2,"))
+        _, _, epoch = align(self.folder, self.entries)
+        info = self.folder / "route_info.json"
+        info.write_text(json.dumps({"epochs": [epoch]}))
+        layer = "Layername: com.opticks.turnip/android.app.NativeActivity#8"
+        events = [(OFFSET, 1, 1, layer), (OFFSET + 35_000_000, 1, 1, layer)]
+        route = [dict(frame=1, switch_min_ms=.11), dict(frame=2, switch_min_ms=0)]
+        with patch("surface_switches.load_route", return_value=route), \
+                patch("surface_switches.surface_events", return_value=events), \
+                patch("surface_switches.query", return_value=[]):
+            summary, matches = correlate(self.folder, "tp", 0, 1)
+            self.assertEqual(summary["frames"], 2)
+            self.assertEqual(summary["aligned"], {"unmatched": 1})
+            self.assertEqual(matches[0]["away_ns"], OFFSET + 11_490_000)
+            events.pop()
+            with self.assertRaisesRegex(ValueError, "layer markers"):
+                correlate(self.folder, "tp", 0, 1)
+            epoch["offset_ns"] += 1000
+            info.write_text(json.dumps({"epochs": [epoch]}))
+            with self.assertRaisesRegex(ValueError, "submission clocks"):
+                correlate(self.folder, "tp", 0, 1)
 
     def test_outer_brackets_and_reset(self):
         frames, rows, info = align(self.folder, self.entries)
@@ -158,6 +184,39 @@ class TimelineTest(unittest.TestCase):
             self.samples.write_text(text)
             with self.subTest(text=text), self.assertRaises(ValueError):
                 read_samples(self.samples)
+
+    def test_surface_capture_scoped_to_sampler(self):
+        device = MagicMock(adb=["adb"])
+        with patch("capture_qp.subprocess.Popen") as popen, patch("capture_qp.subprocess.run") as pull:
+            job = popen.return_value
+            job.wait.return_value = job.poll.return_value = 0
+            def write_trace(*args, **kwargs):
+                (self.folder / "trace.pftrace").write_bytes(b"test")
+            pull.side_effect = write_trace
+            with surface_trace(device, self.folder, 17500):
+                self.assertTrue(popen.called)
+                pull.assert_not_called()
+            config = (self.folder / "perfetto.pbtxt").read_text()
+            self.assertIn("duration_ms: 17500", config)
+            self.assertIn("android.surfaceflinger.frametimeline", config)
+            remote = pull.call_args.args[0][-2]
+            self.assertIn("/data/misc/perfetto-traces/opticks-", remote)
+            device.shell.assert_called_once_with("rm -f " + remote)
+
+    def test_surface_failure_preserves_sampler_error(self):
+        device = MagicMock(adb=["adb"])
+        with patch("capture_qp.subprocess.Popen") as popen, patch("capture_qp.subprocess.run") as pull:
+            job = popen.return_value
+            job.wait.return_value = job.poll.return_value = 1
+            with self.assertRaisesRegex(RuntimeError, "sample lost"):
+                with surface_trace(device, self.folder, 1000):
+                    raise RuntimeError("sample lost")
+            pull.assert_not_called()
+            device.shell.assert_called_once()
+        for duration in (-1, 0, 120001):
+            with self.assertRaises(ValueError):
+                with surface_trace(device, self.folder, duration):
+                    self.fail("invalid duration")
 
     def test_sampler_cleanup_after_failure(self):
         sdk_lib = self.folder / "bin/arm64-v8a/libQProfilerInterface.so"

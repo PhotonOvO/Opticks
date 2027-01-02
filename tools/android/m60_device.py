@@ -22,7 +22,7 @@ def start(out, apk, package, warmup, seconds):
     if not pid.isdecimal():
         raise ValueError("Expected one app process")
     layers = [s for s in m60.adb("shell", "dumpsys", "SurfaceFlinger", "--list").splitlines()
-              if s.startswith(package + "/android.app.NativeActivity#")]
+              if m60.native_layer(s, package)]
     if len(layers) != 1:
         raise ValueError(f"Expected one native layer, got {layers}")
     source = m60.adb("shell", "pm", "path", package).splitlines()[0].removeprefix("package:")

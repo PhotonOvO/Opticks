@@ -1,10 +1,12 @@
 """Record timestamped high-frequency GPU readings alongside an instrumented Turnip trace."""
 import argparse
+import contextlib
 import shlex
 import subprocess
 import uuid
 from pathlib import Path
 
+from capture_gpu_layers import BAR_MODES
 from tile_route import RouteCapture
 from qp_timeline import read_samples
 
@@ -19,8 +21,8 @@ METRICS = (
 
 
 class CounterCapture(RouteCapture):
-    def __init__(self, serial, sweep, *, route_start=None):
-        super().__init__(serial, route_start=route_start)
+    def __init__(self, serial, sweep, *, route_start=None, bars=None):
+        super().__init__(serial, route_start=route_start, bars=bars)
         self.sweep = sweep
 
     def settings(self, properties):
@@ -43,7 +45,45 @@ def record(device, folder, remote, period, count, metrics):
         raise ValueError("Incomplete QProfiler capture")
 
 
-def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS):
+@contextlib.contextmanager
+def surface_trace(device, folder, duration_ms):
+    """Record system graphics events over the same time span as the counter reads."""
+    if type(duration_ms) is not int or not 1 <= duration_ms <= 120_000:
+        raise ValueError("Perfetto duration must be 1..120000 ms")
+    remote = "/data/misc/perfetto-traces/opticks-" + uuid.uuid4().hex + ".pftrace"
+    config = folder / "perfetto.pbtxt"
+    config.write_text("""buffers { size_kb: 49152 fill_policy: RING_BUFFER }
+buffers { size_kb: 8192 fill_policy: RING_BUFFER }
+data_sources { config { name: "linux.ftrace" target_buffer: 0 ftrace_config {
+ ftrace_events: "ftrace/print"
+ atrace_categories: "gfx"
+ atrace_apps: "com.opticks.turnip"
+} } }
+data_sources { config { name: "android.surfaceflinger.frametimeline" target_buffer: 1 } }
+duration_ms: %d
+""" % duration_ms, encoding="ascii")
+    command = [*device.adb, "shell", "-T", "perfetto --txt -c - -o " + remote]
+    with config.open("rb") as source, (folder / "perfetto.log").open("wb") as log:
+        job = subprocess.Popen(command, stdin=source, stdout=log, stderr=log)
+        try:
+            yield
+            if job.wait(timeout=duration_ms / 1000 + 10):
+                raise RuntimeError(f"Perfetto failed, inspect {folder / 'perfetto.log'}")
+            trace = folder / "trace.pftrace"
+            subprocess.run([*device.adb, "pull", remote, str(trace)], check=True, timeout=90)
+            if not trace.stat().st_size:
+                raise RuntimeError("Empty Perfetto trace")
+        finally:
+            if job.poll() is None:
+                try:
+                    job.wait(timeout=duration_ms / 1000 + 10)
+                except subprocess.TimeoutExpired:
+                    job.kill()
+                    job.wait()
+            device.shell("rm -f " + remote)
+
+
+def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS, *, perfetto_ms=None):
     library = sdk / "bin/arm64-v8a/libQProfilerInterface.so"
     if not sampler.is_file() or not library.is_file():
         raise FileNotFoundError("Supply the built sampler and local ARM64 QProfiler SDK")
@@ -64,8 +104,13 @@ def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS):
         for local, name in [(sampler, "sample_qprofiler"), (library, library.name)]:
             subprocess.run([*device.adb, "push", str(local), remote + "/" + name], check=True, timeout=30)
         device.shell("chmod 755 " + remote + "/sample_qprofiler")
-        device.run(folder, "detail", pose, 300, 10,
-                   on_warmup=lambda: record(device, folder, remote, period, count, metrics))
+        def sample():
+            trace = (contextlib.nullcontext() if perfetto_ms is None
+                     else surface_trace(device, folder, perfetto_ms))
+            with trace:
+                record(device, folder, remote, period, count, metrics)
+
+        device.run(folder, "detail", pose, 300, 10, on_warmup=sample)
     finally:
         device.shell(f"rm -f {remote}/sample_qprofiler {remote}/{library.name} && rmdir {remote}")
 
@@ -73,6 +118,7 @@ def capture(device, folder, sampler, sdk, pose, period, count, metrics=METRICS):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--playback-bars", choices=BAR_MODES, help="Use the optional PlaybackActivity APK")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--sampler", required=True, type=Path)
     parser.add_argument("--sdk", required=True, type=Path)
@@ -83,12 +129,13 @@ def main():
     parser.add_argument("--sweep", type=int, default=0, choices=(0, 34, 35))
     parser.add_argument("--us", type=int, default=1000)
     parser.add_argument("--count", type=int, default=9800)
+    parser.add_argument("--perfetto-ms", type=int, help="Record concurrent Android graphics events for this duration")
     parser.add_argument("--metric", action="append", help="Select additional GPU metrics instead of the default group")
     args = parser.parse_args()
     metrics = (METRICS[0], *args.metric) if args.metric else METRICS
     pose = args.pose if args.route_start is None else -1
-    capture(CounterCapture(args.serial, args.sweep, route_start=args.route_start),
-            args.out, args.sampler, args.sdk, pose, args.us, args.count, metrics)
+    capture(CounterCapture(args.serial, args.sweep, route_start=args.route_start, bars=args.playback_bars),
+            args.out, args.sampler, args.sdk, pose, args.us, args.count, metrics, perfetto_ms=args.perfetto_ms)
 
 
 if __name__ == "__main__":

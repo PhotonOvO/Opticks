@@ -12,6 +12,16 @@ from gpu_layers import analyze, compile_stats, distribution, frame_stats, trace_
 
 
 class LayersTests(unittest.TestCase):
+    def test_playback_window_is_opt_in_and_uses_same_activity_for_both_modes(self):
+        self.assertEqual(capture_gpu_layers.launch_command(None),
+                         "am start -W -n com.opticks.turnip/android.app.NativeActivity")
+        for mode, value in (("hidden", "true"), ("default", "false")):
+            self.assertEqual(capture_gpu_layers.launch_command(mode),
+                             "am start -W -n com.opticks.turnip/com.opticks.playback.PlaybackActivity "
+                             "--ez opticks.immersive " + value)
+        with self.assertRaises(ValueError):
+            capture_gpu_layers.launch_command("other")
+
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)

@@ -238,9 +238,14 @@ def summarize(out, warmup, duration, result, stamps):
     print(result)
 
 
+def native_layer(name, package):
+    return name.startswith((package + "/android.app.NativeActivity#",
+                            package + "/com.opticks.playback.PlaybackActivity#"))
+
+
 def sample(out, duration):
     layers = [s for s in adb("shell", "dumpsys", "SurfaceFlinger", "--list").splitlines()
-              if (s.startswith(PACKAGE + "/android.app.NativeActivity#")
+              if (native_layer(s, PACKAGE)
                   or (PACKAGE in s and "SurfaceView" in s and "BLAST" in s))]
     if len(layers) != 1:
         raise RuntimeError(f"Need one application buffer layer: {layers}")

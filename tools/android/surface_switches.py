@@ -1,0 +1,176 @@
+"""Correlate Turnip switches with SurfaceFlinger RenderEngine submissions and fences."""
+
+import argparse
+import csv
+import io
+import json
+import subprocess
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from compare_route_pressure import load_route
+from opaque_probe import extract
+from qp_timeline import Snapshots, clock_window, identify, read_samples
+
+
+def query(executable, trace, sql):
+    args = [str(executable), "query", "--format", "csv", "--max-rows", "0", str(trace), sql]
+    output = subprocess.check_output(args, timeout=120)
+    return list(csv.DictReader(io.StringIO(output.decode("utf-8-sig"))))
+
+
+def surface_events(executable, trace):
+    records = query(executable, trace, """
+        SELECT ts, dur, track_id, name FROM slice
+        WHERE name GLOB 'drawLayersInternal*' OR name GLOB 'Trace RE Completion fence *'
+           OR name GLOB 'waiting for RE Completion *' OR name='flush'
+           OR name GLOB 'DrawLayer: com.opticks.turnip/*' OR name='Submit(sync=false)'
+           OR name GLOB 'Layername: com.opticks.turnip/*'
+        ORDER BY ts, id""")
+    return [(int(r["ts"]), int(r["dur"]), int(r["track_id"]), r["name"]) for r in records]
+
+
+def app_windows(events):
+    """Pair a RenderEngine submit with one completion fence, never a neighboring task."""
+    fences = defaultdict(list)
+    for ts, dur, _, name in events:
+        if dur > 0 and name.startswith("waiting for RE Completion "):
+            fences[name.split()[-1]].append(ts + dur)
+    active = {}
+    windows = []
+    for ts, dur, track, name in events:
+        if name.startswith("drawLayersInternal"):
+            active[track] = dict(end=ts + dur, kind="region" if "RegionSampling" in name else "display")
+            continue
+        draw = active.get(track)
+        if not draw or ts >= draw["end"]:
+            continue
+        if name.startswith("DrawLayer: com.opticks.turnip/"):
+            draw["app"] = True
+        elif name == "flush":
+            draw["flush"] = ts
+            draw.pop("submit", None)
+        elif name == "Submit(sync=false)" and "flush" in draw:
+            draw["submit"] = ts
+        elif name.startswith("Trace RE Completion fence ") and draw.get("app") and "submit" in draw:
+            ends = fences[name.split()[-1]]
+            if len(ends) == 1 and ts < ends[0]:
+                windows.append((draw["submit"], ends[0], draw["kind"]))
+            del active[track]
+    return windows
+
+
+def classify(start, end, windows, guard):
+    """Require the whole switch plus clock uncertainty inside a single fence window."""
+    labels = [kind for a, b, kind in windows if a + guard <= start and end <= b - guard]
+    if len(labels) > 1:
+        return "ambiguous"
+    return labels[0] if labels else "unmatched"
+
+
+def match_switches(events, windows, guard):
+    controls = dict(aligned=0, minus8=-8_000_000, plus8=8_000_000)
+    rows = []
+    for frame, start, end in events:
+        cases = {k: classify(start + dt, end + dt, windows, guard) for k, dt in controls.items()}
+        rows.append(dict(frame=frame, away_ns=start, back_ns=end, duration_ms=(end - start) / 1e6, **cases))
+    return rows
+
+
+def timestamped_switches(rows, commands, pairs, epoch, start, stop):
+    """Use whole commands from the overlap of the Perfetto and QProfiler captures."""
+    invalid = set(epoch["unanchored_frame_ids"]) | set(epoch["snapshot_rejected_frames"])
+    offset = epoch["offset_ns"]
+    pairs = sorted(pairs)
+    result = []
+    for row in rows:
+        frame = row["frame"]
+        if frame in invalid or not epoch["first"] <= frame <= epoch["last"]:
+            continue
+        lo, hi = commands[frame - 1]
+        if start <= lo + offset and hi + offset <= stop:
+            for i in range(bisect_left(pairs, (lo,)), len(pairs)):
+                a, b = pairs[i]
+                if a >= hi:
+                    break
+                if a < b <= hi:
+                    result.append((frame, a + offset, b + offset))
+    return result
+
+
+def correlate(folder, processor, start, stop):
+    rows = load_route(folder, start, stop)
+    info = json.loads((folder / "route_info.json").read_text(encoding="utf8"))
+    epochs = info["epochs"]
+    if len(epochs) != 1 or not rows:
+        raise ValueError("Select a nonempty route in a single continuous clock epoch")
+    epoch = epochs[0]
+    samples = read_samples(folder / "qp.csv")
+    selected = samples[epoch["first_read"]:epoch["last_read"] + 1]
+    offset, submissions, uncertainty = clock_window((folder / "log.txt").read_text(encoding="utf8"), selected)
+    if offset != epoch["offset_ns"]:
+        raise ValueError("Inconsistent route and submission clocks")
+    commands = []
+    snapshots = Snapshots()
+    extract(folder / "trace.txt", command_windows=commands, on_event=snapshots.observe)
+    first, stop_index, matched, _ = identify(commands, submissions)
+    missing = [i + 1 for i in range(first, stop_index) if i not in matched]
+    if ((first + 1, stop_index) != (epoch["first"], epoch["last"])
+            or missing != epoch["unanchored_frame_ids"] or len(snapshots.frames) != len(commands)):
+        raise ValueError("Trace command IDs do not match the route")
+    pairs, rejected = snapshots.intervals(epoch["first"] - 1, epoch["last"])
+    if sorted(i + 1 for i in rejected) != sorted(epoch["snapshot_rejected_frames"]):
+        raise ValueError("Trace snapshot IDs do not match the route")
+    trace = folder / "trace.pftrace"
+    events = surface_events(processor, trace)
+    layer = [ts for ts, _, _, name in events if name.startswith("Layername: com.opticks.turnip/")]
+    if len(layer) < 2:
+        raise ValueError("No overlapping Opticks graphics layer markers")
+    # Both time-shifted controls need the same Perfetto coverage as the real event.
+    lo = max(layer[0] + 8_000_000, commands[rows[0]["frame"] - 1][0] + offset)
+    hi = min(layer[-1] - 8_000_000, commands[rows[-1]["frame"] - 1][1] + offset)
+    if hi <= lo or any(not epoch["first"] <= r["frame"] <= epoch["last"] for r in rows):
+        raise ValueError("No common time span")
+    covered = [r for r in rows if lo <= commands[r["frame"] - 1][0] + offset
+               and commands[r["frame"] - 1][1] + offset <= hi]
+    if not covered:
+        raise ValueError("No complete commands within trace")
+    windows = app_windows(events)
+    switches = timestamped_switches(covered, commands, pairs, epoch, lo, hi)
+    guard = uncertainty + epoch["guard_ns"]
+    matches = match_switches(switches, windows, guard)
+    count = Counter(k for a, _, k in windows if lo <= a < hi)
+    summary = dict(window=[start, stop], frames=len(covered), boot_ns=[lo, hi], guard_ns=guard,
+                   windows=count, switches=len(matches), observed_ms=sum(r["duration_ms"] for r in matches),
+                   route_min_ms=sum(r["switch_min_ms"] for r in covered))
+    summary["region_draws"] = sum(lo <= ts < hi and name.startswith("drawLayersInternal")
+                                  and "RegionSampling" in name for ts, _, _, name in events)
+    display = query(processor, trace, f"""
+        SELECT gpu_composition, count(*) AS frames FROM actual_frame_timeline_slice
+        WHERE surface_frame_token IS NULL AND ts >= {int(lo)} AND ts < {int(hi)}
+        GROUP BY gpu_composition""")
+    summary["display_frames_by_gpu_composition"] = {r["gpu_composition"]: int(r["frames"]) for r in display}
+    summary["trace_issues"] = query(processor, trace, """
+        SELECT name, idx, value, severity FROM stats
+        WHERE severity IN ('error', 'data_loss') AND value > 0 ORDER BY name, idx""")
+    for key in ("aligned", "minus8", "plus8"):
+        summary[key] = Counter(r[key] for r in matches)
+    return summary, matches
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--processor", required=True, type=Path, help="Perfetto trace_processor_shell")
+    parser.add_argument("--window", nargs=2, type=float, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    summary, rows = correlate(args.folder, args.processor, *args.window)
+    text = json.dumps(dict(summary=summary, matches=rows), indent=2, allow_nan=False)
+    args.out.write_text(text, encoding="utf8")
+    print(json.dumps(summary))
+
+
+if __name__ == "__main__":
+    main()
