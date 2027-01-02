@@ -50,6 +50,22 @@ def check_scene_layer(layers, log):
         raise RuntimeError(f"Expected one 720p playback surface, found {matches}, buffers={buffers}")
 
 
+def present_buffers(text, spare_image):
+    """Validate the requested WSI count independently of the renderer frame slots."""
+    # Android may recreate the same surface during initialization. Do not mix
+    # different configurations or a swapchain replacement during playback.
+    startup, _, playback = text.partition("submit_phase ")
+    rows = {tuple(line.split()[1:]) for line in startup.splitlines() if line.startswith("present_buffers ")}
+    if len(rows) != 1 or "present_buffers " in playback:
+        raise ValueError("Expected stable playback swapchain buffer counts")
+    row = rows.pop()
+    minimum, maximum, slots, requested, actual = map(int, row)
+    if not (0 < minimum <= slots <= requested <= actual and
+            (maximum == 0 or actual <= maximum) and requested == slots + int(spare_image)):
+        raise ValueError(f"Unexpected swapchain configuration {row}")
+    return dict(minimum=minimum, maximum=maximum, slots=slots, requested=requested, actual=actual)
+
+
 def submit_phase_stats(text, requested, end=None):
     """Verify the playback build actually used the requested phase after warmup."""
     waits, wakeup = [], []
@@ -77,10 +93,13 @@ def submit_phase_stats(text, requested, end=None):
 
 
 class Device:
-    def __init__(self, serial, *, route_start=None, bars=None, submit_phase_us=0):
+    def __init__(self, serial, *, route_start=None, bars=None, submit_phase_us=0, spare_image=False):
         if type(submit_phase_us) is not int or not 0 <= submit_phase_us <= 16666:
             raise ValueError("Submit phase must be 0..16666 microseconds")
         self.submit_phase_us = submit_phase_us
+        if type(spare_image) is not bool or (spare_image and not submit_phase_us):
+            raise ValueError("An extra present image requires a submit phase")
+        self.spare_image = spare_image
         if route_start is not None and (type(route_start) is not int or not 0 <= route_start < 120):
             raise ValueError("Route start must be a whole second in [0, 120)")
         self.route_start = route_start
@@ -138,6 +157,7 @@ class Device:
                       "mgip.route_start": "" if self.route_start is None else str(self.route_start),
                       "mgip.grass": "1", "mgip.adaptive": "0",
                       "mgip.submit_phase_us": str(self.submit_phase_us) if self.submit_phase_us else "",
+                      "mgip.spare_image": "1" if self.spare_image else "",
                       "mgip.jitter": "1", "mgip.animate": "0", "mgip.lighting_replay": "0",
                       "mesa.gpu.traces": "print" if detail else "",
                       "mesa.gpu.tracefile": trace_file if detail else "",
@@ -218,8 +238,10 @@ class Device:
                 raise RuntimeError("No Turnip u_trace data")
             self.shell(f"run-as {PACKAGE} rm -f {trace_file}")
         if self.submit_phase_us:
-            stats = submit_phase_stats((dest / "frame.log").read_text(encoding="utf8"), self.submit_phase_us,
-                                       end if kind == "timing" else None)
+            text = (dest / "frame.log").read_text(encoding="utf8")
+            stats = submit_phase_stats(text, self.submit_phase_us, end if kind == "timing" else None)
+            if self.spare_image or "present_buffers " in text:
+                stats["buffers"] = present_buffers(text, self.spare_image)
             (dest / "submit_phase.json").write_text(json.dumps(stats, indent=2), encoding="utf8")
         if kind == "isa":
             archive = dest / "isa.tar"
@@ -232,6 +254,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--submit-phase-us", type=int, default=0, help="60 Hz submit phase in us, 0 disables pacing")
+    parser.add_argument("--spare-image", action="store_true", help="Request one spare WSI image with --submit-phase-us")
     parser.add_argument("--playback-bars", choices=BAR_MODES, help="Use the optional PlaybackActivity APK")
     parser.add_argument("--out", type=Path, required=True)
     scene = parser.add_mutually_exclusive_group()
@@ -262,7 +285,7 @@ def main():
     if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
         parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
     d = Device(args.serial, route_start=args.route_start, bars=args.playback_bars,
-               submit_phase_us=args.submit_phase_us)
+               submit_phase_us=args.submit_phase_us, spare_image=args.spare_image)
     if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
         parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":

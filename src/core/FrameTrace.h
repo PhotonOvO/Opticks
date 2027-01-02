@@ -18,6 +18,7 @@ inline bool measureLightingReplay = false;
 inline bool clockBounds = false;
 // The playback app has one swapchain and submits on its render thread.
 inline int submitPhaseUs = 0;
+inline bool sparePresentImage = false;
 inline uint32_t nextPresentId = 0;
 inline MobileSubmitTiming submitTiming;
 

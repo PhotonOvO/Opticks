@@ -12,6 +12,21 @@ from gpu_layers import analyze, compile_stats, distribution, frame_stats, trace_
 
 
 class LayersTests(unittest.TestCase):
+    def test_spare_present_image(self):
+        with self.assertRaises(ValueError):
+            capture_gpu_layers.Device("test", spare_image=True)
+        dev = capture_gpu_layers.Device("test", submit_phase_us=8100, spare_image=True)
+        baseline = "present_buffers 2 0 3 3 4\n"
+        spare = "present_buffers 2 6 3 4 5\n"
+        read = capture_gpu_layers.present_buffers
+        self.assertEqual(read(baseline, False)["actual"], 4)
+        self.assertEqual(read(spare, dev.spare_image)["slots"], 3)
+        self.assertEqual(read(spare * 2, True)["actual"], 5)
+        for text in ("", baseline, baseline + spare, spare + "submit_phase 1\n" + spare, "present_buffers 2 3 3 4 4",
+                     "present_buffers 4 0 3 4 4", "present_buffers 2 5 3 4 3"):
+            with self.assertRaises(ValueError):
+                read(text, True)
+
     def test_submit_phase_checks_actual_waits(self):
         text = ("submit_phase 120 120 8100 100 300 305\n"
                 "submit_phase 121 121 8100 500 0 520\n"

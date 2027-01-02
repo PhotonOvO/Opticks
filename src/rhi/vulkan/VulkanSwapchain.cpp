@@ -529,6 +529,14 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
   swapchainCreateInfo.pNext            = m_fullscreen ? &fullScreenExclusiveInfo : nullptr;
   swapchainCreateInfo.surface          = m_surface;
   swapchainCreateInfo.minImageCount    = m_requestedImageCount;
+#ifdef MGIP_FRAME_TRACE
+  // Request extra WSI backing only. The renderer, frame fences and acquire
+  // semaphores still rotate through the original number of frame slots.
+  const uint32_t surfaceLimit = capabilities2.surfaceCapabilities.maxImageCount;
+  if (frame_trace::sparePresentImage && m_requestedImageCount < UINT32_MAX &&
+      (!surfaceLimit || m_requestedImageCount < surfaceLimit))
+    ++swapchainCreateInfo.minImageCount;
+#endif
   swapchainCreateInfo.imageFormat      = surfaceFormat2.surfaceFormat.format;
   swapchainCreateInfo.imageColorSpace  = surfaceFormat2.surfaceFormat.colorSpace;
   swapchainCreateInfo.imageExtent      = vkExtent;
@@ -556,6 +564,11 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
   checkVk(vkGetSwapchainImagesKHR(m_device, m_swapchain, &imageCount, nullptr),
           "VulkanSwapchain::createResources failed querying swapchain image count");
   ensure(imageCount > 0, "VulkanSwapchain::createResources requires at least one swapchain image");
+#ifdef MGIP_FRAME_TRACE
+  if (frame_trace::submitPhaseUs && frame_trace::trace)
+    std::fprintf(frame_trace::trace, "present_buffers %u %u %u %u %u\n", minImageCount,
+                 surfaceLimit, m_maxFramesInFlight, swapchainCreateInfo.minImageCount, imageCount);
+#endif
 
   std::vector<VkImage> swapImages(imageCount);
   checkVk(vkGetSwapchainImagesKHR(m_device, m_swapchain, &imageCount, swapImages.data()),
