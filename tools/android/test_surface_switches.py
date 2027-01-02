@@ -1,6 +1,7 @@
 import unittest
 
-from surface_switches import app_windows, classify, match_switches, timestamped_switches
+from surface_switches import (app_windows, classify, composition_windows, frame_markers,
+                              match_switches, timestamped_switches)
 
 
 def sample(name, start=10, number=6, track=3):
@@ -15,6 +16,26 @@ def sample(name, start=10, number=6, track=3):
 
 
 class SurfaceTests(unittest.TestCase):
+    def test_scene_markers_supersede_static_decor(self):
+        view = "SurfaceView[com.opticks.turnip/com.opticks.playback.PlaybackActivity](BLAST)#8"
+        root = "com.opticks.turnip/com.opticks.playback.PlaybackActivity#6"
+        events = [(4, 0, 1, "Layername: " + root), (5, 0, 1, "Layername: " + root)]
+        self.assertEqual(frame_markers(events), [4, 5])
+        events.append((6, 0, 1, "Layername: " + view))
+        self.assertEqual(frame_markers(events), [6])
+        events.append((8, 0, 1, "Layername: " + view.replace("turnip/", "turnip.other/")))
+        self.assertEqual(frame_markers(events), [6])
+
+    def test_decor_sampling_is_separate_from_drawing_the_scene(self):
+        rows = sample("drawLayersInternal for RegionSampling") + sample("drawLayersInternal", 150, 7)
+        child = "DrawLayer: SurfaceView[com.opticks.turnip/com.opticks.playback.PlaybackActivity](BLAST)#8"
+        rows[7] = (154, 2, 3, child)
+        self.assertEqual(composition_windows(rows),
+                         [(22, 120, "region", "window"), (162, 260, "display", "surface")])
+        rows.insert(8, (155, 2, 3, "DrawLayer: com.opticks.turnip/activity"))
+        self.assertEqual(composition_windows(rows)[1], (162, 260, "display", "both"))
+        self.assertEqual(app_windows(rows), [(22, 120, "region"), (162, 260, "display")])
+
     def test_only_link_app_and_same_track_to_named_fence(self):
         rows = sample("drawLayersInternal for RegionSampling") + sample("drawLayersInternal", 150, 7)
         windows = app_windows(rows)

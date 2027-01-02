@@ -16,7 +16,7 @@ import sdpcli
 
 PACKAGE = "com.opticks.turnip"
 LAUNCHER = "dev.opticks.gpulauncher"
-BAR_MODES = ("default", "hidden")
+BAR_MODES = ("default", "hidden", "scene")
 
 
 def capture_directory(log, pid):
@@ -36,8 +36,18 @@ def launch_command(bars):
         return prefix + "android.app.NativeActivity"
     if bars not in BAR_MODES:
         raise ValueError("Unknown playback window mode")
-    value = "true" if bars == "hidden" else "false"
-    return prefix + f"com.opticks.playback.PlaybackActivity --ez opticks.immersive {value}"
+    value = "false" if bars == "default" else "true"
+    scene = " --ez opticks.surface true" if bars == "scene" else ""
+    return prefix + f"com.opticks.playback.PlaybackActivity --ez opticks.immersive {value}{scene}"
+
+
+def check_scene_layer(layers, log):
+    # Old playback APKs silently ignore the surface extra.
+    prefix = f"SurfaceView[{PACKAGE}/com.opticks.playback.PlaybackActivity](BLAST)#"
+    matches = [name for name in layers if name.startswith(prefix) and name[len(prefix):].isdigit()]
+    buffers = set(re.findall(r"panel=\d+x\d+ buffer=(\d+x\d+)", log))
+    if len(matches) != 1 or buffers != {"1280x720"}:
+        raise RuntimeError(f"Expected one 720p playback surface, found {matches}, buffers={buffers}")
 
 
 def submit_phase_stats(text, requested, end=None):
@@ -75,6 +85,7 @@ class Device:
             raise ValueError("Route start must be a whole second in [0, 120)")
         self.route_start = route_start
         self.launch = launch_command(bars)
+        self.scene_surface = bars == "scene"
         self.adb = ["adb", "-s", serial]
 
     def shell(self, command):
@@ -174,6 +185,11 @@ class Device:
                 if startup and "Driver selection PASS Mesa Turnip" not in log:
                     log = startup + "\n" + log
                 (dest / "log.txt").write_text(log, encoding="utf-8")
+                if self.scene_surface:
+                    layers = self.shell("dumpsys SurfaceFlinger --list").splitlines()
+                    check_scene_layer(layers, log)
+                    (dest / "scene-layers.txt").write_text(
+                        "\n".join(layer for layer in layers if PACKAGE + "/" in layer), encoding="utf-8")
                 required = ["Driver selection PASS Mesa Turnip", "adaptive=0", "resolve=sgsr2",
                             "grass_range=60.0", "raster=software", f"fixed_time={pose}.0",
                             f"driver=18 capture={int(kind == 'isa')}"]

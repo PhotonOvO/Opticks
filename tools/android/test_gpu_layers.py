@@ -53,8 +53,22 @@ class LayersTests(unittest.TestCase):
             self.assertEqual(capture_gpu_layers.launch_command(mode),
                              "am start -W -n com.opticks.turnip/com.opticks.playback.PlaybackActivity "
                              "--ez opticks.immersive " + value)
+        self.assertEqual(capture_gpu_layers.launch_command("scene"),
+                         "am start -W -n com.opticks.turnip/com.opticks.playback.PlaybackActivity "
+                         "--ez opticks.immersive true --ez opticks.surface true")
         with self.assertRaises(ValueError):
             capture_gpu_layers.launch_command("other")
+
+    def test_scene_requires_the_actual_playback_surface(self):
+        root = "com.opticks.turnip/com.opticks.playback.PlaybackActivity"
+        layer = f"SurfaceView[{root}](BLAST)#731"
+        capture_gpu_layers.check_scene_layer([root + "#730", layer], "panel=2880x1620 buffer=1280x720")
+        for data in ([root + "#730"], ["Background for " + layer],
+                     [layer.replace("turnip/", "turnip.other/")], [layer, layer + "0"]):
+            with self.assertRaises(RuntimeError):
+                capture_gpu_layers.check_scene_layer(data, "panel=2880x1620 buffer=1280x720")
+        with self.assertRaises(RuntimeError):
+            capture_gpu_layers.check_scene_layer([layer], "panel=2880x1800 buffer=1280x800")
 
     def setUp(self):
         root = tempfile.TemporaryDirectory()

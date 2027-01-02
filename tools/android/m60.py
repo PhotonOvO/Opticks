@@ -243,10 +243,15 @@ def native_layer(name, package):
                             package + "/com.opticks.playback.PlaybackActivity#"))
 
 
+def presentation_layers(names, package):
+    # A BLAST child presents the scene independently of its static window.
+    # Keep all candidates so that sample() still rejects ambiguous instances.
+    scenes = [s for s in names if s.startswith(f"SurfaceView[{package}/") and "](BLAST)#" in s]
+    return scenes or [s for s in names if native_layer(s, package)]
+
+
 def sample(out, duration):
-    layers = [s for s in adb("shell", "dumpsys", "SurfaceFlinger", "--list").splitlines()
-              if (native_layer(s, PACKAGE)
-                  or (PACKAGE in s and "SurfaceView" in s and "BLAST" in s))]
+    layers = presentation_layers(adb("shell", "dumpsys", "SurfaceFlinger", "--list").splitlines(), PACKAGE)
     if len(layers) != 1:
         raise RuntimeError(f"Need one application buffer layer: {layers}")
     import shlex

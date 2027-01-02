@@ -102,7 +102,12 @@ python tools/android/surface_switches.py $out/surface --processor $traceProcesso
 ```powershell
 python tools/android/capture_gpu_layers.py --serial $serial --out $out/window0 --playback-bars default --route-start 102 --frames 960
 python tools/android/capture_gpu_layers.py --serial $serial --out $out/window1 --playback-bars hidden --route-start 102 --frames 960
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/window2 --playback-bars scene --route-start 102 --frames 960
 ```
+
+`scene` 只用于分离系统合成开销。它沿用沉浸模式，让 16:9 的 SurfaceView 接收 Vulkan 输出，静态父窗口保留黑边。比较 `default` 与 `hidden` 可以检查系统栏的影响，比较 `hidden` 与 `scene` 可以检查分层的影响。两个采集脚本都支持该参数。测试包需要包含新版 PlaybackActivity。采集会检查 1280 × 720 缓冲和唯一的 BLAST 子图层，并保存 `scene-layers.txt`。分屏、小窗或系统图层命名不同可能导致检查失败。
+
+Perfetto 分析的 `summary.layers` 把 `region` 和 `display` 分别按窗口、子图层或两者共同参与绘制计数。后缀 `window` 代表父窗口，`surface` 代表游戏子图层，`both` 表示两者都参与了同一次绘制。未分层时窗口本身承载游戏画面。即使区域采样只读取静态窗口，系统仍可能每帧用 GPU 合成游戏画面。请同时核对有效画面首尾行，缩放器对黑边交界的过滤可能不同。
 
 核对窗口、实际交换链尺寸、视口、输出方向和场景截图。系统栏是否隐藏不等于系统停止采样图层。需要结合 Perfetto 的 DrawLayer 记录、区域采样次数、切出区间和独立计时结果判定。
 

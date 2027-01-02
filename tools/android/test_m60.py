@@ -12,6 +12,16 @@ from report_m60 import audit
 
 
 class PresentationTests(unittest.TestCase):
+    def test_split_surface_uses_only_the_game_buffer(self):
+        from m60 import presentation_layers
+        root = "com.vkdemo/com.opticks.playback.PlaybackActivity#31"
+        scene = "SurfaceView[com.vkdemo/com.opticks.playback.PlaybackActivity](BLAST)#36"
+        names = [root, "Background for " + scene, scene.replace("vkdemo/", "vkdemo.test/")]
+        self.assertEqual(presentation_layers(names, "com.vkdemo"), [root])
+        self.assertEqual(presentation_layers(names + [scene], "com.vkdemo"), [scene])
+        second = scene.replace("#36", "#37")
+        self.assertEqual(presentation_layers(names + [scene, second], "com.vkdemo"), [scene, second])
+
     def test_playback_layer_scope(self):
         from m60 import native_layer
         for name in ("android.app.NativeActivity", "com.opticks.playback.PlaybackActivity"):

@@ -27,11 +27,23 @@ def surface_events(executable, trace):
            OR name GLOB 'waiting for RE Completion *' OR name='flush'
            OR name GLOB 'DrawLayer: com.opticks.turnip/*' OR name='Submit(sync=false)'
            OR name GLOB 'Layername: com.opticks.turnip/*'
+           OR name GLOB 'DrawLayer: SurfaceView[[]com.opticks.turnip/*](BLAST)#*'
+           OR name GLOB 'Layername: SurfaceView[[]com.opticks.turnip/*](BLAST)#*'
         ORDER BY ts, id""")
     return [(int(r["ts"]), int(r["dur"]), int(r["track_id"]), r["name"]) for r in records]
 
 
-def app_windows(events):
+def is_scene(name, prefix):
+    return name.startswith(prefix + "SurfaceView[com.opticks.turnip/") and "](BLAST)#" in name
+
+
+def frame_markers(events):
+    """A SurfaceView feeds new frames while its containing window can stay static."""
+    surface = [ts for ts, _, _, name in events if is_scene(name, "Layername: ")]
+    return surface or [ts for ts, _, _, name in events if name.startswith("Layername: com.opticks.turnip/")]
+
+
+def composition_windows(events):
     """Pair a RenderEngine submit with one completion fence, never a neighboring task."""
     fences = defaultdict(list)
     for ts, dur, _, name in events:
@@ -46,8 +58,9 @@ def app_windows(events):
         draw = active.get(track)
         if not draw or ts >= draw["end"]:
             continue
-        if name.startswith("DrawLayer: com.opticks.turnip/"):
-            draw["app"] = True
+        if name.startswith("DrawLayer: com.opticks.turnip/") or is_scene(name, "DrawLayer: "):
+            layer = "surface" if is_scene(name, "DrawLayer: ") else "window"
+            draw["app"] = layer if draw.get("app", layer) == layer else "both"
         elif name == "flush":
             draw["flush"] = ts
             draw.pop("submit", None)
@@ -56,9 +69,13 @@ def app_windows(events):
         elif name.startswith("Trace RE Completion fence ") and draw.get("app") and "submit" in draw:
             ends = fences[name.split()[-1]]
             if len(ends) == 1 and ts < ends[0]:
-                windows.append((draw["submit"], ends[0], draw["kind"]))
+                windows.append((draw["submit"], ends[0], draw["kind"], draw["app"]))
             del active[track]
     return windows
+
+
+def app_windows(events):
+    return [(start, end, kind) for start, end, kind, _ in composition_windows(events)]
 
 
 def classify(start, end, windows, guard):
@@ -124,7 +141,7 @@ def correlate(folder, processor, start, stop):
         raise ValueError("Trace snapshot IDs do not match the route")
     trace = folder / "trace.pftrace"
     events = surface_events(processor, trace)
-    layer = [ts for ts, _, _, name in events if name.startswith("Layername: com.opticks.turnip/")]
+    layer = frame_markers(events)
     if len(layer) < 2:
         raise ValueError("No overlapping Opticks graphics layer markers")
     # Both time-shifted controls need the same Perfetto coverage as the real event.
@@ -136,7 +153,8 @@ def correlate(folder, processor, start, stop):
                and commands[r["frame"] - 1][1] + offset <= hi]
     if not covered:
         raise ValueError("No complete commands within trace")
-    windows = app_windows(events)
+    composition = composition_windows(events)
+    windows = [(a, b, kind) for a, b, kind, _ in composition]
     switches = timestamped_switches(covered, commands, pairs, epoch, lo, hi)
     guard = uncertainty + epoch["guard_ns"]
     matches = match_switches(switches, windows, guard)
@@ -150,6 +168,7 @@ def correlate(folder, processor, start, stop):
     extra = [row for row in matches if row["draw_only"]]
     count = Counter(k for a, _, k in windows if lo <= a < hi)
     summary = dict(window=[start, stop], frames=len(covered), boot_ns=[lo, hi], guard_ns=guard,
+                   layers=Counter(f"{k}_{source}" for a, _, k, source in composition if lo <= a < hi),
                    windows=count, switches=len(matches), observed_ms=sum(r["duration_ms"] for r in matches),
                    draw_only=Counter(r["aligned"] for r in extra),
                    draw_only_ms=sum(r["duration_ms"] for r in extra),
