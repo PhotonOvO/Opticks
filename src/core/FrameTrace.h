@@ -32,6 +32,34 @@ inline int64_t monotonicNs() noexcept
     return int64_t(stamp.tv_sec) * 1'000'000'000 + stamp.tv_nsec;
 }
 
+// Single NativeActivity render thread. Collect first, write after present so no
+// trace I/O falls inside the measured acquire, submit or present calls.
+struct CpuTimeline
+{
+    enum Point { Begin, Acquire, Acquired, Ready, Submit, Submitted, Present, Presented, Count };
+    struct Stamp { long long wall, cpu; };
+    Stamp stamps[Count]{};
+    uint32_t presentId = 0;
+
+    void mark(Point point) noexcept
+    {
+        timespec cpu{};
+        const auto ns = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) == 0
+            ? int64_t(cpu.tv_sec) * 1'000'000'000 + cpu.tv_nsec : 0;
+        stamps[point] = {monotonicNs(), ns};
+    }
+
+    void write(unsigned long long frame) const noexcept
+    {
+        if (!trace) return;
+        std::fprintf(trace, "cpu_wsi %llu %u", frame, presentId);
+        for (const auto& s : stamps) std::fprintf(trace, " %lld %lld", s.wall, s.cpu);
+        std::fputc('\n', trace);
+    }
+};
+inline bool measureCpuTimeline = false;
+inline CpuTimeline cpuTimeline;
+
 inline void paceSubmission(unsigned long long frame) noexcept
 {
     const auto before = monotonicNs();

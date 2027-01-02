@@ -241,8 +241,16 @@ AcquireResult VulkanSwapchain::acquireNextImage()
   // pacing the app under FIFO or waiting for an image to recycle.
   VkResult result = VK_SUCCESS;
   {
+#ifdef MGIP_FRAME_TRACE
+    if (frame_trace::measureCpuTimeline)
+      frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Acquire);
+#endif
     result = vkAcquireNextImageKHR(m_device, m_swapchain, UINT64_MAX,
                                    frame.imageAvailableSemaphore, VK_NULL_HANDLE, &m_frameImageIndex);
+#ifdef MGIP_FRAME_TRACE
+    if (frame_trace::measureCpuTimeline)
+      frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Acquired);
+#endif
   }
   if(isSwapchainInvalidPresentResult(result))
   {
@@ -325,8 +333,17 @@ PresentResult VulkanSwapchain::present()
 
   VkResult result = VK_SUCCESS;
   {
+#ifdef MGIP_FRAME_TRACE
+    if (frame_trace::measureCpuTimeline)
+      frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Present);
+#endif
     result = vkQueuePresentKHR(m_queue, &presentInfo);
 #ifdef MGIP_FRAME_TRACE
+    if (frame_trace::measureCpuTimeline)
+    {
+      frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Presented);
+      frame_trace::cpuTimeline.presentId = stamp.presentID;
+    }
     // Drain available display timings every frame to limit history pressure.
     if (past && result >= 0)
     {

@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+import cpu_wsi
 import gpu_layers
 import report_gpu_layers
 import sdpcli
@@ -93,7 +94,9 @@ def submit_phase_stats(text, requested, end=None):
 
 
 class Device:
-    def __init__(self, serial, *, route_start=None, bars=None, submit_phase_us=0, spare_image=False):
+    def __init__(self, serial, *, route_start=None, bars=None, submit_phase_us=0, spare_image=False,
+                 cpu_timing=False):
+        self.cpu_timing = cpu_timing
         if type(submit_phase_us) is not int or not 0 <= submit_phase_us <= 16666:
             raise ValueError("Submit phase must be 0..16666 microseconds")
         self.submit_phase_us = submit_phase_us
@@ -158,6 +161,7 @@ class Device:
                       "mgip.grass": "1", "mgip.adaptive": "0",
                       "mgip.submit_phase_us": str(self.submit_phase_us) if self.submit_phase_us else "",
                       "mgip.spare_image": "1" if self.spare_image else "",
+                      "mgip.cpu_wsi": "1" if self.cpu_timing and kind == "timing" else "",
                       "mgip.jitter": "1", "mgip.animate": "0", "mgip.lighting_replay": "0",
                       "mesa.gpu.traces": "print" if detail else "",
                       "mesa.gpu.tracefile": trace_file if detail else "",
@@ -237,6 +241,8 @@ class Device:
             if b"start_cmd_buffer" not in (dest / "trace.txt").read_bytes()[:4096]:
                 raise RuntimeError("No Turnip u_trace data")
             self.shell(f"run-as {PACKAGE} rm -f {trace_file}")
+        if self.cpu_timing and kind == "timing":
+            cpu_wsi.export(dest, end, self.submit_phase_us)
         if self.submit_phase_us:
             text = (dest / "frame.log").read_text(encoding="utf8")
             stats = submit_phase_stats(text, self.submit_phase_us, end if kind == "timing" else None)
@@ -255,6 +261,7 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--submit-phase-us", type=int, default=0, help="60 Hz submit phase in us, 0 disables pacing")
     parser.add_argument("--spare-image", action="store_true", help="Request one spare WSI image with --submit-phase-us")
+    parser.add_argument("--cpu-wsi", action="store_true", help="Record CPU wall and thread time on a timing route")
     parser.add_argument("--playback-bars", choices=BAR_MODES, help="Use the optional PlaybackActivity APK")
     parser.add_argument("--out", type=Path, required=True)
     scene = parser.add_mutually_exclusive_group()
@@ -273,6 +280,8 @@ def main():
                         help="Extracted Android CLI directory. Adds a dedicated realtime counter run.")
     args = parser.parse_args()
     args.route = args.route or args.route_start is not None
+    if args.cpu_wsi and (not args.route or args.trace_only or args.workload):
+        parser.error("--cpu-wsi requires a timing route without GPU tracing or statistics")
     if args.trace_only and (args.workload or args.sdpcli or args.kgsl):
         parser.error("--trace-only requires an independent run without queries or counters")
     if args.workload and not args.route:
@@ -285,7 +294,7 @@ def main():
     if not 180 <= args.frames <= maximum or not 1 <= args.period <= min(args.frames, 600):
         parser.error(f"Choose 180–{maximum} measured frames and a sample period of 1–600 within the run")
     d = Device(args.serial, route_start=args.route_start, bars=args.playback_bars,
-               submit_phase_us=args.submit_phase_us, spare_image=args.spare_image)
+               submit_phase_us=args.submit_phase_us, spare_image=args.spare_image, cpu_timing=args.cpu_wsi)
     if args.sdpcli and not (args.sdpcli / "sdpcli").is_file():
         parser.error("Expected an Android sdpcli executable in --sdpcli DIR")
     if d.shell("am get-current-user") != "0":

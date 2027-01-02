@@ -143,6 +143,20 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/phased --
 
 BLAST 可能在辅助线程上异步记录缓冲区帧号。WSI 分析只使用同一 Vulkan 线程上能完整关联的取图、排队和帧号，跳过只有辅助线程标记的帧。仍然拒绝重复帧号及多个候选 Vulkan 线程。核对 `summary.wsi_frames` 和 `summary.frames`，不要用前者筛掉独立计时中的慢帧。
 
+#### 直接记录渲染线程耗时
+
+普通播放包开启 `MGIP_FRAME_TRACE` 后，可独立记录 CPU 时间，不需要启用 Turnip 逐绘制跟踪或 Perfetto。
+
+```powershell
+python tools/android/capture_gpu_layers.py --serial $serial --out $out/cpu --route-start 105 --frames 960 --cpu-wsi --submit-phase-us 6200
+```
+
+去掉 `--submit-phase-us` 可测量即时提交。仅在命令指定 `--cpu-wsi` 时设置 `debug.mgip.cpu_wsi=1`，结束时恢复原值。输出在 `route/cpu_wsi.csv`。每一行用帧号关联 GPU 时间与呈现间隔，跳过预热。缺失帧、重复 ID、时钟倒退、提交等待超出记录边界或不匹配的呈现 ID 均无法通过校验。
+
+每帧记录八个时间点。依次为播放帧开始、进入及退出取图、准备检查提交相位、进入及退出帧提交、进入及退出呈现。每次同时记录单调时钟和当前线程 CPU 时钟，呈现返回后写一行 `cpu_wsi`。表中 `acquire_ms` 和 `present_ms` 对应 Vulkan 调用，`submit_ms` 包含命令缓冲结束和队列提交，`pacing_ms` 包含相位判断、等待及该条日志的记录时间。前后帧之间单列 `between_ms`。各段的 `*_cpu_ms` 是该线程实际占用 CPU 的时间。两种时钟分开采样，极短的间隔存在计时误差。
+
+墙钟时间减线程 CPU 时间可提示阻塞、睡眠或线程未获调度，不能直接归为 GPU 抢占。取图与上一帧的 GPU 工作可能重叠。最终仍用未启用 `--cpu-wsi` 的独立计时验证整帧收益。
+
 ### 软件草地的可见性缓冲布局
 
 Android 的 `tilelod` 和 `tilehizlod` 回放配置可在现有构建参数上加 `-GrassBlocks`，对应 `-DMGIP_GRASS_BLOCKS=ON`。默认关闭。相机、密度、风动、投影、深度编码和覆盖率计算不变。

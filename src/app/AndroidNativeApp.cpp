@@ -210,6 +210,9 @@ public:
     char bounds[PROP_VALUE_MAX]{};
     frame_trace::clockBounds = __system_property_get("debug.mgip.clock_bounds", bounds) == 1 &&
         bounds[0] == '1';
+    char timeline[PROP_VALUE_MAX]{};
+    frame_trace::measureCpuTimeline = __system_property_get("debug.mgip.cpu_wsi", timeline) == 1 &&
+        timeline[0] == '1';
     char period[PROP_VALUE_MAX]{};
     __system_property_get("debug.mgip.stats", period);
     char* end = nullptr;
@@ -362,6 +365,13 @@ public:
 #ifdef MGIP_PLAYBACK_HEIGHT
     if(!m_modelLoaded) return;
     const auto now=Clock::now();
+#ifdef MGIP_FRAME_TRACE
+    if (frame_trace::measureCpuTimeline)
+    {
+      frame_trace::cpuTimeline = {};
+      frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Begin);
+    }
+#endif
     float elapsed=fixedTime >= 0 ? fixedTime : std::chrono::duration<float>(now-start).count();
 #ifdef MGIP_FRAME_TRACE
     // Offset the whole animated scene. Leave frame pacing and the simulation delta untouched.
@@ -529,6 +539,8 @@ public:
 #endif
 #ifdef MGIP_FRAME_TRACE
     const double recordMs = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
+    if (frame_trace::measureCpuTimeline)
+      frame_trace::cpuTimeline.write(static_cast<unsigned long long>(output.frameNumber));
     std::fprintf(frame_trace::trace, "[FrameTrace] serial=%u frame_id=%llu cpu_record_ms=%.4f\n",
                         frames + 1, static_cast<unsigned long long>(output.frameNumber), recordMs);
     if (routeStart >= 0)

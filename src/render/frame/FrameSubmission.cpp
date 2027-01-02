@@ -888,6 +888,8 @@ using namespace frame_detail;
 		}
 
 #ifdef MGIP_FRAME_TRACE
+		if (m_presentation && frame_trace::measureCpuTimeline)
+			frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Ready);
 		if (m_presentation && frame_trace::submitPhaseUs)
 			frame_trace::paceSubmission(getFrameNumber());
 #endif
@@ -896,6 +898,8 @@ using namespace frame_detail;
 			const uint32_t submittedSlot = frame.frameIndex;
 #ifdef MGIP_FRAME_TRACE
 			const auto submitNs = frame_trace::clockBounds ? frame_trace::bootNs() : 0;
+			if (m_presentation && frame_trace::measureCpuTimeline)
+				frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Submit);
 #endif
 			frame.submission = m_presentation ? m_runtime.frameScheduler.submitFrame(
 				*frame.commandBuffer,
@@ -903,6 +907,8 @@ using namespace frame_detail;
 				m_presentation->renderCompleteSignal) : m_runtime.frameScheduler.submitFrame(*frame.commandBuffer);
 			const rhi::SubmissionToken submitted = frame.submission;
 #ifdef MGIP_FRAME_TRACE
+			if (m_presentation && frame_trace::measureCpuTimeline)
+				frame_trace::cpuTimeline.mark(frame_trace::CpuTimeline::Submitted);
 			if (submitNs && frame_trace::trace && submitted.isValid())
 				std::fprintf(frame_trace::trace, "clock_submit %llu %llu %llu\n",
 					static_cast<unsigned long long>(getFrameNumber()),
