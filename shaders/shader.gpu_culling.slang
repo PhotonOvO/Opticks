@@ -323,7 +323,7 @@ bool tryProjectConservativeBounds(float3 centerView,
     return true;
 }
 
-bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
+bool isOccluded(float3 center, float radius, float3 extent, bool useWorldBox, bool countObject = true)
 {
     const float conservativeRadius = radius * 1.1 + 0.1;
     const float3 centerView = mul(gpuCullingUniforms.viewMatrix, float4(center, 1.0)).xyz;
@@ -338,7 +338,7 @@ bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
     // Rotate the actual corners instead of enclosing the rotated box in
     // another AABB. Thin walls otherwise span unrelated foreground holes.
     // Animated draws and draws without trustworthy bounds have zero extent.
-    worldAligned = opaque && any(extent > 0.0);
+    worldAligned = useWorldBox && any(extent > 0.0);
 #endif
     if(worldAligned)
     {
@@ -354,7 +354,7 @@ bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
     if(!tryProjectConservativeBounds(
            centerView, halfExtent, worldAligned, minNdc, maxNdc, nearestDepth))
     {
-        InterlockedAdd(cullStats[0].hizRejectedNearCount, 1u);
+        if (countObject) InterlockedAdd(cullStats[0].hizRejectedNearCount, 1u);
         return false;
     }
 
@@ -364,7 +364,7 @@ bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
     maxNdc += guardBandNdc;
     if(maxNdc.x < -1.0 || minNdc.x > 1.0 || maxNdc.y < -1.0 || minNdc.y > 1.0)
     {
-        InterlockedAdd(cullStats[0].hizRejectedOffscreenCount, 1u);
+        if (countObject) InterlockedAdd(cullStats[0].hizRejectedOffscreenCount, 1u);
         return false;
     }
 
@@ -398,10 +398,10 @@ bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
                                  sampleMin,
                                  sampleMax))
     {
-        InterlockedAdd(cullStats[0].hizRejectedLargeCount, 1u);
+        if (countObject) InterlockedAdd(cullStats[0].hizRejectedLargeCount, 1u);
         return false;
     }
-    InterlockedAdd(cullStats[0].hizTestedCount, 1u);
+    if (countObject) InterlockedAdd(cullStats[0].hizTestedCount, 1u);
 
     float depthEpsilon = gpuCullingUniforms.cullingInfo.w;
 #ifdef MGIP_TILE_DEFERRED
@@ -411,6 +411,44 @@ bool isOccluded(float3 center, float radius, float3 extent, bool opaque)
 #endif
     return isHiZFootprintCovered(mipLevel, sampleMin, sampleMax, nearestDepth + depthEpsilon);
 }
+
+#ifdef MGIP_CUTOUT_RANGES
+// Depth for these tests comes only from the existing opaque bootstrap.
+// Preserve triangle order, including any hidden interval between visible ends.
+void trimCutoutRange(inout GPUCullIndirectCommand command, uint3 bounds, float3 center, float3 extent)
+{
+    if (any((bounds & 0x80000000u) == 0u)) return;
+    const float3 parent = max(extent, 0.001) * 1.0002 + 0.002;
+    uint visible = 0u;
+    [loop]
+    for (uint step = 0; step < 3u; ++step)
+    {
+        // If both ends survive, the middle cannot shorten this command.
+        if (visible == 5u) return;
+        const uint part = step == 0u ? 0u : 3u - step;
+        const uint word = bounds[part];
+        const uint3 shifts = uint3(0u, 5u, 10u);
+        const float3 lo = float3((word.xxx >> shifts) & 31u);
+        const float3 hi = float3(((word >> 15u).xxx >> shifts) & 31u);
+        const float3 mid = center + ((lo + hi) / 31.0 - 1.0) * parent;
+        const float3 halfSize = (hi - lo) / 31.0 * parent + 0.002;
+        const float radius = length(halfSize);
+        if (!isInsideFrustum(mid, radius, halfSize)) continue;
+        if (!isOccluded(mid, radius, halfSize, true, false))
+            visible |= 1u << part;
+    }
+    if (visible == 0u)
+    {
+        command.indexCount = 0u;
+        return;
+    }
+    const uint triangles = command.indexCount / 3u;
+    const uint begin = triangles * uint(firstbitlow(visible)) / 3u * 3u;
+    const uint end = triangles * (uint(firstbithigh(visible)) + 1u) / 3u * 3u;
+    command.firstIndex += begin;
+    command.indexCount = end - begin;
+}
+#endif
 
 // 将 meshlet 局部包围球变换到世界空间：
 //   worldCenter = M * localCenter（行主序矩阵点乘，w=1 含平移）
@@ -755,6 +793,18 @@ void gpuCullingMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     else if((objectData.flags & LGPUCullFlagAlphaMask) != 0u)
     {
+#ifdef MGIP_CUTOUT_RANGES
+        // Only the source mesh has these three boxes. Derived LODs, grass,
+        // animated meshes and stale transforms retain their original range.
+        if (!useMeshletCulling && enableFrustumCulling && enableOcclusionCulling && useOcclusion &&
+            command.indexCount >= 4096u * 3u && command.firstIndex == objectData.firstIndex &&
+            command.indexCount == objectData.indexCount && any(extent > 0.0) &&
+            (objectData.flags & LGPUCullFlagGrass) == 0u)
+        {
+            trimCutoutRange(command, uint3(objectData.lodLevels[0]._padding, objectData.lodLevels[1]._padding,
+                                           objectData.lodLevels[2]._padding), center, extent);
+        }
+#endif
         InterlockedAdd(drawCounts[0].alphaTestCount, 1u, compactIndex);
         compactIndex += objectCount * 2u;
     }

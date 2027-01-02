@@ -53,6 +53,38 @@ int main()
     if (packBox(center - extent, center + extent, center, extent) == 0) return 6;
     if (packBox(center - extent * 2.f, center, center, extent) != 0) return 7;
 
+    // Static cutouts use three words for the source range only. Check the
+    // split at every triangle remainder, including the last index.
+    std::vector<uint32_t> leaves(4098 * 3);
+    for (size_t i = 0; i < leaves.size(); ++i)
+        leaves[i] = uint32_t(i % (indices.size() / 3)) + uint32_t(i / 4098) * (indices.size() / 3);
+    if (buildCutout(vertices, std::span(leaves).first(4095 * 3), transform, center, extent) != glm::uvec3(0))
+        return 14;
+    for (uint32_t triangles = 4096; triangles <= 4098; ++triangles)
+    {
+        auto words = buildCutout(vertices, std::span(leaves).first(triangles * 3), transform, center, extent);
+        if (words.x == words.z || glm::any(glm::equal(words, glm::uvec3(0)))) return 15;
+        const glm::vec3 parent = glm::max(extent, glm::vec3(.001f)) * 1.0002f + .002f;
+        for (uint32_t part = 0; part < 3; ++part)
+        {
+            const glm::uvec3 shift(0, 5, 10);
+            const auto lo = glm::vec3((glm::uvec3(words[part]) >> shift) & 31u);
+            const auto hi = glm::vec3((glm::uvec3(words[part] >> 15) >> shift) & 31u);
+            const auto mid = center + ((lo + hi) / 31.f - 1.f) * parent;
+            const auto half = (hi - lo) / 31.f * parent + .002f;
+            for (uint32_t i = triangles * part / 3 * 3; i < triangles * (part + 1) / 3 * 3; ++i)
+            {
+                glm::vec3 p;
+                std::memcpy(&p, vertices.data() + size_t(leaves[i]) * stride, 12);
+                const glm::vec3 world(transform * glm::vec4(p, 1.f));
+                if (glm::any(glm::greaterThan(glm::abs(world - mid), half))) return 16;
+            }
+        }
+    }
+    if (buildCutout(vertices, leaves, transform, center, extent * .01f) != glm::uvec3(0)) return 17;
+    leaves.back() = UINT32_MAX;
+    if (buildCutout(vertices, leaves, transform, center, extent) != glm::uvec3(0)) return 18;
+
     // A vertex at the extremum of a plane may belong to any child. Reproduce
     // the shader's packed support function for all signs and axis-aligned normals.
     const auto spatial = demo::raster_spatial::build(vertices, transform, center, extent);

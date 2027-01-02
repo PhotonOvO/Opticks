@@ -800,6 +800,17 @@ namespace demo
 		static_assert(shaderio::LGPUCullDerivedLodCount >= 3);
 		object.lodLevels[2]._padding = desc.visible ? desc.opaqueGroup : 0u;
 #endif
+#ifdef MGIP_CUTOUT_RANGES
+		// Cutouts never enter the opaque bootstrap or the opaque instance groups.
+		// A transform change clears cullExtent and invalidates all three boxes.
+		static_assert(shaderio::LGPUCullDerivedLodCount == 3);
+		if (desc.flags & shaderio::LGPUCullFlagAlphaMask)
+		{
+			const bool valid = desc.visible && desc.cullExtent != glm::vec3(0.f);
+			for (uint32_t i = 0; i < 3; ++i)
+				object.lodLevels[i]._padding = valid ? desc.cutoutBounds[i] : 0u;
+		}
+#endif
 #ifdef MGIP_SPATIAL_BOUNDS
 		static_assert(sizeof(shaderio::GPUCullObject) == 112);
 		static_assert(offsetof(shaderio::GPUCullObject, spatialBounds) == 96);

@@ -33,6 +33,9 @@ namespace demo
 #ifdef MGIP_TILE_DEPTH
 		uint32_t occluderOffset{0};
 		uint32_t occluderCount{0};
+#ifdef MGIP_CUTOUT_RANGES
+		glm::uvec3 cutoutBounds{0u};
+#endif
 #ifdef MGIP_OPAQUE_INSTANCING
 		uint32_t opaqueGroup{0};
 #endif

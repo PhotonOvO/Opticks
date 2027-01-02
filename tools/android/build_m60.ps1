@@ -35,6 +35,7 @@ param(
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
   [switch]$GroundOrder,
+  [switch]$CutoutRanges,
   [switch]$InlineGBufferFactors,
   [switch]$GrassBlocks,
   [switch]$SpatialBounds
@@ -67,6 +68,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
   "-DMGIP_GROUND_ORDER=$($GroundOrder.IsPresent)",
+  "-DMGIP_CUTOUT_RANGES=$($CutoutRanges.IsPresent)",
   "-DMGIP_INLINE_GBUFFER_FACTORS=$($InlineGBufferFactors.IsPresent)",
   "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
   "-DMGIP_SPATIAL_BOUNDS=$($SpatialBounds.IsPresent)",

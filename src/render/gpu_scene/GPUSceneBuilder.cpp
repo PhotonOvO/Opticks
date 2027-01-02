@@ -6,7 +6,7 @@
 #ifdef MGIP_SPATIAL_BOUNDS
 #include "RasterSpatialBounds.h"
 #endif
-#ifdef MGIP_CULL_INDEX_RANGES
+#if defined(MGIP_CULL_INDEX_RANGES) || defined(MGIP_CUTOUT_RANGES)
 #include "RasterIndexRanges.h"
 #endif
 #include "../../scene/geometry/GrassPatch.h"
@@ -93,8 +93,13 @@ namespace demo
 				error += scale * level.geometricError;
 				desc.lodLevels[desc.lodLevelCount++] = {level.indexOffset, level.indexCount, error};
 			}
-#ifdef MGIP_CULL_INDEX_RANGES
-			if (cutout || desc.indexCount < raster_range::minIndices || desc.meshIndex >= asset.meshes.size()
+#if defined(MGIP_CULL_INDEX_RANGES) || defined(MGIP_CUTOUT_RANGES)
+#ifndef MGIP_CUTOUT_RANGES
+			if (cutout) return;
+#elif !defined(MGIP_CULL_INDEX_RANGES)
+			if (!cutout) return;
+#endif
+			if (desc.indexCount < raster_range::minIndices || desc.meshIndex >= asset.meshes.size()
 			    || desc.cullExtent == glm::vec3(0.f) || !asset.meshletPayloads.empty())
 				return;
 			const auto& mesh = asset.meshes[desc.meshIndex];
@@ -107,6 +112,15 @@ namespace demo
 
 			const std::span vertices(asset.vertexPayload.data() + mesh.vertexOffset, vertexBytes);
 			const auto* base = reinterpret_cast<const uint32_t*>(asset.indexPayload.data() + mesh.indexOffset);
+#ifdef MGIP_CUTOUT_RANGES
+			if (cutout)
+			{
+				desc.cutoutBounds = raster_range::buildCutout(vertices, {base, mesh.indexCount}, desc.transform,
+				                                              glm::vec3(desc.boundsSphere), desc.cullExtent);
+				return;
+			}
+#endif
+#ifdef MGIP_CULL_INDEX_RANGES
 			const auto encode = [&](std::span<const uint32_t> indices) {
 				return raster_range::build(vertices, indices, desc.transform, glm::vec3(desc.boundsSphere),
 				                           desc.cullExtent);
@@ -117,6 +131,7 @@ namespace demo
 				const auto& level = desc.lodLevels[i];
 				desc.rangeBounds[i + 1] = encode({chain.indexData.data() + level.firstIndex, level.indexCount});
 			}
+#endif
 #endif
 		}
 #endif
