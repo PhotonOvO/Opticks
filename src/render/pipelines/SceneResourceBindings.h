@@ -40,6 +40,7 @@ namespace demo
 		                      BatchUploadContext* batchUpload) override;
 		MeshHandle uploadMesh(const SceneMeshData& meshData, rhi::CommandBuffer& cmd,
 		                      BatchUploadContext* batchUpload) override;
+		MeshHandle shareGeometry(MeshHandle source, const glm::mat4& transform) override;
 		void setMeshAlphaMode(MeshHandle handle, int32_t alphaMode, float alphaCutoff) override;
 		void setMeshMaterialData(MeshHandle handle,
 		                         const glm::vec4& baseColorFactor,

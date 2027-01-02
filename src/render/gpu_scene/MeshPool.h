@@ -36,6 +36,7 @@ namespace demo
 		                      BatchUploadContext* batchUpload = nullptr);
 		MeshHandle uploadMesh(const SceneMeshData& meshData, rhi::CommandBuffer& cmd,
 		                      BatchUploadContext* batchUpload = nullptr);
+		MeshHandle shareGeometry(MeshHandle source, const glm::mat4& transform);
 		void destroyMesh(MeshHandle handle);
 		void updateTransform(MeshHandle handle, const glm::mat4& transform);
 		void setMeshAlphaMode(MeshHandle handle, int32_t alphaMode, float alphaCutoff);

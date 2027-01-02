@@ -34,6 +34,7 @@ param(
   [switch]$ImmersivePlayback,
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
+  [switch]$ShareRasterGeometry,
   [switch]$GroundOrder,
   [switch]$CutoutRanges,
   [switch]$InlineGBufferFactors,
@@ -67,6 +68,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_ROTATED_PRESENT=$($RotatedPresent.IsPresent)",
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
+  "-DMGIP_SHARE_RASTER_GEOMETRY=$($ShareRasterGeometry.IsPresent)",
   "-DMGIP_GROUND_ORDER=$($GroundOrder.IsPresent)",
   "-DMGIP_CUTOUT_RANGES=$($CutoutRanges.IsPresent)",
   "-DMGIP_INLINE_GBUFFER_FACTORS=$($InlineGBufferFactors.IsPresent)",
@@ -218,6 +220,7 @@ try {
   if ($RotatedPresent) { $suffix="-Rotated$suffix" }
   if ($ImmersivePlayback) { $suffix="-Immersive$suffix" }
   if ($OpaqueInstancing) { $suffix="-OpaqueInstancing$suffix" }
+  if ($ShareRasterGeometry) { $suffix="-ShareRasterGeometry$suffix" }
   if ($GroundOrder) { $suffix="-GroundOrder$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }

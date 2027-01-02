@@ -193,6 +193,7 @@ namespace demo
 		                              BatchUploadContext* batchUpload) = 0;
 		virtual MeshHandle uploadMesh(const SceneMeshData& meshData, rhi::CommandBuffer& cmd,
 		                              BatchUploadContext* batchUpload) = 0;
+		virtual MeshHandle shareGeometry(MeshHandle source, const glm::mat4& transform) = 0;
 		virtual void setMeshAlphaMode(MeshHandle handle, int32_t alphaMode, float alphaCutoff) = 0;
 		virtual void setMeshMaterialData(MeshHandle handle,
 		                                 const glm::vec4& baseColorFactor,

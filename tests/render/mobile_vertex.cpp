@@ -79,5 +79,24 @@ int main()
         groups.find(7, src, std::as_bytes(std::span(base)), differentLod) == group ||
         groups.find(7, {}, std::as_bytes(std::span(base)), derived) != 0 ||
         groups.find(7, src, {}, derived) != 0) return 7;
+
+    OpaqueUploads uploads;
+    const auto ib = std::as_bytes(std::span(base));
+    const auto otherOrder = std::as_bytes(std::span(differentOrder));
+    auto uv = src, tangent = src;
+    uv[24] ^= 1;
+    tangent[47] ^= 1;
+    if (uploads.owner(91, 7, src, ib, derived, 3) != 91 ||
+        uploads.owner(11, 7, src, ib, derived, 6) != 11 ||
+        uploads.owner(12, 7, src, ib, differentLod, 3) != 12 ||
+        uploads.owner(13, 7, src, otherOrder, derived, 3) != 13 ||
+        uploads.owner(14, 7, uv, ib, derived, 3) != 14 ||
+        uploads.owner(15, 7, tangent, ib, derived, 3) != 15 ||
+        uploads.owner(16, 8, src, ib, derived, 3) != 16 ||
+        uploads.owner(17, 7, duplicate, ib, derived, 3) != 91 ||
+        uploads.owner(18, 7, duplicate, ib, derived, 6) != 11 ||
+        uploads.owner(19, 7, src, ib, {}, 0) != 19 ||
+        uploads.owner(20, 7, src, ib, {}, 0) != 19 ||
+        uploads.owner(21, 7, {}, ib, {}, 0) != 21) return 8;
     return 0;
 }

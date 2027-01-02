@@ -16,6 +16,9 @@
 #include "../../core/ProfilerMarkers.h"
 #include "RasterVertex.h"
 #include "RasterIndices.h"
+#ifdef MGIP_SHARE_RASTER_GEOMETRY
+#include "OpaqueGroups.h"
+#endif
 #ifdef MGIP_RASTER_LOD
 #include "RasterVertexOrder.h"
 #endif
@@ -36,6 +39,36 @@ namespace demo
 {
 	namespace
 	{
+#ifdef MGIP_SHARE_RASTER_GEOMETRY
+		// Called only after plan validation has checked mesh IDs and source ranges.
+		std::vector<uint32_t> planGeometryOwners(const SceneAsset& asset, const SceneUploadPlan& plan)
+		{
+			std::vector<uint32_t> owners(asset.meshes.size());
+			std::iota(owners.begin(), owners.end(), 0u);
+			raster_vertex::OpaqueUploads uploads;
+			for (const auto& item : plan.meshes)
+			{
+				const auto id = item.meshIndex;
+				const auto& mesh = asset.meshes[id];
+				if (mesh.skinned || mesh.dynamicShadowCaster || mesh.alphaMode != shaderio::LAlphaOpaque
+				    || mesh.materialIndex >= asset.materials.size() || id >= asset.meshLodPayloads.size()
+				    || !item.vertexCount || !item.indexCount
+				    || item.vertexByteSize != uint64_t(item.vertexCount) * raster_vertex::sourceStride
+				    || item.indexByteSize != uint64_t(item.indexCount) * sizeof(uint32_t))
+					continue;
+
+				const auto& chain = asset.meshLodPayloads[id];
+				const auto firstLodCount = !chain.levels.empty() && !chain.levels.front().indexOffset
+					? chain.levels.front().indexCount : 0u;
+				owners[id] = uploads.owner(id, mesh.materialIndex,
+					{asset.vertexDataPtr() + item.vertexSrcOffset, size_t(item.vertexByteSize)},
+					std::as_bytes(std::span(asset.indexDataPtr() + item.indexSrcOffset, size_t(item.indexByteSize))),
+					chain.indexData, firstLodCount);
+			}
+			return owners;
+		}
+#endif
+
 		[[nodiscard]] const char* formatDisplayName(rhi::TextureFormat format)
 		{
 			switch (format)
@@ -878,8 +911,22 @@ namespace demo
 			preparedTextureUploads.push_back(std::move(prepared));
 		}
 		[[maybe_unused]] uint64_t compactIndexBytes = 0;
+#ifdef MGIP_SHARE_RASTER_GEOMETRY
+		std::vector<uint32_t> owners;
+		if (validation.valid && asset.meshletPayloads.empty()
+		    && !m_deviceState.m_runtime.device().queryCapabilities().rayQueryInCompute)
+			owners = planGeometryOwners(asset, plan);
+		size_t sharedMeshes = 0;
+#endif
 		for (const MeshUploadPlan& meshPlan : plan.meshes)
 		{
+#ifdef MGIP_SHARE_RASTER_GEOMETRY
+			if (!owners.empty() && owners[meshPlan.meshIndex] != meshPlan.meshIndex)
+			{
+				++sharedMeshes;
+				continue;
+			}
+#endif
 			estimatedVertexUploadBytes += uint64_t(meshPlan.vertexCount) * raster_vertex::stride;
 			uint64_t meshBytes = meshPlan.indexByteSize;
 			// An asset built with buildMeshLod carries a derived LOD index chain per mesh.
@@ -911,6 +958,11 @@ namespace demo
 		}
 #endif
 
+#ifdef MGIP_SHARE_RASTER_GEOMETRY
+		LOGI("[RasterGeometry] meshes=%zu shared=%zu reservedVB=%llu reservedIB=%llu",
+		     plan.meshes.size(), sharedMeshes, static_cast<unsigned long long>(estimatedVertexUploadBytes),
+		     static_cast<unsigned long long>(estimatedIndexUploadBytes));
+#endif
 		struct PendingTextureUploadState
 		{
 			rhi::TextureHandle texture{};
@@ -1094,50 +1146,63 @@ namespace demo
 				continue;
 			}
 
-			const uint8_t* vertexBegin = asset.vertexPayload.data() + meshPlan.vertexSrcOffset;
-			const uint32_t* indexBegin = reinterpret_cast<const uint32_t*>(asset.indexPayload.data() + meshPlan.
-				indexSrcOffset);
-			// Derived LOD indices for this mesh, when the asset carries a chain.
-			std::span<const uint32_t> derivedIndices{};
-			if (meshPlan.meshIndex < asset.meshLodPayloads.size())
+			MeshHandle meshHandle;
+#ifdef MGIP_SHARE_RASTER_GEOMETRY
+			if (!owners.empty() && owners[meshPlan.meshIndex] != meshPlan.meshIndex)
 			{
-				const SceneAsset::MeshLodPayload& lodPayload = asset.meshLodPayloads[meshPlan.meshIndex];
-				if (!lodPayload.indexData.empty())
-				{
-					derivedIndices = std::span<const uint32_t>(lodPayload.indexData.data(),
-					                                           lodPayload.indexData.size());
-				}
+				const MeshHandle owner = result.meshes[owners[meshPlan.meshIndex]];
+				// Never fall back to a second upload into an already sized batch.
+				if (owner.isNull()) continue;
+				meshHandle = m_uploads.m_resourceBinding.mesh->shareGeometry(owner, mesh.exportTransform);
 			}
+			else
+#endif
+			{
+				const uint8_t* vertexBegin = asset.vertexPayload.data() + meshPlan.vertexSrcOffset;
+				const uint32_t* indexBegin = reinterpret_cast<const uint32_t*>(asset.indexPayload.data() + meshPlan.
+					indexSrcOffset);
+				// Derived LOD indices for this mesh, when the asset carries a chain.
+				std::span<const uint32_t> derivedIndices{};
+				if (meshPlan.meshIndex < asset.meshLodPayloads.size())
+				{
+					const SceneAsset::MeshLodPayload& lodPayload = asset.meshLodPayloads[meshPlan.meshIndex];
+					if (!lodPayload.indexData.empty())
+					{
+						derivedIndices = std::span<const uint32_t>(lodPayload.indexData.data(),
+						                                           lodPayload.indexData.size());
+					}
+				}
 
-			SceneMeshData sceneMeshData{
-				.interleavedVertexData = std::span<const uint8_t>(vertexBegin,
-				                                                  static_cast<size_t>(meshPlan.vertexByteSize)),
-				.vertexCount = meshPlan.vertexCount,
-				.indices = std::span<const uint32_t>(indexBegin, meshPlan.indexCount),
-				.derivedIndices = derivedIndices,
-				.transform = mesh.exportTransform,
-				.materialIndex = static_cast<int32_t>(mesh.materialIndex),
-			};
+				SceneMeshData sceneMeshData{
+					.interleavedVertexData = std::span<const uint8_t>(vertexBegin,
+					                                                  static_cast<size_t>(meshPlan.vertexByteSize)),
+					.vertexCount = meshPlan.vertexCount,
+					.indices = std::span<const uint32_t>(indexBegin, meshPlan.indexCount),
+					.derivedIndices = derivedIndices,
+					.transform = mesh.exportTransform,
+					.materialIndex = static_cast<int32_t>(mesh.materialIndex),
+				};
 
 #ifdef MGIP_RASTER_LOD
-			// Meshlets address the original vertex IDs. Only remap indexed raster draws.
-			if (mesh.alphaMode == shaderio::LAlphaOpaque && !mesh.skinned && !derivedIndices.empty()
-			    && asset.meshletPayloads.empty())
-			{
-				const auto& levels = asset.meshLodPayloads[meshPlan.meshIndex].levels;
-				if (!levels.empty() && levels.front().indexOffset == 0
-				    && fetchOrder.build(sceneMeshData.interleavedVertexData, meshPlan.vertexCount,
-				                        sceneMeshData.indices, derivedIndices, levels.front().indexCount))
+				// Meshlets address the original vertex IDs. Only remap indexed raster draws.
+				if (mesh.alphaMode == shaderio::LAlphaOpaque && !mesh.skinned && !derivedIndices.empty()
+				    && asset.meshletPayloads.empty())
 				{
-					sceneMeshData.interleavedVertexData = fetchOrder.vertices;
-					sceneMeshData.vertexCount = static_cast<uint32_t>(fetchOrder.vertices.size() / raster_vertex::sourceStride);
-					const std::span<const uint32_t> reordered = fetchOrder.indices;
-					sceneMeshData.indices = reordered.first(meshPlan.indexCount);
-					sceneMeshData.derivedIndices = reordered.subspan(meshPlan.indexCount);
+					const auto& levels = asset.meshLodPayloads[meshPlan.meshIndex].levels;
+					if (!levels.empty() && levels.front().indexOffset == 0
+					    && fetchOrder.build(sceneMeshData.interleavedVertexData, meshPlan.vertexCount,
+					                        sceneMeshData.indices, derivedIndices, levels.front().indexCount))
+					{
+						sceneMeshData.interleavedVertexData = fetchOrder.vertices;
+						sceneMeshData.vertexCount = static_cast<uint32_t>(fetchOrder.vertices.size() / raster_vertex::sourceStride);
+						const std::span<const uint32_t> reordered = fetchOrder.indices;
+						sceneMeshData.indices = reordered.first(meshPlan.indexCount);
+						sceneMeshData.derivedIndices = reordered.subspan(meshPlan.indexCount);
+					}
 				}
-			}
 #endif
-			MeshHandle meshHandle = m_uploads.m_resourceBinding.mesh->uploadMesh(sceneMeshData, cmd, &meshBatchUpload);
+				meshHandle = m_uploads.m_resourceBinding.mesh->uploadMesh(sceneMeshData, cmd, &meshBatchUpload);
+			}
 			if (meshHandle.isNull())
 			{
 				continue;

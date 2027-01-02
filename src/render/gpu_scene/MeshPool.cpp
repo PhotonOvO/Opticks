@@ -457,6 +457,19 @@ namespace demo
 		return m_pool.emplace(std::move(record));
 	}
 
+	MeshHandle MeshPool::shareGeometry(MeshHandle source, const glm::mat4& transform)
+	{
+		const MeshRecord* original = m_pool.tryGet(source);
+		if (!original) return kNullMeshHandle;
+
+		// The pool owns the arenas until the last handle retires. Copy before
+		// emplace can grow the pool, and retain independent per-object bounds.
+		MeshRecord record = *original;
+		record.transform = transform;
+		updateWorldBounds(record);
+		return m_pool.emplace(std::move(record));
+	}
+
 	void MeshPool::destroyMesh(MeshHandle handle)
 	{
 		MeshRecord* record = m_pool.tryGet(handle);

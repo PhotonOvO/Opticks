@@ -169,6 +169,11 @@ namespace demo
 		return m_resources.uploadMesh(meshData, cmd, batchUpload);
 	}
 
+	MeshHandle MeshResourceBindingAdapter::shareGeometry(MeshHandle source, const glm::mat4& transform)
+	{
+		return m_resources.shareGeometry(source, transform);
+	}
+
 	void MeshResourceBindingAdapter::setMeshAlphaMode(
 		MeshHandle handle, int32_t alphaMode, float alphaCutoff)
 	{

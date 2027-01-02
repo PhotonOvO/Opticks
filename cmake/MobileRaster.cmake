@@ -25,6 +25,7 @@ option(MGIP_CUTOUT_RANGES "Trim hidden ends of dense static Android alpha-mask d
 option(MGIP_SPATIAL_BOUNDS "Refine large static Android MDI draws with four spatial boxes" OFF)
 option(MGIP_COMPACT_INDICES "Use 16-bit local indices for compatible Android playback scenes" OFF)
 option(MGIP_OPAQUE_INSTANCING "Group identical visible static meshes inside the Android opaque MDI" OFF)
+option(MGIP_SHARE_RASTER_GEOMETRY "Reuse identical static opaque geometry in Android raster uploads" OFF)
 option(MGIP_GROUND_ORDER "Delay broad, flat ground in the Android opaque distance sort" OFF)
 option(MGIP_GRASS_BLOCKS "Store software grass visibility in 8x4 pixel blocks" OFF)
 
@@ -46,6 +47,14 @@ if(MGIP_OPAQUE_INSTANCING)
     message(FATAL_ERROR "Opaque instancing requires Android tile depth playback with raster LOD and no draw probes")
   endif()
   add_compile_definitions(MGIP_OPAQUE_INSTANCING=1)
+endif()
+
+if(MGIP_SHARE_RASTER_GEOMETRY)
+  if(NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))
+    message(FATAL_ERROR "Shared raster geometry requires Android tile playback with raster LOD")
+  endif()
+  set_property(SOURCE src/render/gpu_scene/SceneAssetResources.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS MGIP_SHARE_RASTER_GEOMETRY=1)
 endif()
 
 if(MGIP_COMPACT_INDICES)
