@@ -133,6 +133,31 @@ def compare(pairs, tolerance):
     return rows, report
 
 
+def scene_seconds(pairs, rows, start, stop):
+    """Bin once by baseline camera time. Never rematch across second boundaries."""
+    bins = {s: [] for s in range(math.floor(start), math.ceil(stop))}
+    for pair, row in zip(pairs, rows, strict=True):
+        if (pair[0]["frame"], pair[1]["frame"]) != (row["baseline_frame"], row["candidate_frame"]):
+            raise ValueError("Scene comparison rows are out of order")
+        bins[math.floor(pair[0]["phase"])].append((pair, row))
+    result = []
+    for second, entries in bins.items():
+        same = [pair for pair, row in entries if row["same_frequency"]]
+        counters = [pair for pair, row in entries if row["opaque_counters"]]
+        record = dict(second=second, matched=len(entries), same_frequency=len(same),
+                      opaque_counters=len(counters))
+        for name, metric in summary(same, TIMES)["metrics"].items():
+            record["same_delta_" + name] = metric["mean_delta"]
+        # A missing hardware reading is not a zero. Use only paired readings for
+        # each metric and expose how much coverage survives the clock filter.
+        for name, metric in summary(counters, METRICS)["metrics"].items():
+            record["n_" + name] = metric["n"]
+            record["baseline_" + name] = metric["baseline_mean"]
+            record["candidate_" + name] = metric["candidate_mean"]
+        result.append(record)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -143,16 +168,19 @@ def main():
     parser.add_argument("--spread-mhz", type=float, default=3)
     args = parser.parse_args()
     a, b = (load_route(folder, *args.window) for folder in (args.baseline, args.candidate))
-    rows, report = compare(match_routes(a, b, args.lag_ms), args.spread_mhz)
+    pairs = match_routes(a, b, args.lag_ms)
+    rows, report = compare(pairs, args.spread_mhz)
+    seconds = scene_seconds(pairs, rows, *args.window)
     report.update(window=args.window, lag_ms=args.lag_ms, spread_mhz=args.spread_mhz,
                   baseline_frames=len(a), candidate_frames=len(b),
                   baseline=str(args.baseline), candidate=str(args.candidate))
     args.out.mkdir(parents=True, exist_ok=True)
-    keys = list(dict.fromkeys(k for row in rows for k in row))
-    with (args.out / "pairs.csv").open("w", encoding="utf8", newline="") as dest:
-        writer = csv.DictWriter(dest, keys)
-        writer.writeheader()
-        writer.writerows(rows)
+    for name, records in (("pairs.csv", rows), ("seconds.csv", seconds)):
+        keys = list(dict.fromkeys(k for row in records for k in row))
+        with (args.out / name).open("w", encoding="utf8", newline="") as dest:
+            writer = csv.DictWriter(dest, keys)
+            writer.writeheader()
+            writer.writerows(records)
     (args.out / "comparison.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf8")
     for k in ("matched", "same_frequency", "lower_frequency", "higher_frequency", "unclassified", "opaque_counters"):
         print(k, report[k]["frames"])
