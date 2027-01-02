@@ -165,7 +165,7 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/pose0 --p
 ## 在其他构建中使用
 
 - 主线的 `MGIP_FRAME_TRACE` Android 构建包含 L1 和 L4，`MGIP_TILE_DEFERRED` 同时启用 L2 入口。主线使用自身 Vulkan 加载路径。独立测试包另有启动器桥接。编译主线不会自动打包 Turnip。
-- 在可调试应用的私有目录 `files/isa-mode` 写入 `capture` 或 `timing` 后冷启动。前者在扩展可用时导出，后者仅记录时间和创建反馈。对应的 TAAU 模式为 `taau` 和 `taau-timing`。导出位置为 `files/isa-<pid>/`，采集结束删除 mode 文件。
+- 在可调试应用的私有目录 `files/isa-mode` 写入 `capture` 或 `timing` 后冷启动。前者在扩展可用时导出，后者仅记录时间和创建反馈。对应的 TAAU 模式为 `taau` 和 `taau-timing`。导出位置通常为 `files/isa-<pid>/`。进程号复用时保留旧目录，另建带六位随机后缀的目录。采集脚本根据本次 `OpticksISA` 日志中的 `dir` 和 `active=1` 取回结果，采集结束删除 mode 文件。
 - `debug.mgip.stats` 为 1 到 600 的采样周期。默认 0 使用原来的低频片元统计。完整统计按帧槽分配，在对应提交完成后非阻塞读取。不可用的行不计入分布，未执行的 Pass 无样本。配置与生效情况写入 `pipeline_statistics` 行。
 - 驱动追踪轮使用 `debug.mesa.gpu.traces=print`、`debug.mesa.tu.gpu.tracepoint=+draw` 及私有文件路径 `debug.mesa.gpu.tracefile`。按成对 GPU 时间戳求差，打印顺序可能与时间顺序不同。绘制事件包含顶点处理、光栅、片元等阶段。GMEM 下单次绘制可能按 tile 重复，需检查样本数。
 - `trace_stats` 的 `render_paths` 按主通道的渲染模式、驱动记录的绘制次数和选择原因分组。`draw_count` 表示驱动记录的绘制调用数，一次 MDI 内可有多个子绘制。`draw_events`、`binning_passes` 和 `tile_passes` 分别统计每帧的绘制事件、分箱和分块执行次数。`render_pass_ms` 已包含这些事件，不能把子区间再次相加。

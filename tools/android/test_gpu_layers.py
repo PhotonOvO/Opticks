@@ -12,6 +12,19 @@ from gpu_layers import analyze, compile_stats, distribution, frame_stats, trace_
 
 
 class LayersTests(unittest.TestCase):
+    def test_isa_directory_from_current_process(self):
+        for name in ("isa-2425", "isa-2425-Ab09zc"):
+            log = f"I OpticksISA: mode=capture dir=/data/user/0/com.opticks.turnip/files/{name} active=1\n"
+            self.assertEqual(capture_gpu_layers.capture_directory(log * 2, "2425"), f"files/{name}")
+
+    def test_isa_directory_rejects_stale_or_inactive_captures(self):
+        valid = "I OpticksISA: mode=capture dir=/data/user/0/com.opticks.turnip/files/isa-2425 active=1\n"
+        for log in ("", valid.replace("2425", "24250"), valid.replace("active=1", "active=0"),
+                    valid.replace("capture", "timing"), valid.replace("2425", "2425/../other"),
+                    valid + valid.replace("2425", "2425-new123")):
+            with self.subTest(log=log), self.assertRaises(RuntimeError):
+                capture_gpu_layers.capture_directory(log, "2425")
+
     def test_playback_window_is_opt_in_and_uses_same_activity_for_both_modes(self):
         self.assertEqual(capture_gpu_layers.launch_command(None),
                          "am start -W -n com.opticks.turnip/android.app.NativeActivity")

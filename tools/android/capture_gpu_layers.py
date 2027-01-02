@@ -19,6 +19,17 @@ LAUNCHER = "dev.opticks.gpulauncher"
 BAR_MODES = ("default", "hidden")
 
 
+def capture_directory(log, pid):
+    """Resolve only this process's active ISA dump, including a PID reuse suffix."""
+    paths = set(re.findall(r"\bmode=capture dir=\S+/(files/isa-\d+(?:-[A-Za-z0-9]{6})?) active=1\b", log))
+    if len(paths) != 1:
+        raise RuntimeError("Missing or ambiguous ISA capture directory")
+    path = paths.pop()
+    if path.split("-")[1] != pid:
+        raise RuntimeError("ISA capture directory belongs to another process")
+    return path
+
+
 def launch_command(bars):
     prefix = f"am start -W -n {PACKAGE}/"
     if bars is None:
@@ -162,7 +173,7 @@ class Device:
             self.shell(f"run-as {PACKAGE} rm -f {trace_file}")
         if kind == "isa":
             archive = dest / "isa.tar"
-            self.pull_private(["tar", "-C", f"files/isa-{pid}", "-cf", "-", "."], archive)
+            self.pull_private(["tar", "-C", capture_directory(log, pid), "-cf", "-", "."], archive)
             with tarfile.open(archive) as tar:
                 tar.extractall(dest / "raw", filter="data")
 

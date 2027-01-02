@@ -1,6 +1,7 @@
 #pragma once
 #if defined(__ANDROID__) && defined(MGIP_FRAME_TRACE)
 #include <android/log.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -23,6 +24,14 @@ inline void init(const char* root) {
   directory = std::string(root) + "/isa-" + std::to_string(getpid());
   std::error_code error;
   enabled = std::filesystem::create_directories(directory, error);
+  // PID reuse must not disable pass timing or append to an old ISA dump.
+  if (!enabled && !error) {
+    auto unique = directory + "-XXXXXX";
+    if (::mkdtemp(unique.data())) {
+      directory = unique;
+      enabled = true;
+    }
+  }
   __android_log_print(ANDROID_LOG_INFO, "OpticksISA",
                       "mode=%s dir=%s active=%d", mode.c_str(),
                       directory.c_str(), enabled);
