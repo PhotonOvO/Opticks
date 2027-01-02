@@ -82,6 +82,17 @@ class TimingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read(text)
 
+    def test_async_blast_marker_is_not_another_wsi_producer(self):
+        marker = events(3, tid=9)[-1]
+        row, = read(slices=events(1) + events(2) + [marker])
+        self.assertEqual(row["frame"], 2)
+        with self.assertRaises(ValueError):
+            read(slices=events(1) + events(2)[:-1] + [events(2, tid=9)[-1]])
+        with self.assertRaises(ValueError):
+            read(slices=events(2) + [events(2, tid=9)[-1]])
+        with self.assertRaises(ValueError):
+            read(slices=events(2) + events(3, tid=9)[-2:])
+
     def test_clock_alignment(self):
         for clocks in ((), (0, 6000), (0,), (20_000_000,)):
             with self.assertRaises(ValueError):

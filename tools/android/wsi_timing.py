@@ -12,12 +12,23 @@ MARKER = re.compile(r"acquireNextBufferLocked - VRI\[NativeActivity\].*frame=(\d
 def producer_frames(slices):
     threads = defaultdict(list)
     producers = set()
+    marker_ids = set()
+    wsi_threads = set()
     for row in slices:
         start, duration = int(row["ts"]), int(row["dur"])
         name, tid = row["name"], row["utid"]
         threads[tid].append((start, start + duration, name))
-        if MARKER.fullmatch(name):
+        if name in ("AcquireNextImageKHR", "QueuePresentKHR"):
+            wsi_threads.add(tid)
+        if marker := MARKER.fullmatch(name):
+            frame = int(marker[1])
+            if frame in marker_ids:
+                raise ValueError("Duplicate producer frame ID")
+            marker_ids.add(frame)
             producers.add(tid)
+    # BLAST can acquire a queued buffer asynchronously on a helper thread.
+    # Never assign that marker to a nearby present on the Vulkan thread.
+    producers.intersection_update(wsi_threads)
     if len(producers) != 1:
         raise ValueError("Expected one NativeActivity producer thread")
     frames = {}
@@ -32,8 +43,6 @@ def producer_frames(slices):
             present = (a, b)
         elif (marker := MARKER.fullmatch(name)) and present and present[0] <= a < b <= present[1]:
             frame = int(marker[1])
-            if frame in frames:
-                raise ValueError("Duplicate producer frame ID")
             if acquire and dequeue and acquire[1] <= present[0]:
                 frames[frame] = (acquire, dequeue, present)
             acquire = dequeue = None

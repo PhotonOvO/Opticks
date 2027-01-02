@@ -141,6 +141,8 @@ python tools/android/capture_gpu_layers.py --serial $serial --out $out/phased --
 
 比较 `ready_phase_ms` 与设定的微秒偏移时先换算单位。相位以实测呈现时间为基准，运行时目标按当时可用的历史反馈预测，两者可能有偏差。分别统计进入等待的比例、GPU 实际开始时刻和独立计时轮的整帧尾部，避免把计划提交时间当成 GPU 开始执行的时间。
 
+BLAST 可能在辅助线程上异步记录缓冲区帧号。WSI 分析只使用同一 Vulkan 线程上能完整关联的取图、排队和帧号，跳过只有辅助线程标记的帧。仍然拒绝重复帧号及多个候选 Vulkan 线程。核对 `summary.wsi_frames` 和 `summary.frames`，不要用前者筛掉独立计时中的慢帧。
+
 ### 软件草地的可见性缓冲布局
 
 Android 的 `tilelod` 和 `tilehizlod` 回放配置可在现有构建参数上加 `-GrassBlocks`，对应 `-DMGIP_GRASS_BLOCKS=ON`。默认关闭。相机、密度、风动、投影、深度编码和覆盖率计算不变。
