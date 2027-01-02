@@ -184,6 +184,20 @@ def check_mdi_textures(asm, *, uniform, alpha_base=False):
             raise ValueError(f"Unexpected texture indexing in {name}")
 
 
+def check_fixed_world(asm, *, enabled):
+    """ID 22 is opt-in and must leave the ordinary vertex path available."""
+    ids = re.findall(r"OpDecorate (%\w+) SpecId 22\b", asm)
+    if not enabled:
+        if ids or "%fixedWorld" in asm:
+            raise ValueError("Unexpected fixed-world GBuffer specialization")
+        return
+    if ids != ["%fixedWorld"] or not re.search(r"%fixedWorld\s*=\s*OpSpecConstant %uint 0\b", asm):
+        raise ValueError("Expected fixed-world constant 22 with default zero")
+    functions = re.findall(r"(%\w+)\s*=\s*OpFunction\s+(.*?)OpFunctionEnd", asm, re.S)
+    if [f for f, body in functions if re.search(r"%fixedWorld\b", body)] != ["%vertexMdiMain"]:
+        raise ValueError("Fixed-world specialization must only affect the MDI vertex shader")
+
+
 def check_opaque_instances(asm, *, enabled):
     """The packed firstInstance contains a table offset, never a logical instance number."""
     if not enabled:
@@ -231,6 +245,7 @@ def check(build, sdk, tile, hiz=False):
     ranges = bool(re.search(r"(?mi)^MGIP_CULL_INDEX_RANGES:\w+=(?:on|true|1|yes|y)$", cache))
     spatial = bool(re.search(r"(?mi)^MGIP_SPATIAL_BOUNDS:\w+=(?:on|true|1|yes|y)$", cache))
     instancing = bool(re.search(r"(?mi)^MGIP_OPAQUE_INSTANCING:\w+=(?:on|true|1|yes|y)$", cache))
+    fixed_world = bool(re.search(r"(?mi)^MGIP_FIXED_WORLD_MDI:\w+=(?:on|true|1|yes|y)$", cache))
     dance = re.search(r"(?mi)^MGIP_GPU_SKINNING:\w+=(?:on|true|1)$", cache) is not None
     static_depth = hiz and re.search(r"(?mi)^MGIP_RASTER_LOD:\w+=(?:on|true|1)$", cache) is not None
     result = {}
@@ -304,6 +319,7 @@ def check(build, sdk, tile, hiz=False):
             if tile:
                 check_gbuffer_draws(asm, packed=packed_draws)
                 check_opaque_instances(asm, enabled=instancing)
+                check_fixed_world(asm, enabled=fixed_world)
                 check_mdi_textures(asm, uniform=uniform, alpha_base=alpha_base)
                 check_tile_varyings(asm, mixed=mixed, framebuffer_uv=framebuffer_uv,
                                     inline_factors=inline_factors)

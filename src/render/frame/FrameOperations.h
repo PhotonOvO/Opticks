@@ -107,6 +107,9 @@ namespace demo
 		{
 			std::vector<DirtyRange> dirtyRanges;
 			bool fullUploadPending{true};
+#ifdef MGIP_FIXED_WORLD_MDI
+            bool fixedModels{};
+#endif
 		};
 	};
 
@@ -257,6 +260,9 @@ namespace demo
 		[[nodiscard]] std::vector<DirtyRange> buildPersistentDrawDirtyRanges() const;
 		void preparePersistentDrawData();
 		void uploadPersistentDrawData(uint32_t frameIndex);
+#ifdef MGIP_FIXED_WORLD_MDI
+        [[nodiscard]] bool hasFixedModels(uint32_t frameIndex) const;
+#endif
 		void refreshSceneView();
 		void clearShadowPackedBufferMirrors();
 		void finishSceneBuild(rhi::CommandBuffer&, bool);

@@ -1,5 +1,8 @@
 #include "../render/gpu_scene/SceneCandidate.h"
 #include "../core/Common.h"
+#ifdef MGIP_FIXED_WORLD_MDI
+#include "../render/features/Geometry/FixedWorld.h"
+#endif
 #ifdef MGIP_FRAME_TRACE
 #include "../core/FrameTrace.h"
 #include "../core/IsaRun.h"
@@ -445,6 +448,9 @@ public:
     params.cameraUniforms=&m_cameraUniforms;
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
     params.grassPatches = m_grass;
+#ifdef MGIP_FIXED_WORLD_MDI
+    params.noCardTips = m_noCardTips;
+#endif
 #endif
     params.renderUi=false;
 #ifdef MGIP_DIRECT_PRESENT
@@ -727,6 +733,15 @@ private:
     actor->tangents.assign(m_actor->influences().begin(), m_actor->influences().end());
     LOGI("[FrameTrace] Ozz dance mesh=%d duration=%.4f", actor->documentMeshIndex, m_actor->duration());
 #endif
+#ifdef MGIP_FIXED_WORLD_MDI
+    m_noCardTips = !m_grass.empty() && std::all_of(model.meshes.begin(), model.meshes.end(),
+        [](const auto& mesh) { return demo::fixed_world::noCardTips(mesh.tangents); });
+#ifdef MGIP_FRAME_TRACE
+    char fixed[PROP_VALUE_MAX]{};
+    if (__system_property_get("debug.mgip.fixed_world", fixed) == 1 && fixed[0] == '0')
+        m_noCardTips = false;
+#endif
+#endif
     auto asset = demo::SceneAssetBuilder::build(model,build);
 #ifdef MGIP_GPU_SKINNING
     asset.meshes.at(size_t(actor - model.meshes.begin())).skinned = true;
@@ -864,6 +879,9 @@ private:
   bool m_bistro = false;
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
   demo::grass::Field m_grass;
+#ifdef MGIP_FIXED_WORLD_MDI
+  bool m_noCardTips{};
+#endif
 #endif
   demo::Camera m_camera;
   demo::rhi::Extent2D m_viewportSize{1, 1};

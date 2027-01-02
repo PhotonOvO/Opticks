@@ -4,7 +4,7 @@ from bake_camera import bake
 import unittest
 from pathlib import Path
 
-from check_m60_spirv import (check_fullscreen_write, check_gbuffer_draws, check_index_ranges, check_mdi_textures,
+from check_m60_spirv import (check_fixed_world, check_fullscreen_write, check_gbuffer_draws, check_index_ranges, check_mdi_textures,
                              check_opaque_instances, check_precision, check_tile_lighting, check_tile_varyings)
 from m60 import correlate, frame_metrics, score
 from m60_device import parse
@@ -83,6 +83,21 @@ class PresentationTests(unittest.TestCase):
 
 
 class PrecisionTests(unittest.TestCase):
+    def test_fixed_world_defaults_to_general_vertex_shader(self):
+        shader = """OpDecorate %fixedWorld SpecId 22
+%fixedWorld = OpSpecConstant %uint 0
+%vertexMdiMain = OpFunction %void None %145
+%cond = OpINotEqual %bool %fixedWorld %uint_0
+OpFunctionEnd"""
+        check_fixed_world("", enabled=False)
+        check_fixed_world(shader, enabled=True)
+        with self.assertRaises(ValueError):
+            check_fixed_world(shader, enabled=False)
+        for invalid in ("", shader.replace("22", "21"), shader.replace("%uint 0", "%uint 1"),
+                        shader.replace("vertexMdiMain", "fragmentMdiMain"), shader + "\n" + shader):
+            with self.assertRaises(ValueError):
+                check_fixed_world(invalid, enabled=True)
+
     def test_instance_lookup_is_vertex_only_and_relative_to_base(self):
         shader = """OpEntryPoint Vertex %main "vertexMdiMain" %instanceMap
 OpEntryPoint Fragment %frag "fragmentOpaqueMain" %textures

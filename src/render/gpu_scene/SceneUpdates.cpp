@@ -15,6 +15,9 @@
 #include "../../loader/Ktx2Loader.h"
 #include "../../loader/SDFLoader.h"
 #include "SceneUploadPlan.h"
+#ifdef MGIP_FIXED_WORLD_MDI
+#include "../features/Geometry/FixedWorld.h"
+#endif
 
 
 #include <algorithm>
@@ -664,6 +667,18 @@ namespace demo
 		m_scene.dirtyPersistentDrawIndices.clear();
 	}
 
+#ifdef MGIP_FIXED_WORLD_MDI
+    bool SceneUpdates::hasFixedModels(uint32_t frameIndex) const
+    {
+        if (frameIndex >= m_persistentDrawFrameUploads.size() ||
+            !m_peerVisibility.m_visibilityInputs.usePersistentCullingObjects ||
+            m_scene.persistentDrawData.size() != m_peerVisibility.m_visibilityInputs.objectCount)
+            return false;
+        const auto& slot = m_persistentDrawFrameUploads[frameIndex];
+        return slot.fixedModels && !slot.fullUploadPending && slot.dirtyRanges.empty();
+    }
+#endif
+
 	void SceneUpdates::uploadPersistentDrawData(uint32_t frameIndex)
 	{
 		VKDEMO_CPU_SCOPE("Renderer.UploadPersistentDrawData");
@@ -686,6 +701,12 @@ namespace demo
 		       "Persistent draw upload state must match the FrameSubmission frame ring");
 
 		PersistentDrawFrameUploadState& frameUpload = m_persistentDrawFrameUploads[frameIndex];
+#ifdef MGIP_FIXED_WORLD_MDI
+        // Rescan only on publication, never on an unchanged frame. A partial
+        // upload may either introduce motion or retire the last moving object.
+        if (frameUpload.fullUploadPending || !frameUpload.dirtyRanges.empty() || m_scene.persistentDrawData.empty())
+            frameUpload.fixedModels = fixed_world::stationary(m_scene.persistentDrawData);
+#endif
 		if (m_scene.persistentDrawData.empty())
 		{
 			frameUpload.fullUploadPending = false;

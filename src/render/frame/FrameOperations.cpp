@@ -1090,6 +1090,9 @@ namespace demo
 #ifdef MGIP_OPAQUE_PROBE
             .geometryProbes = m_surfaceFeature.pipelines.geometryProbes,
 #endif
+#ifdef MGIP_FIXED_WORLD_MDI
+            .fixedWorldMDI = m_surfaceFeature.pipelines.fixedWorldMDI,
+#endif
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
             .grassDevice = &m_submission.getRHIDevice(),
             .grassColors = m_sceneTargets.getGBufferFormats(),

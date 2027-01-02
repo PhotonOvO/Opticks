@@ -1,4 +1,5 @@
 #include "../../src/render/features/Geometry/GBufferDraw.h"
+#include "../../src/render/features/Geometry/FixedWorld.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -77,5 +78,24 @@ int main()
     demo::writeGBufferDraws<true>(reinterpret_cast<std::byte*>(target.data() + 1), 19, draws);
     if (target[1].extraDraw != 0xc0000013u || target[2].extraDraw != 0xc0000014u ||
         target.front().extraDraw != 42 || target.back().extraDraw != 42) return 8;
+
+    using demo::fixed_world::stationary;
+    if (stationary(std::span<const shaderio::DrawUniforms>{}) || stationary(draws)) return 9;
+    for (auto& row : draws) row.prevModelMatrix = row.modelMatrix;
+    if (!stationary(draws)) return 10;
+    // A dirty range can introduce or retire motion for a single object.
+    draws.back().prevModelMatrix[3][3] = std::nextafter(1.f, 2.f);
+    if (stationary(draws)) return 11;
+    draws.back().prevModelMatrix = draws.back().modelMatrix;
+    if (!stationary(draws)) return 12;
+    draws.front().prevModelMatrix[0][1] = -0.f;
+    if (stationary(draws)) return 13;
+
+    using demo::fixed_world::noCardTips;
+    const std::array<float, 12> tangents{1, 0, 0, 1, 0, 1, 0, -1, 4, 8, 9, -2.25f};
+    if (!noCardTips(tangents) || !noCardTips({}) || noCardTips(std::span{tangents}.first<11>())) return 14;
+    auto card = tangents;
+    card[7] = std::nextafter(2.f, 3.f);
+    if (noCardTips(card)) return 15;
     return 0;
 }

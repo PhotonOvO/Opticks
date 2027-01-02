@@ -614,6 +614,22 @@ namespace demo
             gbufferMdiShaderStages[1].specializationData = specDataTrue;
 			gbufferMdiGraphicsDesc.specializationVariant = 16;
 			outPipelines.gbufferAlphaTestMDI = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
+#ifdef MGIP_FIXED_WORLD_MDI
+            // Keep the normal pair for changing transforms and vertex grass cards.
+            const uint32_t fixed = 1;
+            const rhi::SpecializationConstant worldSpec(22, 0, sizeof(fixed),
+                rhi::SpecializationConstantType::unsignedInteger);
+            gbufferMdiShaderStages[0].specializationConstants = std::span{&worldSpec, 1};
+            gbufferMdiShaderStages[0].specializationData =
+                rhi::SpecializationData{std::as_bytes(std::span{&fixed, 1})};
+            for (uint32_t alpha = 0; alpha < 2; ++alpha)
+            {
+                gbufferMdiShaderStages[1].specializationData = alpha ? specDataTrue : specDataFalse;
+                gbufferMdiShaderStages[1].entryPoint = alpha ? "fragmentMdiMain" : "fragmentOpaqueMain";
+                gbufferMdiGraphicsDesc.specializationVariant = 119 + alpha;
+                outPipelines.fixedWorldMDI[alpha] = device.createGraphicsPipeline(gbufferMdiGraphicsDesc);
+            }
+#endif
 		}
 	}
 

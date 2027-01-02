@@ -142,6 +142,10 @@ int unpackMaterialSlot(uint slots, uint shift)
 }
 #endif
 
+#ifdef MGIP_FIXED_WORLD_MDI
+[[vk::constant_id(22)]] const uint fixedWorld = 0u;
+#endif
+
 struct VertexOutputMdi
 {
     float4 position : SV_Position;
@@ -207,6 +211,10 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 #endif
 #ifdef MGIP_TILE_DEFERRED
 #ifdef MGIP_GPU_SKINNING
+#ifdef MGIP_FIXED_WORLD_MDI
+    // skinVertex replaces the tagged tangent, so retain its original classification.
+    const bool actorVertex = input.tangent.w <= -2.0;
+#endif
     float3 previousLocal = previousSkinPosition(input.position, input.tangent);
 #else
     float3 previousLocal = input.position;
@@ -233,10 +241,26 @@ VertexOutputMdi vertexMdiMain(VertexInput input, uint drawIndex : DEMO_DRAW_INST
 
     float4 worldPos = mul(mdiDraw.modelMatrix, float4(input.position, 1.0));
 #ifdef MGIP_TILE_DEFERRED
-    float4 previousWorld = mul(mdiDraw.prevModelMatrix, float4(previousLocal, 1.0));
+    float4 previousWorld;
+#ifdef MGIP_FIXED_WORLD_MDI
+    if (fixedWorld != 0u)
+    {
+        previousWorld = worldPos;
+#ifdef MGIP_GPU_SKINNING
+        if (actorVertex)
+            previousWorld = mul(mdiDraw.modelMatrix, float4(previousLocal, 1.0));
+#endif
+    }
+    else
+#endif
+        previousWorld = mul(mdiDraw.prevModelMatrix, float4(previousLocal, 1.0));
     // World-space vertical cards. Collapse each tip into its own root
     // continuously, including in the previous frame for SGSR2 and TAAU.
+#ifdef MGIP_FIXED_WORLD_MDI
+    if (fixedWorld == 0u && input.tangent.w > 2.0)
+#else
     if (input.tangent.w > 2.0)
+#endif
     {
         float height = input.tangent.w - 2.0;
         float3 rootOffset = float3(0, height, 0);

@@ -376,6 +376,9 @@ namespace demo
 		float deltaTime{};
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
         std::span<const grass::Patch> grassPatches{};
+#ifdef MGIP_FIXED_WORLD_MDI
+        bool fixedWorldMDI{};
+#endif
 #endif
 	};
 
@@ -387,6 +390,9 @@ namespace demo
 		float timeSeconds{0.0F};
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
         std::span<const grass::Patch> grassPatches{};
+#ifdef MGIP_FIXED_WORLD_MDI
+        bool noCardTips{};
+#endif
 #endif
 		MaterialHandle materialHandle{};
 		std::optional<MaterialPreview> materialPreview;

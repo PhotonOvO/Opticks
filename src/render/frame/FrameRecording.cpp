@@ -242,6 +242,10 @@ namespace demo
 			.deltaTime = params.deltaTime,
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
             .grassPatches = params.grassPatches,
+#ifdef MGIP_FIXED_WORLD_MDI
+            .fixedWorldMDI = activeScene && params.noCardTips && !params.grassPatches.empty() &&
+                             !m_peerScene.isMeshletRenderingActive() && m_peerScene.hasFixedModels(currentFrameIndex),
+#endif
 #endif
 		};
 		const demo::PassContext context{

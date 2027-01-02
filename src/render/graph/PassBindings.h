@@ -166,6 +166,9 @@ namespace demo
 #ifdef MGIP_OPAQUE_PROBE
         std::span<const rhi::PipelineHandle> geometryProbes{};
 #endif
+#ifdef MGIP_FIXED_WORLD_MDI
+        std::array<rhi::PipelineHandle, 2> fixedWorldMDI{};
+#endif
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
         rhi::Device* grassDevice{};
         std::array<rhi::TextureFormat,3> grassColors{};

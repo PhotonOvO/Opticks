@@ -1,6 +1,6 @@
 #include "GBufferPass.h"
 #include "../../diagnostics/OpaqueProbe.h"
-#ifdef MGIP_OPAQUE_PROBE
+#if defined(MGIP_OPAQUE_PROBE) || defined(MGIP_FIXED_WORLD_MDI)
 #include "../../../core/FrameTrace.h"
 #endif
 #if defined(MGIP_TILE_DEFERRED) && defined(MGIP_RASTER_LOD)
@@ -324,6 +324,15 @@ namespace demo
 			if (drawReady)
 			{
 				auto pipeline = alphaTest ? view.alphaTestMDIPipeline : view.opaqueMDIPipeline;
+#ifdef MGIP_FIXED_WORLD_MDI
+                const bool fixed = useCurrentRawStream && context.params->fixedWorldMDI;
+                if (fixed) pipeline = view.fixedWorldMDI[alphaTest ? 1 : 0];
+#ifdef MGIP_FRAME_TRACE
+                if (!alphaTest && frame_trace::trace)
+                    std::fprintf(frame_trace::trace, "fixed_world %llu %u\n",
+                        static_cast<unsigned long long>(context.frameNumber), unsigned(fixed));
+#endif
+#endif
 #ifdef MGIP_OPAQUE_PROBE
                 if (!alphaTest && !view.geometryProbes.empty() && !view.geometryProbes.front().isNull())
                 {

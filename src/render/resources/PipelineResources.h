@@ -265,6 +265,9 @@ namespace demo
         std::array<PipelineHandle, 9> geometryProbes{};
 #endif
 		PipelineHandle gbufferAlphaTestMDI{};
+#ifdef MGIP_FIXED_WORLD_MDI
+        std::array<PipelineHandle, 2> fixedWorldMDI{};
+#endif
 
 		PipelineHandle shadow{};
 		PipelineHandle csmShadowOpaque{};
@@ -294,6 +297,13 @@ namespace demo
             {
                 if (!probe.isNull()) device.destroyPipeline(probe);
                 probe = kNullPipelineHandle;
+            }
+#endif
+#ifdef MGIP_FIXED_WORLD_MDI
+            for (auto& handle : fixedWorldMDI)
+            {
+                if (!handle.isNull()) device.destroyPipeline(handle);
+                handle = kNullPipelineHandle;
             }
 #endif
 			const std::array<PipelineHandle, 21> handles{
