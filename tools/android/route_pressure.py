@@ -119,7 +119,7 @@ def annotate_opaque(row, samples):
     freq = [s[qp_timeline.FREQ] for s in local]
     row["spread_mhz"] = max(freq) - min(freq)
     for key in local[0]:
-        if key not in {"sample", "frame", "mode", "opaque", "earliest_ns", "latest_ns"}:
+        if key not in qp_timeline.SAMPLE_METADATA:
             row[key] = statistics.median(s[key] for s in local)
     rate = "Fragments Shaded / Second"
     if rate in local[0]:

@@ -28,6 +28,7 @@ option(MGIP_COMPACT_INDICES "Use 16-bit local indices for compatible Android pla
 option(MGIP_OPAQUE_INSTANCING "Group identical visible static meshes inside the Android opaque MDI" OFF)
 option(MGIP_SHARE_RASTER_GEOMETRY "Reuse identical static opaque geometry in Android raster uploads" OFF)
 option(MGIP_GROUND_ORDER "Delay broad, flat ground in the Android opaque distance sort" OFF)
+option(MGIP_OPAQUE_RADIUS_ORDER "Include bounding radius in Android opaque distance bins" OFF)
 option(MGIP_GRASS_BLOCKS "Store software grass visibility in 8x4 pixel blocks" OFF)
 
 if(MGIP_SKIP_FULLSCREEN_CLEARS)
@@ -50,8 +51,12 @@ if(MGIP_GRASS_BLOCKS)
     PROPERTY COMPILE_DEFINITIONS MGIP_GRASS_BLOCKS=1)
 endif()
 
-if(MGIP_GROUND_ORDER AND NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))
-  message(FATAL_ERROR "Ground ordering requires Android tile playback with raster LOD")
+if(MGIP_GROUND_ORDER AND MGIP_OPAQUE_RADIUS_ORDER)
+  message(FATAL_ERROR "Select only one opaque distance ordering experiment")
+endif()
+if((MGIP_GROUND_ORDER OR MGIP_OPAQUE_RADIUS_ORDER) AND
+   NOT (ANDROID AND MGIP_PLAYBACK_HEIGHT AND MGIP_TILE_DEFERRED AND MGIP_RASTER_LOD))
+  message(FATAL_ERROR "Opaque distance ordering requires Android tile playback with raster LOD")
 endif()
 
 if(MGIP_OPAQUE_INSTANCING)

@@ -37,6 +37,7 @@ param(
   [switch]$OpaqueInstancing,
   [switch]$ShareRasterGeometry,
   [switch]$GroundOrder,
+  [switch]$OpaqueRadiusOrder,
   [switch]$CutoutRanges,
   [switch]$InlineGBufferFactors,
   [switch]$GrassBlocks,
@@ -72,6 +73,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
   "-DMGIP_SHARE_RASTER_GEOMETRY=$($ShareRasterGeometry.IsPresent)",
   "-DMGIP_GROUND_ORDER=$($GroundOrder.IsPresent)",
+  "-DMGIP_OPAQUE_RADIUS_ORDER=$($OpaqueRadiusOrder.IsPresent)",
   "-DMGIP_CUTOUT_RANGES=$($CutoutRanges.IsPresent)",
   "-DMGIP_INLINE_GBUFFER_FACTORS=$($InlineGBufferFactors.IsPresent)",
   "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
@@ -233,6 +235,7 @@ try {
   if ($OpaqueInstancing) { $suffix="-OpaqueInstancing$suffix" }
   if ($ShareRasterGeometry) { $suffix="-ShareRasterGeometry$suffix" }
   if ($GroundOrder) { $suffix="-GroundOrder$suffix" }
+  if ($OpaqueRadiusOrder) { $suffix="-OpaqueRadiusOrder$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }

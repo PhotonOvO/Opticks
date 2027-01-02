@@ -1025,13 +1025,25 @@ void orderOpaqueMain(uint lane : SV_GroupIndex)
     {
         const uint id = indirectCommands[base + i].firstInstance;
         float3 center = gpuCullObjects[id].sphereCenterRadius.xyz;
+#ifdef MGIP_OPAQUE_RADIUS_ORDER
+        float radius = gpuCullObjects[id].sphereCenterRadius.w;
+#endif
 #ifdef MGIP_GPU_SKINNING
         if((gpuCullObjects[id].flags & LGPUCullFlagSkinned) != 0u)
+        {
             center = gpuCullingUniforms.dynamicBounds.xyz;
+#ifdef MGIP_OPAQUE_RADIUS_ORDER
+            radius = gpuCullingUniforms.dynamicBounds.w;
+#endif
+        }
 #endif
         const float3 delta = center - gpuCullingUniforms.cameraPositionAndMeshletInfo.xyz;
         float distanceSquared = max(1.0, dot(delta, delta));
-#ifdef MGIP_GROUND_ORDER
+#ifdef MGIP_OPAQUE_RADIUS_ORDER
+        // Beyond 1 m this is the mean squared distance to the bounding sphere
+        // surface. Delay broad draws without changing visibility or LOD.
+        distanceSquared += radius * radius;
+#elif defined(MGIP_GROUND_ORDER)
         // A camera over a large pavement slab can be close to its center
         // even when most of its pixels are behind other opaque surfaces.
         // Use its diameter as a lower bound only for the ordering key.

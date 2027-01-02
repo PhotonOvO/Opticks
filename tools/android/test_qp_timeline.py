@@ -61,6 +61,48 @@ class TimelineTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "submission clocks"):
                 correlate(self.folder, "tp", 0, 1)
 
+    def test_sample_positions_use_the_outer_calls_without_padding(self):
+        frames, rows, _ = align(self.folder, self.entries)
+        inside = [row for row in rows if row["opaque"]]
+        # Opaque spans 11.30 to 11.80 ms. The calls bracket 11.40 to
+        # 11.56 ms and 11.55 to 11.72 ms. The guard is for selection only.
+        self.assertAlmostEqual(inside[0]["opaque_center"], .36)
+        self.assertAlmostEqual(inside[0]["opaque_span"], .32)
+        self.assertAlmostEqual(inside[1]["opaque_center"], .67)
+        self.assertAlmostEqual(inside[1]["opaque_span"], .34)
+        self.assertTrue(any(not r["opaque"] for r in rows))
+        for r in rows:
+            if not r["opaque"]:
+                self.assertIsNone(r["opaque_center"])
+                self.assertIsNone(r["opaque_span"])
+        for i, r in enumerate(inside):
+            r["% Vertex Fetch Stall"] = [88, 77, 91][i]
+        stats = summarize(frames, rows)[0]
+        self.assertNotIn("opaque_center", stats["measurements"])
+        diff = stats["last_minus_first"]
+        self.assertEqual(diff["% Vertex Fetch Stall"]["n"], 1)
+        self.assertEqual(diff["% Vertex Fetch Stall"]["p50"], -11)
+        self.assertAlmostEqual(diff["opaque_center"]["mean"], .31)
+        inside[0][FREQ] -= 4
+        stats = summarize(frames, rows)[0]
+        self.assertEqual(stats["matched"], 2)
+        self.assertFalse(stats["last_minus_first"])
+
+    def test_first_last_contrast_counts_draws_and_skips_switches(self):
+        self.samples.write_text(f"before_ns,after_ns,{FREQ},test_metric\n" +
+                                "".join(f"{OFFSET + i*1000},{OFFSET + i*1000 + 10000},645,{value}\n"
+                                        for i, value in [(9000, 0), (11350, 0), (11400, 1), (11500, 3),
+                                                         (11600, 2), (11700, 9), (21350, 0), (21400, 12),
+                                                         (21600, 2), (27000, 0)]))
+        frames, rows, _ = align(self.folder, self.entries)
+        stats = summarize(frames, rows)[0]["last_minus_first"]["test_metric"]
+        self.assertEqual((stats["n"], stats["mean"]), (2, -1))
+        frames[1]["opaque_switch_ms"] = .01
+        stats = summarize(frames, rows)[0]["last_minus_first"]["test_metric"]
+        self.assertEqual((stats["n"], stats["mean"]), (1, 8))
+        rows[1][FREQ] = 0
+        self.assertFalse(summarize(frames, rows, tolerance=700)[0]["last_minus_first"])
+
     def test_outer_brackets_and_reset(self):
         frames, rows, info = align(self.folder, self.entries)
         self.assertEqual(info["offset_ns"], OFFSET)
@@ -134,6 +176,8 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(frames[0]["switch_min_ms"], 0)
         self.assertEqual(frames[1]["switch_max_ms"], 0)
         self.assertEqual(frames[0][FREQ], 645)
+        self.assertNotIn("opaque_center", frames[0])
+        self.assertNotIn("opaque_span", frames[0])
         with self.assertRaisesRegex(ValueError, "Overlapping"):
             route_pressure.counters(self.folder, self.entries, [(0, 7), (0, 7)])
 
@@ -192,7 +236,8 @@ class TimelineTest(unittest.TestCase):
         header = f"before_ns,after_ns,{FREQ}"
         for text in (f"{header}\n1,2,4\n2,3,4", f"{header}\n1,2,nan\n3,4,2",
                      f"{header}\n2,1,3\n3,4,1", f"{header}\n1,2,3\n3,4,",
-                     f"{header},{FREQ}\n1,2,3,3\n3,4,2,2", f"{header}\n1,2,3"):
+                     f"{header},{FREQ}\n1,2,3,3\n3,4,2,2", f"{header}\n1,2,3",
+                     f"{header},opaque_center\n1,2,3,4\n3,4,5,6"):
             self.samples.write_text(text)
             with self.subTest(text=text), self.assertRaises(ValueError):
                 read_samples(self.samples)

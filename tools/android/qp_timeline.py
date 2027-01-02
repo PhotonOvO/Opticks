@@ -13,6 +13,8 @@ import gpu_layers
 from opaque_probe import SWEEPS, draw_switch, extract, geometry_stats, sweep_slots, switch_overlap
 
 FREQ = "GPU Average Frequency"
+SAMPLE_METADATA = frozenset(("sample", "frame", "mode", "opaque", "earliest_ns", "latest_ns",
+                             "opaque_center", "opaque_span"))
 CLOCK = re.compile(r"P1clock (\d+) (\d+) (\d+) (\d+) (-?\d+)")
 SNAP = re.compile(r"p0Away=(\d+), p0Back=(\d+), p0Now=(\d+)")
 # Allow for the KGSL submission and retirement packets around each command.
@@ -28,6 +30,7 @@ def read_samples(path):
         rows = csv.reader(source)
         header = next(rows, [])
         if (header[:2] != ["before_ns", "after_ns"] or FREQ not in header or
+                SAMPLE_METADATA.intersection(header[2:]) or
                 len(header) != len(set(header)) or "" in header):
             raise ValueError("Invalid counter header")
         names = header[2:]
@@ -245,8 +248,12 @@ def align(folder, entries, sweep=None, guard_ns=30_000, *, read_range=None):
         left, right = scenes[i][:2]
         opaque = left <= a and b <= right
         counts["opaque" if opaque else "command_only"] += 1
+        # Describe the two outer API timestamps in units of draw duration.
+        # The guard bounds acceptance only. The hardware latch time is unknown.
         row = dict(sample=index, frame=i + 1, mode=frames[local]["mode"], opaque=int(opaque),
-                   earliest_ns=prev[0], latest_ns=cur[1], **cur[2])
+                   earliest_ns=prev[0], latest_ns=cur[1],
+                   opaque_center=((a - left) + (b - left)) / (2 * (right - left)) if opaque else None,
+                   opaque_span=(b - a - 2 * pad) / (right - left) if opaque else None, **cur[2])
         reads.append(row)
         by_frame[i + 1].append(row)
     frames = [r for r in frames if r["frame"] - 1 in matched]
@@ -282,6 +289,7 @@ def summarize(frames, reads, target=None, tolerance=3):
     for mode in sorted({f["mode"] for f in frames}):
         same = [f for f in frames if f["mode"] == mode]
         fields = defaultdict(list)
+        changes = defaultdict(list)
         for f in same:
             local = groups[f["frame"]]
             if not local or f["opaque_switch_ms"] > 0:
@@ -292,9 +300,17 @@ def summarize(frames, reads, target=None, tolerance=3):
                 continue
             fields["opaque_ms"].append(f["opaque_ms"])
             for key in local[0]:
-                if key not in {"sample", "frame", "mode", "opaque", "earliest_ns", "latest_ns"}:
+                if key not in SAMPLE_METADATA:
                     fields[key].append(statistics.median(row[key] for row in local))
+            # One contrast per draw. Enforce a stable observed clock even
+            # when the user did not request a particular frequency band.
+            if len(local) >= 2 and min(freq) > 0 and max(freq) - min(freq) <= tolerance:
+                early, late = local[0], local[-1]
+                for key in early:
+                    if key not in SAMPLE_METADATA or key in ("opaque_center", "opaque_span"):
+                        changes[key].append(late[key] - early[key])
         results[mode] = dict(total=len(same), matched=len(fields.get("opaque_ms", [])),
+                             last_minus_first={k: gpu_layers.distribution(v) for k, v in changes.items()},
                              measurements={k: gpu_layers.distribution(v) for k, v in fields.items()})
     return results
 
