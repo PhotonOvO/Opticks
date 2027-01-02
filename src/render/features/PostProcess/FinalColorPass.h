@@ -28,10 +28,11 @@ namespace demo
 		// Select before the graph builds its per-frame dependency plan.
 		bool selectPresentation(rhi::Extent2D extent, PipelineHandle pipeline);
 		bool presentsDirectly() const noexcept { return !m_directPipeline.isNull(); }
-		void bindAcquiredColor(rhi::TextureHandle image, rhi::TextureViewHandle view)
+		void bindAcquiredColor(rhi::TextureHandle image, rhi::TextureViewHandle view, rhi::PresentRotation rotation)
 		{
 			m_directTarget.image = image;
 			m_directTarget.view = view;
+			m_directRotation = rotation;
 		}
 #else
 		[[nodiscard]] bool staticDependencies() const noexcept override { return true; }
@@ -44,6 +45,7 @@ namespace demo
 #ifdef MGIP_DIRECT_PRESENT
 		PostProcessTarget m_directTarget{};
 		PipelineHandle m_directPipeline{};
+		rhi::PresentRotation m_directRotation{rhi::PresentRotation::identity};
 #endif
 	};
 } // namespace demo

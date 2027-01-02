@@ -11,6 +11,21 @@ from m60_device import parse
 from report_m60 import audit
 
 
+class PresentationTests(unittest.TestCase):
+    def test_only_combined_path_reads_panel_rotation(self):
+        from check_m60_spirv import check_panel_rotation
+        regular = 'OpEntryPoint Vertex %v "vertexMain" %position'
+        panel = (regular + '\nOpEntryPoint Vertex %p "vertexPanelMain" %position %angle\n'
+                 'OpDecorate %angle BuiltIn BaseInstance')
+        check_panel_rotation(regular, enabled=False)
+        check_panel_rotation(panel, enabled=True)
+        for module, enabled in ((regular, True), (panel, False),
+                                (panel.replace("%position %angle", "%position"), True),
+                                (panel.replace("BaseInstance", "InstanceIndex"), True)):
+            with self.assertRaises(ValueError):
+                check_panel_rotation(module, enabled=enabled)
+
+
 class PrecisionTests(unittest.TestCase):
     def test_instance_lookup_is_vertex_only_and_relative_to_base(self):
         shader = """OpEntryPoint Vertex %main "vertexMdiMain" %instanceMap

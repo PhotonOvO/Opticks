@@ -124,6 +124,7 @@ void VulkanSwapchain::deinit()
   m_resourceTable  = nullptr;
   m_imageFormat    = VK_FORMAT_UNDEFINED;
   m_extent         = {};
+  m_rotation       = PresentRotation::identity;
   m_hasAcquiredImage = false;
   m_needsRebuild   = false;
   m_presentMode    = VK_PRESENT_MODE_FIFO_KHR;
@@ -489,9 +490,10 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
   const auto& caps = capabilities2.surfaceCapabilities;
   VkExtent2D vkExtent = caps.currentExtent;
   // The render graph fits the scene in logical window coordinates. Only the
-  // acquired image and the final transfer use the physical panel orientation.
+  // acquired image and the final output use the physical panel orientation.
   m_extent = {vkExtent.width, vkExtent.height};
   auto transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  m_rotation = PresentRotation::identity;
   const bool quarterTurn = caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR
                         || caps.currentTransform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
   if (m_rotatedBlit && quarterTurn && (caps.supportedTransforms & caps.currentTransform)
@@ -499,6 +501,8 @@ Extent2D VulkanSwapchain::createResources(bool vSync)
       && vkExtent.width >= caps.minImageExtent.height && vkExtent.width <= caps.maxImageExtent.height)
   {
     transform = caps.currentTransform;
+    m_rotation = transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR
+        ? PresentRotation::clockwise90 : PresentRotation::clockwise270;
     std::swap(vkExtent.width, vkExtent.height);
   }
 #ifdef MGIP_FRAME_TRACE

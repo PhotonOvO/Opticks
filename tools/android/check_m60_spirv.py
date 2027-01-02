@@ -27,6 +27,17 @@ def check_precision(variant, asm, *, mixed):
         raise ValueError(f"{variant}: unexpected storage or integer capability {sorted(forbidden)}")
 
 
+def check_panel_rotation(asm, *, enabled):
+    """Only the rotated direct path passes a quarter-turn count via firstInstance."""
+    entry = re.search(r'OpEntryPoint Vertex %\S+ "vertexPanelMain"([^\n]*)', asm)
+    if bool(entry) != enabled:
+        raise ValueError("Unexpected panel vertex entry point configuration")
+    if entry:
+        base = set(re.findall(r"OpDecorate (%\S+) BuiltIn BaseInstance\b", asm))
+        if not base.intersection(entry[1].split()):
+            raise ValueError("Panel vertex shader must receive the base instance")
+
+
 def check_tile_lighting(asm, *, early, compare):
     """Check both attachment order and the shadow sampler instruction family."""
     entry = re.search(r'OpEntryPoint Fragment (%\S+) "fragmentHdrMain"', asm)
@@ -187,6 +198,8 @@ def check(build, sdk, tile, hiz=False):
     variants = [m + ".slang" for m in modules]
     if tile:
         variants.extend(m + ".slang.fp16" for m in modules if m in MIXED_MODULES)
+    panel = all(re.search(rf"(?mi)^MGIP_{mode}_PRESENT:\w+=(?:on|true|1|yes|y)$", cache)
+                for mode in ("DIRECT", "ROTATED"))
     entry_points = {}
     for variant in variants:
         mixed = variant.endswith(".fp16")
@@ -206,6 +219,8 @@ def check(build, sdk, tile, hiz=False):
             entries = set(re.findall(r'OpEntryPoint (\w+) %\S+ "([^"]+)"', asm))
             if not entries or entries != entry_points.setdefault(module, entries):
                 raise ValueError(f"{variant}: mixed and fallback entry points differ")
+        if module == "shader.light_gpu_driven":
+            check_panel_rotation(asm, enabled=panel)
         if module == "grass_raster":
             required = ("grassClear", "grassBlades", "grassScreen", "grassSurface")
             if any(f'"{name}"' not in asm for name in required) or "OpAtomicUMax" not in asm:

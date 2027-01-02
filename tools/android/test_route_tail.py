@@ -37,6 +37,17 @@ class TailTests(unittest.TestCase):
         self.assertEqual(result["mean_delta_ms"], {})
         self.assertAlmostEqual(result["recurrence"]["gpu_ms"][5]["median_elapsed_ms"], 200)
 
+    def test_direct_post_does_not_invent_a_present_timer(self):
+        row = tracked(3, 14)
+        row["direct_present"] = 1
+        with self.assertRaises(ValueError):
+            split_times(row)
+        del row["Present_net_ms"]
+        self.assertAlmostEqual(split_times(row)["post"], 1.5)
+        del row["direct_present"]
+        with self.assertRaises(ValueError):
+            split_times(row)
+
     def test_components_close_to_frame_total(self):
         parts = split_times(tracked(1, 14))
         self.assertAlmostEqual(sum(parts.values()), 14)

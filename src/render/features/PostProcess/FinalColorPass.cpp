@@ -1,4 +1,5 @@
 #include "FinalColorPass.h"
+#include "PresentationLayout.h"
 
 #include "../../resources/ArgumentTables.h"
 #include "../../graph/PassBindings.h"
@@ -95,7 +96,8 @@ namespace demo
 
 		auto pipelineHandle = m_bindings.pipeline;
 		auto renderExtent = outputExtent;
-		int32_t offsetY = 0;
+		rhi::Rect2D content{{0, 0}, outputExtent};
+		uint32_t turns = 0;
 #ifdef MGIP_DIRECT_PRESENT
 		rhi::TextureHandle swapImage{};
 		const rhi::TextureSubresourceRange colorRange{rhi::TextureAspect::color, 0, 1, 0, 1};
@@ -105,8 +107,10 @@ namespace demo
 			swapImage = m_directTarget.image;
 			outputView = m_directTarget.view;
 			pipelineHandle = m_directPipeline;
-			renderExtent = m_directTarget.extent;
-			offsetY = static_cast<int32_t>((renderExtent.height - outputExtent.height) / 2);
+			const auto layout = presentationLayout(outputExtent, m_directTarget.extent, m_directRotation);
+			renderExtent = layout.image;
+			content = layout.content;
+			turns = static_cast<uint32_t>(m_directRotation);
 			const std::array toColor{rhi::TextureBarrier{
 				.texture = swapImage, .before = rhi::ResourceState::Undefined,
 				.after = rhi::ResourceState::ColorAttachment, .range = colorRange}};
@@ -129,9 +133,10 @@ namespace demo
 			.depthTarget = nullptr,
 		});
 		enc->setViewport(rhi::Viewport{
-			0.0f, static_cast<float>(offsetY), static_cast<float>(outputExtent.width), static_cast<float>(outputExtent.height), 0.0f, 1.0f
+			static_cast<float>(content.offset.x), static_cast<float>(content.offset.y),
+			static_cast<float>(content.extent.width), static_cast<float>(content.extent.height), 0.0f, 1.0f
 		});
-		enc->setScissor(rhi::Rect2D{{0, offsetY}, outputExtent});
+		enc->setScissor(content);
 
 		if (pipelineHandle.isNull())
 		{
@@ -224,7 +229,7 @@ namespace demo
 				enc->setDynamicBuffer(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, {},
 				                      postProcessAlloc.offset, 0);
 				enc->setArgumentTable(rhi::ShaderStage::allGraphics, kSceneDynamicBufferTableSlot, sceneTable);
-				enc->draw(rhi::DrawDesc{.vertexCount = 3, .instanceCount = 1, .firstVertex = 0, .firstInstance = 0});
+				enc->draw(rhi::DrawDesc{.vertexCount = 3, .instanceCount = 1, .firstVertex = 0, .firstInstance = turns});
 			}
 		}
 

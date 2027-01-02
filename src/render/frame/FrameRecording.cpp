@@ -292,7 +292,7 @@ namespace demo
 					auto image = presentation.swapchain->currentTexture();
 					auto view = presentation.swapchain->textureView(presentation.currentImageIndex);
 					if (image.isNull() || view.isNull()) throw std::logic_error("Invalid acquired color target");
-					m_postProcessFeature.finalColorPass->bindAcquiredColor(image, view);
+					m_postProcessFeature.finalColorPass->bindAcquiredColor(image, view, presentation.swapchain->getPresentRotation());
 				}
 #endif
 			});

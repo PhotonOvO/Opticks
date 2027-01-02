@@ -112,14 +112,18 @@ endif()
 option(MGIP_ROTATED_PRESENT "Pre-rotate the Android playback blit on supported devices" OFF)
 option(MGIP_DIRECT_PRESENT "Render final color directly to a matching Android playback swapchain" OFF)
 if(MGIP_DIRECT_PRESENT)
-  if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_PLAYBACK_HEIGHT) OR MGIP_ROTATED_PRESENT)
-    message(FATAL_ERROR "Direct present requires Android tile playback without rotated blits")
+  if(NOT (ANDROID AND MGIP_TILE_DEFERRED AND MGIP_PLAYBACK_HEIGHT))
+    message(FATAL_ERROR "Direct present requires Android tile playback")
+  endif()
+  if(MGIP_ROTATED_PRESENT)
+    set_property(SOURCE src/render/pipelines/LightingPipelineLifecycle.cpp APPEND PROPERTY
+      COMPILE_DEFINITIONS MGIP_PANEL_COLOR=1)
   endif()
   add_compile_definitions(MGIP_DIRECT_PRESENT=1)
 endif()
 
 if(ANDROID)
-  # Fixed-resolution playback ends with a single blit and has no UI overlay.
+  # Keep the rotated blit available if the direct target cannot be acquired.
   if(MGIP_ROTATED_PRESENT AND MGIP_TILE_DEFERRED AND MGIP_PLAYBACK_HEIGHT)
     set_property(SOURCE src/rhi/vulkan/VulkanDevice.cpp src/rhi/vulkan/VulkanCommandBuffer.cpp APPEND PROPERTY
       COMPILE_DEFINITIONS MGIP_ROTATED_PRESENT=1)

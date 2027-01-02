@@ -78,7 +78,12 @@ namespace demo
 					rhi::ShaderEntry{
 						.stage = rhi::ShaderStage::vertex,
 						.library = lightingLibrary,
+#ifdef MGIP_PANEL_COLOR
+						.entryPoint = std::strcmp(fragmentEntry, "fragmentFinalColorMain") == 0
+							? "vertexPanelMain" : "vertexMain"
+#else
 						.entryPoint = "vertexMain"
+#endif
 					},
 					rhi::ShaderEntry{
 						.stage = rhi::ShaderStage::fragment,

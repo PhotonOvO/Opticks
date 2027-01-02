@@ -354,6 +354,14 @@ enum class StoreOp : uint8_t
   dontCare,
 };
 
+// Clockwise quarter turns from the logical window to the acquired image.
+enum class PresentRotation : uint32_t
+{
+  identity = 0,
+  clockwise90 = 1,
+  clockwise270 = 3,
+};
+
 struct Extent2D
 {
   uint32_t width{0};

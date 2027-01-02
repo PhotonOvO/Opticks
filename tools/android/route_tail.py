@@ -10,7 +10,7 @@ from pathlib import Path
 from compare_route_pressure import load_route
 from gpu_layers import distribution
 from route_pressure import independent
-from tile_route import POST_EVENTS
+from tile_route import DIRECT_POST_EVENTS, POST_EVENTS
 
 
 def recurrence(rows, key, threshold, lag):
@@ -33,13 +33,16 @@ def split_times(r):
     """Separate observed switches once. Unclassified time stays in the residual buckets."""
     try:
         grass = sum(r[k + "_net_ms"] for k in ("grassClear", "grassBlades", "grassSurface"))
-        post = sum(r[k + "_net_ms"] for k in POST_EVENTS)
+        direct = r.get("direct_present", 0)
+        if direct and "Present_net_ms" in r:
+            raise ValueError("Direct FinalColor cannot also include a Present pass")
+        post = sum(r[k + "_net_ms"] for k in (DIRECT_POST_EVENTS if direct else POST_EVENTS))
         parts = dict(grass=grass, opaque=r["opaque_net_ms"], alpha=r["alpha_net_ms"],
                      lighting=r["lighting_net_ms"])
         parts["tile_other"] = r["tile_net_ms"] - sum(parts.values())
         parts.update(post=post, observed_switch=r["switch_min_ms"])
     except KeyError as error:
-        raise ValueError("Expected counters from route_pressure.py --post") from error
+        raise ValueError("Expected counters from route_pressure.py --post or --direct-post") from error
     parts["outside"] = r["gpu_ms"] - sum(parts.values())
     if any(not math.isfinite(v) or v < -0.001 for v in parts.values()):
         raise ValueError("Inconsistent stage or switch times")
@@ -91,7 +94,7 @@ def analyze(rows, counters, radius_ms=270):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--frames", type=int, help="Independent timing log. Omit for --post counters.")
+    parser.add_argument("--frames", type=int, help="Independent timing log. Omit for hardware counters with post processing.")
     parser.add_argument("--warmup", type=int, default=120)
     parser.add_argument("--window", nargs=2, type=float, required=True, metavar=("START", "STOP"))
     parser.add_argument("--radius-ms", type=float, default=270)

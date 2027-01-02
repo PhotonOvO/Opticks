@@ -320,7 +320,7 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 ### Android 最终颜色直接输出
 
-在 `build_m60.ps1` 的 Android tile 回放配置中加 `-DirectPresent`，或配置 `-DMGIP_DIRECT_PRESENT=ON`。默认关闭，与旋转 blit 互斥。只有回放应用显式设置 `RenderParams::presentOnly` 并放弃离屏颜色读回时才尝试该路径。需要 UI、帧生成、缩放或没有匹配的 RGBA8/BGRA8 UNORM 管线时继续使用原流程。
+在 `build_m60.ps1` 的 Android tile 回放配置中加 `-DirectPresent`，或配置 `-DMGIP_DIRECT_PRESENT=ON`。默认关闭，可以与预旋转一起启用。只有回放应用显式设置 `RenderParams::presentOnly` 并放弃离屏颜色读回时才尝试该路径。需要 UI、帧生成、缩放或没有匹配的 RGBA8/BGRA8 UNORM 管线时继续使用原流程。
 
 直写时在 FinalColor 之前取得图像，按整个交换链图像清成黑色，保持原分辨率的视口和裁剪范围。例如 1280×720 写入 1280×800 时，上下各留 40 行。FinalColor 完成后直接切换到呈现布局，图中跳过 Present，`RenderOutput` 仍提供提交信息和渲染尺寸，不发布离屏颜色句柄。获取失败时等待交换链重建，避免使用上一帧的图像。
 
@@ -328,7 +328,18 @@ python tools/android/opaque_probe.py --serial $serial --out $out/full-sweep --po
 
 ### Android 合成对照
 
-固定分辨率、无 UI 的 Android 回放可在配置时加入 `-DMGIP_ROTATED_PRESENT=ON`。默认关闭。仅当设备同时提供 `VK_KHR_copy_commands2` 和 `VK_QCOM_rotated_copy_commands`、交换链支持对应的 90° 或 270° 方向且尺寸合法时，最后一次 blit 才按面板方向旋转。保留原始逻辑尺寸和上下黑边。缺少扩展或函数入口时回到普通 blit。
+`-DirectPresent -RotatedPresent` 可以同时传给 `build_m60.ps1`。CMake 对应 `MGIP_DIRECT_PRESENT` 和 `MGIP_ROTATED_PRESENT`，默认都关闭。组合模式下，FinalColor 在取得图像后按实际方向设置视口与裁剪区域。逻辑画面 1280×720 写入旋转后的 800×1280 图像时，视口为 720×1280，两侧各留 40 列。只有 FinalColor 使用 `vertexPanelMain`，通过 `firstInstance` 传入顺时针四分之一圈数。三个顶点的 UV 逆向旋转，后处理片元程序仍读取逻辑画面。
+
+先运行 `presentation_layout_tests` 核对 90°、270° 和奇数边距。检查实际设备上的 `present transform`、像素方向和黑边。未得到面板方向时可以直接写入正常方向的目标。直写不满足条件时仍保留对应的 blit。请按实际路径选择分析参数。
+
+```powershell
+python tools/android/route_pressure.py $hardware --isa $index --direct-post
+python tools/android/route_tail.py $hardware --window 109 120 --out $out/direct_tail.json
+```
+
+`route_pressure.py` 和 `tile_route.py` 都支持 `--direct-post`。从主通道之后到 FinalColor 必须严格匹配 14 个跟踪事件，且没有独立 Present 计时。使用清屏和复制时传 `--post`，此时额外检查最后两个事件和 Present 计时。分段比较采用直写 FinalColor 对照原路径逐帧的 FinalColor 与 Present 之和。
+
+单独使用 `-RotatedPresent` 时，仅当设备同时提供 `VK_KHR_copy_commands2` 和 `VK_QCOM_rotated_copy_commands`、交换链支持对应的 90° 或 270° 方向且尺寸合法时，最后一次 blit 才按面板方向旋转。保留原始逻辑尺寸和上下黑边。缺少扩展或函数入口时使用普通 blit。
 
 用同一场景比较开关前后的整帧分位数。记录 `present transform`、`dumpsys SurfaceFlinger` 中目标图层的 CLIENT 或 DEVICE，以及 Perfetto 的显示帧 GPU 合成标记。将 KGSL 提交时刻的 GPU ticks 与开机时钟配对后，检查切出区间是否在 RenderEngine 提交和完成栅栏之间。不要混用重置前的 GPU 时钟。区域采样也能产生短切换。切换减少并不保证整帧变快，需同时复核频率和显示间隔。
 

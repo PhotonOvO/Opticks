@@ -38,6 +38,23 @@ class TileRouteTest(unittest.TestCase):
         log = "".join(f"pass_gpu 2 {name} 0.01\n" for name in POST_EVENTS)
         return spans, log
 
+    def test_direct_post_keeps_final_color_and_requires_no_copy(self):
+        spans, log = self.post_trace()
+        trimmed = log.replace("pass_gpu 2 Present 0.01\n", "")
+        row = dict(frame=2, gpu_ms=1)
+        post_timings([row], [spans[:-2]], trimmed, lambda a, b: 0, direct=True)
+        self.assertEqual(row["direct_present"], 1)
+        self.assertEqual(row["FinalColor_net_ms"], .01)
+        self.assertNotIn("Present_net_ms", row)
+        self.assertNotIn("blit_image_net_ms", row)
+        self.assertNotIn("render_pass/fragmentFinalColorMain_net_ms", row)
+        for events, timers in [(spans, log), (spans[:-1], trimmed), (spans[:-2], log),
+                               (spans[:-3], trimmed), (spans[:-2], "")]:
+            with self.assertRaises(ValueError):
+                post_timings([row], [events], timers, lambda a, b: 0, direct=True)
+        with self.assertRaises(ValueError):
+            post_timings([row], [spans[:-2]], trimmed, lambda a, b: 0)
+
     def test_post_switch_across_events_includes_gap_once(self):
         spans, log = self.post_trace()
         row = dict(frame=2, gpu_ms=1)

@@ -30,6 +30,7 @@ param(
   [switch]$EarlyTileInputs,
   [switch]$ShadowGatherCompare,
   [switch]$DirectPresent,
+  [switch]$RotatedPresent,
   [switch]$CompactIndices,
   [switch]$OpaqueInstancing,
   [switch]$GrassBlocks,
@@ -59,6 +60,7 @@ $opts=@('-UFETCHCONTENT_SOURCE_DIR_IMGUI','-S',$root,'-B',$Build,'-G','Ninja',"-
   "-DMGIP_EARLY_TILE_INPUTS=$($EarlyTileInputs.IsPresent)",
   "-DMGIP_SHADOW_GATHER_COMPARE=$($ShadowGatherCompare.IsPresent)",
   "-DMGIP_DIRECT_PRESENT=$($DirectPresent.IsPresent)",
+  "-DMGIP_ROTATED_PRESENT=$($RotatedPresent.IsPresent)",
   "-DMGIP_COMPACT_INDICES=$($CompactIndices.IsPresent)",
   "-DMGIP_OPAQUE_INSTANCING=$($OpaqueInstancing.IsPresent)",
   "-DMGIP_GRASS_BLOCKS=$($GrassBlocks.IsPresent)",
@@ -199,6 +201,8 @@ try {
   if ($EarlyTileInputs) { $suffix="-EarlyTile$suffix" }
   if ($ShadowGatherCompare) { $suffix="-ShadowCmp$suffix" }
   if ($DirectPresent) { $suffix="-DirectPresent$suffix" }
+  if ($RotatedPresent) { $suffix="-Rotated$suffix" }
+  if ($OpaqueInstancing) { $suffix="-OpaqueInstancing$suffix" }
   if ($BistroGrass) { $suffix="-Grass$suffix" }
   if ($BistroDusk) { $suffix="-Dusk$suffix" }
   if ($Astc -or $BistroML) { $suffix="-ASTC$suffix" }

@@ -105,7 +105,7 @@ def annotate_tile(row, bounds_ns, overlap):
     row["tile_net_ms"] = (bounds_ns[-1] - bounds_ns[0]) / 1e6 - row["tile_switch_ms"]
 
 
-def counters(folder, entries, ranges, *, post=False):
+def counters(folder, entries, ranges, *, post=False, direct_post=False):
     """Frame-weighted Opaque samples plus tile splits in the same clock epoch."""
     tiles = tile_route.TileMarkers(entries)
     gaps = tile_route.CommandGaps(tiles)
@@ -159,8 +159,8 @@ def counters(folder, entries, ranges, *, post=False):
             frames.append(row)
         spans = [gaps.frames[i] for i in indices]
         gaps.summarize_spans(timers, selected, spans, overlap)
-        if post:
-            tile_route.post_timings(section, spans, text, overlap)
+        if post or direct_post:
+            tile_route.post_timings(section, spans, text, overlap, direct=direct_post)
         observed = command_breakdown(selected, extended, timers, overlap)["rows"]
         for row, timer, switches in zip(section, timers, observed, strict=True):
             row.update(cmd_gap_ms=timer["cmd_gap_ms"], cmd_gap_switch_ms=timer["cmd_gap_switch_ms"],
@@ -168,7 +168,7 @@ def counters(folder, entries, ranges, *, post=False):
     route = scene_rows(text, (r["frame"] for r in frames))
     for row in frames:
         row.update(route[row["frame"]])
-    return frames, dict(kind="counters", epochs=epochs, post=post)
+    return frames, dict(kind="counters", epochs=epochs, post=post or direct_post, direct_post=direct_post)
 
 
 def main():
@@ -178,8 +178,7 @@ def main():
     source.add_argument("--isa", type=Path, help="QProfiler run with matching raw/index.tsv")
     source.add_argument("--frames", type=int, help="Independent timing or workload run")
     parser.add_argument("--warmup", default=120, type=int)
-    parser.add_argument("--post", action="store_true",
-                        help="Include observed switch times for the standard M60 post-processing sequence")
+    tile_route.post_options(parser)
     parser.add_argument("--reads", type=int, nargs=2, action="append", metavar=("BASELINE", "END"),
                         help="Inclusive read indices in one continuous epoch. Repeat for disjoint intervals.")
     args = parser.parse_args()
@@ -187,12 +186,13 @@ def main():
         isa = gpu_layers.compile_stats(args.isa)
         if isa["errors"]:
             parser.error("Incomplete shader export")
-        rows, report = counters(args.folder, isa["executables"], args.reads, post=args.post)
+        rows, report = counters(args.folder, isa["executables"], args.reads, post=args.post,
+                                direct_post=args.direct_post)
     else:
         if args.reads:
             parser.error("--reads requires --isa")
-        if args.post:
-            parser.error("--post requires --isa")
+        if args.post or args.direct_post:
+            parser.error("Post-processing checks require --isa")
         rows, report = independent(args.folder, args.frames, args.warmup)
     keys = list(dict.fromkeys(key for row in rows for key in row))
     with (args.folder / "route_frames.csv").open("w", encoding="utf8", newline="") as stream:

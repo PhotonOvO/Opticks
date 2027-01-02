@@ -60,6 +60,7 @@ public:
   virtual TextureHandle     currentTexture() const       = 0;
   virtual TextureViewHandle textureView(uint32_t) const { return {}; }
   virtual Extent2D      getExtent() const            = 0;
+  virtual PresentRotation getPresentRotation() const { return PresentRotation::identity; }
   virtual uint32_t      getMaxFramesInFlight() const = 0;
   virtual uint32_t      getRequestedImageCount() const = 0;
   // Returns the negotiated swapchain format as a portable TextureFormat.

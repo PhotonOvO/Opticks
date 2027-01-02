@@ -33,6 +33,7 @@ public:
   TextureHandle currentTexture() const override;
   TextureViewHandle textureView(uint32_t imageIndex) const override;
   Extent2D      getExtent() const override;
+  PresentRotation getPresentRotation() const override { return m_rotation; }
   uint32_t      getMaxFramesInFlight() const override;
   uint32_t      getRequestedImageCount() const { return m_requestedImageCount; }
   TextureFormat getFormat() const override;
@@ -88,6 +89,7 @@ private:
   uint32_t m_maxFramesInFlight{3};
   uint32_t m_requestedImageCount{3};
   Extent2D m_extent{};
+  PresentRotation m_rotation{PresentRotation::identity};
   bool     m_vSync{true};
   bool     m_needsRebuild{false};
   VkPresentModeKHR m_presentMode{VK_PRESENT_MODE_FIFO_KHR};
