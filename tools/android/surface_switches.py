@@ -10,6 +10,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import wsi_timing
 from compare_route_pressure import frequency_group, load_route
 from gpu_layers import distribution
 from opaque_probe import extract
@@ -168,7 +169,7 @@ def tail_controls(rows, matches, radius_ms):
                 mean_delta_ms={k: value / len(pairs) for k, value in total.items()})
 
 
-def correlate(folder, processor, start, stop, *, tail_radius_ms=None):
+def correlate(folder, processor, start, stop, *, tail_radius_ms=None, wsi_csv=None):
     rows = load_route(folder, start, stop)
     info = json.loads((folder / "route_info.json").read_text(encoding="utf8"))
     epochs = info["epochs"]
@@ -239,6 +240,10 @@ def correlate(folder, processor, start, stop, *, tail_radius_ms=None):
         summary[key] = Counter(r[key] for r in matches)
     if tail_radius_ms is not None:
         summary["tail_controls"] = tail_controls(covered, matches, tail_radius_ms)
+    if wsi_csv is not None:
+        text = (folder / "frame.log").read_text(encoding="utf8")
+        summary["wsi_frames"] = wsi_timing.export(wsi_csv, covered, commands, offset, text,
+                                                  lambda sql: query(processor, trace, sql))
     return summary, matches
 
 
@@ -248,9 +253,11 @@ def main():
     parser.add_argument("--processor", required=True, type=Path, help="Perfetto trace_processor_shell")
     parser.add_argument("--window", nargs=2, type=float, required=True)
     parser.add_argument("--tail-radius-ms", type=float, help="Pair P95 frames with nearby same-clock controls")
+    parser.add_argument("--wsi-csv", type=Path, help="Join NativeActivity acquire, submit, GPU and display intervals")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    summary, rows = correlate(args.folder, args.processor, *args.window, tail_radius_ms=args.tail_radius_ms)
+    summary, rows = correlate(args.folder, args.processor, *args.window, tail_radius_ms=args.tail_radius_ms,
+                              wsi_csv=args.wsi_csv)
     text = json.dumps(dict(summary=summary, matches=rows), indent=2, allow_nan=False)
     args.out.write_text(text, encoding="utf8")
     print(json.dumps(summary))
